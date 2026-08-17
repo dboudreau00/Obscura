@@ -18,6 +18,7 @@ import {
   saveActiveBucketId,
   saveRegistry,
 } from "./bucketStore.ts";
+import { Crossfade, ReactiveToggle, StrengthMeter, useReactiveUI, useRipple } from "./Reactive.tsx";
 import { vaultClient, type DirEntry, type MigrateRecord } from "./vaultClient.ts";
 import "./styles.css";
 
@@ -53,6 +54,9 @@ export function App() {
   const [tab, setTab] = useState<Tab>("files");
   /** Bumped whenever the bucket registry is written, so BucketsPanel re-reads it. */
   const [registryRevision, setRegistryRevision] = useState(0);
+  /** The optional high-motion interface. Presentation only — it touches no vault state. */
+  const [reactive, setReactive] = useReactiveUI();
+  const rippleFrom = useRipple(reactive);
 
   useEffect(() => {
     restoreSession();
@@ -183,7 +187,9 @@ export function App() {
     <>
       {booting && <Splash />}
 
-      <div className="shell">
+      {/* Ripples are delegated from the shell, so every button inside gets them from one wiring
+          point rather than each one being rewritten. */}
+      <div className="shell" onPointerDown={rippleFrom}>
         <header className="masthead">
           <LockMark state={lockState} size={54} idPrefix="head" title="Obscura" />
           <div>
@@ -193,6 +199,7 @@ export function App() {
             </p>
           </div>
           <div className="spacer" />
+          <ReactiveToggle on={reactive} onChange={setReactive} />
           {vaultId && (
             <button className="ghost" onClick={() => void lockVault()} disabled={busy}>
               Lock
@@ -306,21 +313,27 @@ export function App() {
               </div>
 
               {unlockMode === "password" ? (
-                <div className="row">
-                  <input
-                    type="password"
-                    placeholder="Vault password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && canSubmit && void unlockVault()}
-                  />
-                  <button className="ghost" onClick={() => void createVault()} disabled={busy || !canSubmit}>
-                    Create new
-                  </button>
-                  <button onClick={() => void unlockVault()} disabled={busy || !canSubmit}>
-                    Unlock
-                  </button>
-                </div>
+                <>
+                  <div className="row">
+                    <input
+                      type="password"
+                      placeholder="Vault password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && canSubmit && void unlockVault()}
+                    />
+                    <button className="ghost" onClick={() => void createVault()} disabled={busy || !canSubmit}>
+                      Create new
+                    </button>
+                    <button onClick={() => void unlockVault()} disabled={busy || !canSubmit}>
+                      Unlock
+                    </button>
+                  </div>
+                  {/* Only while creating a vault is a strength reading useful. Showing it during an
+                      unlock would rate a password that is already fixed, and rating it *wrong*
+                      would read as "this vault is weak" when the meter simply cannot know. */}
+                  {reactive && !vaultId && password.length > 0 && <StrengthMeter value={password} />}
+                </>
               ) : (
                 <>
                   <textarea
@@ -392,8 +405,10 @@ export function App() {
       <Toasts toasts={toasts} onDismiss={dismiss} />
 
       <footer className={busy ? "status busy" : "status"}>
-        <span className="beacon" />
-        <span>{status}</span>
+        <span className="beacon dot" data-pulse={busy ? "working" : undefined} />
+        <span>
+          <Crossfade on={reactive}>{status}</Crossfade>
+        </span>
         <span className="trailing">
           <span className="pill">{backend === "drive" ? "Drive" : "In-browser"}</span>
           <span className="pill">{vaultId ? "Unlocked" : "Locked"}</span>

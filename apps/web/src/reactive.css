@@ -1,0 +1,381 @@
+/*
+ * Reactive UI — the optional high-motion mode.
+ *
+ * Adapted from a Magic Patterns design. Two things from that design are deliberately not here:
+ *
+ *  - Its `@import url('https://fonts.googleapis.com/…')`. The console is served under
+ *    `default-src 'self'` with no `font-src`, so that request is blocked by the CSP — the page
+ *    would silently fall back to the system stack after a round trip that never completes. The
+ *    existing type stack is used instead.
+ *  - Tailwind utility classes and `lucide-react`. Neither is a dependency of this app, and adding
+ *    an icon package to a bundle whose pitch is auditability is a poor trade for a few glyphs.
+ *
+ * EVERY rule here is scoped under `[data-ui="reactive"]`. Classic mode must be byte-for-byte
+ * unaffected by this file — the toggle is only honest if switching it off actually restores what
+ * was there before.
+ *
+ * Motion is CSS-only and keyed off data attributes, so a state change is one attribute write and
+ * the browser animates it. Reduced motion is handled at the bottom, and it is not a courtesy: this
+ * mode animates a great deal, and vestibular disorders do not care how good the springs look.
+ */
+
+[data-ui="reactive"] {
+  --spring-r: cubic-bezier(0.34, 1.42, 0.64, 1);
+  --out-r: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* ── keyframes ─────────────────────────────────────────────────────────────── */
+
+@keyframes r-breathe {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgb(227 178 60 / 55%),
+      0 0 0 4px rgb(227 178 60 / 6%);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgb(227 178 60 / 90%),
+      0 0 0 7px rgb(227 178 60 / 14%);
+  }
+}
+
+@keyframes r-dot-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgb(224 165 74 / 55%);
+    opacity: 1;
+  }
+  70% {
+    box-shadow: 0 0 0 7px rgb(224 165 74 / 0%);
+    opacity: 0.7;
+  }
+}
+
+@keyframes r-shudder {
+  0% { transform: translateX(0); }
+  15% { transform: translateX(-7px) rotate(-1.5deg); }
+  32% { transform: translateX(6px) rotate(1.5deg); }
+  50% { transform: translateX(-4px) rotate(-1deg); }
+  68% { transform: translateX(3px) rotate(0.6deg); }
+  85% { transform: translateX(-1px); }
+  100% { transform: translateX(0); }
+}
+
+@keyframes r-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes r-ripple-out {
+  from {
+    transform: scale(0);
+    opacity: 0.32;
+  }
+  to {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+
+@keyframes r-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes r-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes r-edge-glow {
+  0%,
+  100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+/* ── panels arrive, rather than appearing ──────────────────────────────────── */
+
+[data-ui="reactive"] .panel {
+  animation: r-panel-in 300ms var(--out-r) both;
+  transition:
+    border-color 220ms var(--out-r),
+    box-shadow 220ms var(--out-r),
+    transform 220ms var(--out-r);
+}
+
+/* Stagger by position. Capped at 6 so a long page does not make the last panel wait a second. */
+[data-ui="reactive"] .panel:nth-of-type(1) { animation-delay: 0ms; }
+[data-ui="reactive"] .panel:nth-of-type(2) { animation-delay: 60ms; }
+[data-ui="reactive"] .panel:nth-of-type(3) { animation-delay: 120ms; }
+[data-ui="reactive"] .panel:nth-of-type(4) { animation-delay: 180ms; }
+[data-ui="reactive"] .panel:nth-of-type(5) { animation-delay: 240ms; }
+[data-ui="reactive"] .panel:nth-of-type(n + 6) { animation-delay: 300ms; }
+
+[data-ui="reactive"] .panel:hover {
+  border-color: rgb(227 178 60 / 22%);
+  box-shadow: 0 18px 40px -28px rgb(227 178 60 / 35%);
+}
+
+/* ── buttons: press physics ────────────────────────────────────────────────── */
+
+[data-ui="reactive"] button {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 150ms var(--spring-r),
+    background-color 150ms var(--out-r),
+    border-color 150ms var(--out-r),
+    color 150ms var(--out-r),
+    opacity 150ms var(--out-r);
+}
+
+[data-ui="reactive"] button:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+/* Disabled is dimmed, never absent — the control still says what it would do. */
+[data-ui="reactive"] button:disabled {
+  opacity: 0.4;
+  transform: none;
+}
+
+[data-ui="reactive"] .r-ripple {
+  position: absolute;
+  border-radius: var(--radius-pill);
+  background: rgb(7 7 10 / 55%);
+  pointer-events: none;
+  animation: r-ripple-out 460ms var(--out-r) forwards;
+}
+
+/* On a dark button the dark ripple is invisible, so it inverts. */
+[data-ui="reactive"] .r-ripple.light {
+  background: rgb(227 178 60 / 35%);
+}
+
+/* ── inputs: a focus ring that breathes ────────────────────────────────────── */
+
+[data-ui="reactive"] input:focus-visible,
+[data-ui="reactive"] select:focus-visible,
+[data-ui="reactive"] textarea:focus-visible {
+  animation: r-breathe 2200ms ease-in-out infinite;
+  outline: none;
+}
+
+/* ── the strength meter ────────────────────────────────────────────────────── */
+
+.r-strength {
+  margin-top: 10px;
+}
+
+.r-strength-track {
+  height: 3px;
+  width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: rgb(244 239 228 / 7%);
+}
+
+.r-strength-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  transition:
+    width 200ms var(--out-r),
+    background-color 200ms var(--out-r);
+}
+
+.r-strength-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 0.75rem;
+  color: var(--text-faint);
+}
+
+.r-strength-score {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  transition: color 200ms var(--out-r);
+}
+
+/* ── text that cross-fades when it changes ─────────────────────────────────── */
+
+.r-crossfade {
+  display: inline-block;
+  animation: r-fade-up 190ms var(--out-r) both;
+}
+
+/* ── status dot ────────────────────────────────────────────────────────────── */
+
+[data-ui="reactive"] .status .dot[data-pulse="working"] {
+  animation: r-dot-pulse 1400ms ease-in-out infinite;
+}
+
+/* ── file rows: stagger in, lift on hover ──────────────────────────────────── */
+
+[data-ui="reactive"] .files li,
+[data-ui="reactive"] .file-row {
+  animation: r-row-in 260ms var(--out-r) both;
+  transition:
+    transform 200ms var(--out-r),
+    border-color 200ms var(--out-r),
+    background-color 200ms var(--out-r),
+    box-shadow 200ms var(--out-r);
+}
+
+[data-ui="reactive"] .files li:hover,
+[data-ui="reactive"] .file-row:hover {
+  transform: translateY(-2px);
+  border-color: rgb(227 178 60 / 25%);
+  box-shadow: 0 10px 28px -14px rgb(227 178 60 / 35%);
+}
+
+[data-ui="reactive"] .files li:nth-child(1) { animation-delay: 0ms; }
+[data-ui="reactive"] .files li:nth-child(2) { animation-delay: 45ms; }
+[data-ui="reactive"] .files li:nth-child(3) { animation-delay: 90ms; }
+[data-ui="reactive"] .files li:nth-child(4) { animation-delay: 135ms; }
+[data-ui="reactive"] .files li:nth-child(5) { animation-delay: 180ms; }
+[data-ui="reactive"] .files li:nth-child(6) { animation-delay: 225ms; }
+[data-ui="reactive"] .files li:nth-child(7) { animation-delay: 270ms; }
+[data-ui="reactive"] .files li:nth-child(n + 8) { animation-delay: 315ms; }
+
+/* The live encryption sweep: a filled region plus a bright leading edge. */
+.r-sweep {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  background: rgb(227 178 60 / 9%);
+  transition: width 200ms var(--out-r);
+  pointer-events: none;
+}
+
+.r-sweep-edge {
+  position: absolute;
+  inset-block: 0;
+  width: 2px;
+  background: rgb(227 178 60 / 80%);
+  animation: r-edge-glow 900ms ease-in-out infinite;
+  transition: left 200ms var(--out-r);
+  pointer-events: none;
+}
+
+/* ── the toggle itself ─────────────────────────────────────────────────────── */
+
+.r-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--ink-850);
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    border-color 180ms var(--out-r),
+    color 180ms var(--out-r),
+    background-color 180ms var(--out-r);
+}
+
+.r-toggle:hover {
+  border-color: rgb(227 178 60 / 40%);
+  color: var(--text);
+}
+
+.r-toggle[aria-pressed="true"] {
+  border-color: var(--gold);
+  color: var(--gold);
+  background: var(--gold-veil);
+}
+
+.r-toggle-track {
+  position: relative;
+  width: 26px;
+  height: 14px;
+  border-radius: var(--radius-pill);
+  background: var(--ink-700);
+  transition: background-color 180ms var(--out-r);
+}
+
+.r-toggle[aria-pressed="true"] .r-toggle-track {
+  background: rgb(227 178 60 / 35%);
+}
+
+.r-toggle-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  transition:
+    transform 220ms var(--spring-r),
+    background-color 180ms var(--out-r);
+}
+
+.r-toggle[aria-pressed="true"] .r-toggle-knob {
+  transform: translateX(12px);
+  background: var(--gold);
+}
+
+/* ── wrong password: the whole card flinches ───────────────────────────────── */
+
+[data-ui="reactive"] .panel[data-denied="true"] {
+  animation: r-shudder 320ms var(--out-r) both;
+  border-color: rgb(229 107 115 / 55%);
+}
+
+/* ── reduced motion ────────────────────────────────────────────────────────── *
+ *
+ * This mode is *made* of motion, so honouring the preference means stripping nearly all of it
+ * rather than trimming durations. What survives is colour and layout — the strength bar still
+ * changes colour, the toggle still moves its knob, the lock still shows its state. What goes is
+ * everything that loops, springs, or shudders. Someone with vestibular sensitivity should be able
+ * to leave this mode switched on.
+ */
+@media (prefers-reduced-motion: reduce) {
+  [data-ui="reactive"] *,
+  [data-ui="reactive"] *::before,
+  [data-ui="reactive"] *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  [data-ui="reactive"] .panel:hover,
+  [data-ui="reactive"] .files li:hover,
+  [data-ui="reactive"] .file-row:hover {
+    transform: none;
+  }
+
+  [data-ui="reactive"] button:not(:disabled):active {
+    transform: none;
+  }
+
+  .r-ripple {
+    display: none;
+  }
+}

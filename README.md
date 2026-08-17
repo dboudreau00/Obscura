@@ -33,6 +33,25 @@ Everything is encrypted in a Web Worker before a byte goes anywhere.
 
 ![The file browser](docs/screenshots/web-files.png)
 
+#### Reactive UI
+
+A toggle in the masthead switches on a higher-motion interface: panels stagger in, buttons take a
+ripple from the point you pressed, the status line cross-fades when it changes, and a strength meter
+tracks a new passphrase as you type, its colour travelling red → amber → gold.
+
+![The Reactive UI, with the live strength meter](docs/screenshots/web-reactive.png)
+
+It is a **preference, not a redesign** — off by default, remembered across reloads, and every rule
+scoped under `[data-ui="reactive"]` so switching it off restores the classic interface exactly. It
+also changes nothing below the surface: no key material, no worker traffic, no new dependency.
+
+The strength meter deserves a caveat, because meters like it routinely overclaim. It counts length,
+case mixing, digits, symbols and distinct characters — it has no dictionary, so it cannot know that
+`Abcdefghijkl1!` (which it scores **92**) falls far sooner than `correct horse battery staple 7!`
+(which it scores **88**). The labels are therefore written as observations — "Long, varied,
+unusual" — rather than verdicts, and a low score never blocks anything. The vault's real defence is
+Argon2id at 64 MiB, not a number in the corner of a text field.
+
 ### The recovery phrase, shown once
 
 ![24-word recovery phrase](docs/screenshots/web-recovery-phrase.png)

@@ -81,6 +81,51 @@ from a bare spec, dropping `setInvalidatedByBiometricEnrollment(true)`. Most har
 StrongBox, so the fallback was the *common* path and the protection was absent on most devices. It
 now catches only StrongBox unavailability and rebuilds through the same `createKey` function.
 
+## The Reactive UI
+
+An optional high-motion mode in the web console, off by default, toggled from the masthead and
+remembered in `localStorage`. `reactive.css` holds the motion, `Reactive.tsx` the three behaviours
+that genuinely need JavaScript (pointer-origin ripples, the live strength meter, text that re-runs
+its entrance animation on change).
+
+**Every rule in `reactive.css` is scoped under `[data-ui="reactive"]`.** The attribute goes on
+`<html>` so portalled content — toasts, splash, info bubbles — is covered too. The scoping is the
+whole contract: a toggle is only honest if switching it off restores exactly what was there before,
+and an unscoped rule would quietly change the classic UI for everyone who never turned this on.
+
+The mode is presentation only. It reads no key material and sends nothing to the worker; the
+strength meter is computed from the passphrase string the controlled `<input>` already holds in
+React state and then discarded.
+
+`strength.ts` is a **typing-feedback heuristic, not a guessability estimate** — it has no
+dictionary, and rates `Abcdefghijkl1!` above `correct horse battery staple 7!`. That is why its
+labels are observations rather than verdicts and why nothing gates on the score. Do not reword them
+into promises; if a real estimate is ever wanted, that means zxcvbn and a 400 KB dictionary in a
+bundle whose pitch is auditability, which is a trade worth making deliberately or not at all.
+
+Two things from the source design were deliberately dropped: its Google Fonts `@import` (the console
+runs under `default-src 'self'` with no `font-src`, so that request is blocked and the page just
+waits) and its Tailwind + `lucide-react` dependencies (neither is in this app).
+
+## Verifying the browser, before you trust what it tells you
+
+**The in-app Browser pane does not recalculate styles in this environment.** Setting an inline style
+and reading it straight back with `getComputedStyle` returns the *old* value. It reports element
+geometry and `matches()` correctly, which makes it look trustworthy, so a whole cascade can be
+"debugged" against readings that were never live — CSS that works perfectly will appear not to
+apply, in ways that look exactly like a specificity bug.
+
+Before diagnosing any CSS through a headless surface, run the one-line control:
+
+```js
+const before = getComputedStyle(el).color;
+el.style.color = "rgb(1, 2, 3)";
+getComputedStyle(el).color === "rgb(1, 2, 3)"; // false ⇒ the instrument is lying, stop
+```
+
+When it fails, drive real Chrome over CDP (`--remote-debugging-port=9222`) instead, and capture with
+`Page.captureScreenshot` rather than a screen grab.
+
 ## Verifying
 
 ```powershell
