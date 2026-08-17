@@ -107,6 +107,29 @@ Two things from the source design were deliberately dropped: its Google Fonts `@
 runs under `default-src 'self'` with no `font-src`, so that request is blocked and the page just
 waits) and its Tailwind + `lucide-react` dependencies (neither is in this app).
 
+## This repository is authored on Windows, and CI runs on Linux
+
+Two things do not survive that crossing on their own, and both are invisible locally because nothing
+on Windows consults them.
+
+**Line endings.** `.gitattributes` pins `android/gradlew` to LF. A CRLF shebang makes the kernel
+look for an interpreter named `sh`, and the failure reads `bad interpreter: No such file or
+directory`, which points at the wrong thing entirely.
+
+**The executable bit.** Git records a mode, and a file committed from Windows lands as `100644`.
+On the runner `./gradlew` is then found but not executable, and every Gradle job dies with
+`Permission denied` and **exit code 126** — the shell's specific code for exactly this, worth
+recognising on sight. It took out three of six jobs on this repository's first real CI run, having
+been invisible through every local green build.
+
+```bash
+git ls-files -s android/gradlew        # want 100755, not 100644
+git update-index --chmod=+x android/gradlew
+```
+
+Check the mode whenever a new executable script is added. `gradlew.bat` and `tools/verify.ps1`
+do not need it — they are handed to an interpreter rather than executed directly.
+
 ## Verifying the browser, before you trust what it tells you
 
 **The in-app Browser pane does not recalculate styles in this environment.** Setting an inline style
