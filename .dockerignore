@@ -1,0 +1,24 @@
+# Keep the build context small and, more importantly, keep local state out of the image.
+node_modules
+**/node_modules
+**/dist
+**/build
+.git
+.gitignore
+
+# Android build output and the SDK path file — large, irrelevant to the server image, and
+# local.properties is machine-specific.
+android/.gradle
+android/.kotlin
+android/local.properties
+android/**/build
+
+# Never bake a local database or a filled-in .env into an image.
+*.sqlite
+*.sqlite-*
+.env
+
+*.log
+*.apk
+Dockerfile
+docker-compose.yml

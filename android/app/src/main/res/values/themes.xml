@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The launch theme, not the app theme.
+
+  Compose supplies the real theming (MaterialTheme in MainActivity). This exists only for the window
+  itself: what the user sees in the fraction of a second between tapping the icon and the first
+  frame. A dark window background rather than the default white matters more than it sounds — a
+  white flash on every launch is the most visible thing about an app that is otherwise never seen.
+
+  Parent is the platform Material theme rather than the AppCompat/Material Components one, so the
+  app does not have to depend on the Android View material library it otherwise never uses.
+-->
+<resources>
+    <style name="Theme.Obscura" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/obscura_background</item>
+        <item name="android:statusBarColor">@color/obscura_background</item>
+        <item name="android:navigationBarColor">@color/obscura_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

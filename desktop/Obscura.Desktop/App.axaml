@@ -1,0 +1,157 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Obscura.Desktop.App"
+             RequestedThemeVariant="Dark">
+
+  <Application.Styles>
+    <FluentTheme />
+
+    <!--
+      The design system, in one place.
+
+      Same tokens as apps/web/src/styles.css and the Compose theme: one gold accent, a warm
+      near-black ground, and generous spacing. Everything gold is earned — it marks the thing you
+      can act on.
+    -->
+    <Style Selector="Window">
+      <Setter Property="Background" Value="#07070A" />
+      <Setter Property="FontFamily" Value="Segoe UI, Inter, sans-serif" />
+      <Setter Property="TransparencyLevelHint" Value="None" />
+    </Style>
+
+    <Style Selector="TextBlock">
+      <Setter Property="Foreground" Value="#F4EFE4" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style Selector="TextBlock.wordmark">
+      <Setter Property="FontFamily" Value="Georgia, Palatino Linotype, serif" />
+      <Setter Property="FontSize" Value="30" />
+      <Setter Property="Foreground" Value="#E3B23C" />
+      <Setter Property="LetterSpacing" Value="5" />
+    </Style>
+
+    <Style Selector="TextBlock.title">
+      <Setter Property="FontSize" Value="19" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
+    <Style Selector="TextBlock.muted">
+      <Setter Property="Foreground" Value="#B6AE9C" />
+      <Setter Property="FontSize" Value="13" />
+    </Style>
+
+    <Style Selector="TextBlock.faint">
+      <Setter Property="Foreground" Value="#7D7768" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+
+    <Style Selector="TextBlock.mono">
+      <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, monospace" />
+      <Setter Property="Foreground" Value="#F5D181" />
+    </Style>
+
+    <!-- Panels: a dark card with a single gold hairline along the top edge, which is what stops a
+         stack of dark rectangles reading as one undifferentiated slab. -->
+    <Style Selector="Border.panel">
+      <Setter Property="Background" Value="#15151D" />
+      <Setter Property="BorderBrush" Value="#1E1E28" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="14" />
+      <Setter Property="Padding" Value="20" />
+    </Style>
+
+    <Style Selector="Border.hairline">
+      <Setter Property="Height" Value="1" />
+      <Setter Property="Background">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%">
+            <GradientStop Color="#00E3B23C" Offset="0" />
+            <GradientStop Color="#73E3B23C" Offset="0.22" />
+            <GradientStop Color="#1FE3B23C" Offset="0.6" />
+            <GradientStop Color="#00E3B23C" Offset="1" />
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style Selector="Button">
+      <Setter Property="Background" Value="#E3B23C" />
+      <Setter Property="Foreground" Value="#1A1305" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Padding" Value="16,9" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+
+    <Style Selector="Button:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#F5D181" />
+      <Setter Property="Foreground" Value="#1A1305" />
+    </Style>
+
+    <Style Selector="Button:disabled /template/ ContentPresenter">
+      <Setter Property="Background" Value="#2A2A36" />
+      <Setter Property="Foreground" Value="#7D7768" />
+    </Style>
+
+    <Style Selector="Button.ghost">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#B6AE9C" />
+      <Setter Property="BorderBrush" Value="#2A2A36" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+
+    <Style Selector="Button.ghost:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1FE3B23C" />
+      <Setter Property="Foreground" Value="#F5D181" />
+      <Setter Property="BorderBrush" Value="#73E3B23C" />
+    </Style>
+
+    <Style Selector="Button.ghost:disabled /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#4A463E" />
+      <Setter Property="BorderBrush" Value="#1E1E28" />
+    </Style>
+
+    <Style Selector="TextBox">
+      <Setter Property="Background" Value="#07070A" />
+      <Setter Property="Foreground" Value="#F4EFE4" />
+      <Setter Property="BorderBrush" Value="#2A2A36" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="12,9" />
+      <Setter Property="CaretBrush" Value="#E3B23C" />
+      <Setter Property="SelectionBrush" Value="#4DE3B23C" />
+    </Style>
+
+    <Style Selector="TextBox:focus /template/ Border#PART_BorderElement">
+      <Setter Property="BorderBrush" Value="#8CE3B23C" />
+    </Style>
+
+    <Style Selector="ListBox">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+
+    <Style Selector="ListBoxItem">
+      <Setter Property="Padding" Value="10,9" />
+      <Setter Property="CornerRadius" Value="8" />
+    </Style>
+
+    <Style Selector="ListBoxItem:selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1FE3B23C" />
+    </Style>
+
+    <!-- Every screen change is a cross-fade. These are changes of state, not steps in a sequence,
+         and a directional slide would imply an order that going back does not follow. -->
+    <Style Selector="ContentControl.screen">
+      <Setter Property="Transitions">
+        <Transitions>
+          <DoubleTransition Property="Opacity" Duration="0:0:0.22" Easing="CubicEaseOut" />
+        </Transitions>
+      </Setter>
+    </Style>
+  </Application.Styles>
+
+</Application>

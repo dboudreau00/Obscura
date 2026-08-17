@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Obscura opts out of cloud backup and device transfer entirely.
+
+  The local index, the Keystore-wrapped device key, and cached thumbnails must never leave the
+  device through Google's backup pipeline — that would reintroduce exactly the plaintext exposure
+  the vault exists to prevent.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="file" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="file" />
+    </device-transfer>
+</data-extraction-rules>

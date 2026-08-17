@@ -1,0 +1,1537 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   Obscura — dark and gold.
+
+   The palette is warm on purpose. Security tools default to blue-grey, which reads
+   as institutional; this one holds someone's photographs, and gold on near-black
+   reads as a safe rather than an admin panel. Everything gold is *earned* — it marks
+   the thing you can act on, so a screen with two gold elements has exactly two
+   answers to "what now".
+
+   Structure: tokens, base, motion, then components in the order a first-time user
+   meets them.
+   ══════════════════════════════════════════════════════════════════════════ */
+
+:root {
+  /* Ink. Not pure black: an OLED-black page makes gold vibrate against it, and
+     a slight lift keeps the panel edges legible without borders shouting. */
+  --ink-950: #07070a;
+  --ink-900: #0b0b0f;
+  --ink-850: #101016;
+  --ink-800: #15151d;
+  --ink-750: #1b1b25;
+  --ink-700: #22222d;
+  --line: #2a2a36;
+  --line-soft: #1e1e28;
+
+  /* Gold. One hue, five stops — a second accent would dilute the one signal. */
+  --gold: #e3b23c;
+  --gold-bright: #f5d181;
+  --gold-pale: #fbeec9;
+  --gold-deep: #b8892a;
+  --gold-shadow: #6b4d13;
+  --gold-veil: rgb(227 178 60 / 12%);
+  --gold-glow: rgb(227 178 60 / 28%);
+
+  --text: #f4efe4;
+  --text-dim: #b6ae9c;
+  --text-faint: #7d7768;
+
+  --danger: #e56b73;
+  --danger-veil: rgb(229 107 115 / 12%);
+  --ok: #86c98d;
+  --ok-veil: rgb(134 201 141 / 12%);
+  --warn: #e0a54a;
+  --warn-veil: rgb(224 165 74 / 12%);
+
+  --radius-sm: 8px;
+  --radius: 14px;
+  --radius-lg: 20px;
+  --radius-pill: 999px;
+
+  /* Motion. Expo-out for anything entering, spring for anything the user pressed. */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --t-fast: 130ms;
+  --t: 240ms;
+  --t-slow: 460ms;
+  --t-reveal: 900ms;
+
+  --shadow-panel: 0 1px 0 rgb(255 255 255 / 4%) inset, 0 18px 40px -24px rgb(0 0 0 / 90%);
+  --shadow-lift: 0 24px 60px -28px rgb(0 0 0 / 100%), 0 0 0 1px var(--line);
+
+  --font: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, monospace;
+
+  color-scheme: dark;
+  accent-color: var(--gold);
+}
+
+/* ── base ─────────────────────────────────────────────────────────────────── */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--ink-950);
+  color: var(--text);
+  font: 15px/1.6 var(--font);
+  -webkit-font-smoothing: antialiased;
+
+  /* Two very soft gold pools, one warm ink wash. Static — an animated background
+     behind a file list is decoration that competes with the content. */
+  background-image:
+    radial-gradient(900px 500px at 12% -10%, rgb(227 178 60 / 7%), transparent 60%),
+    radial-gradient(700px 420px at 105% 8%, rgb(227 178 60 / 5%), transparent 55%),
+    linear-gradient(180deg, var(--ink-900), var(--ink-950) 70%);
+  background-attachment: fixed;
+}
+
+::selection {
+  background: var(--gold-glow);
+  color: var(--gold-pale);
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+a {
+  color: var(--gold);
+  text-decoration-color: rgb(227 178 60 / 40%);
+  text-underline-offset: 3px;
+}
+
+code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  color: var(--gold-bright);
+  background: rgb(227 178 60 / 8%);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+  margin: 20px 0;
+}
+
+/* ── scrollbars ───────────────────────────────────────────────────────────── */
+
+* {
+  scrollbar-color: var(--ink-700) transparent;
+  scrollbar-width: thin;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--ink-700);
+  border-radius: var(--radius-pill);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--gold-shadow);
+  background-clip: content-box;
+}
+
+/* ── motion primitives ────────────────────────────────────────────────────── */
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes sheen {
+  from {
+    background-position: -220% 0;
+  }
+  to {
+    background-position: 220% 0;
+  }
+}
+
+@keyframes pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 var(--gold-glow);
+  }
+  70% {
+    box-shadow: 0 0 0 12px rgb(227 178 60 / 0%);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgb(227 178 60 / 0%);
+  }
+}
+
+@keyframes shake {
+  10%,
+  90% {
+    transform: translateX(-2px);
+  }
+  20%,
+  80% {
+    transform: translateX(4px);
+  }
+  30%,
+  50%,
+  70% {
+    transform: translateX(-6px);
+  }
+  40%,
+  60% {
+    transform: translateX(6px);
+  }
+}
+
+@keyframes drift {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-6px);
+  }
+}
+
+.rise {
+  animation: rise var(--t-slow) var(--ease-out) both;
+}
+
+/* Stagger. Children arrive in sequence rather than as a block, which makes a list
+   read as *arriving* instead of *appearing*, and covers the frame or two where a
+   long list is still laying out. */
+.stagger > * {
+  animation: rise 420ms var(--ease-out) both;
+}
+.stagger > *:nth-child(1) { animation-delay: 20ms; }
+.stagger > *:nth-child(2) { animation-delay: 60ms; }
+.stagger > *:nth-child(3) { animation-delay: 100ms; }
+.stagger > *:nth-child(4) { animation-delay: 140ms; }
+.stagger > *:nth-child(5) { animation-delay: 180ms; }
+.stagger > *:nth-child(6) { animation-delay: 220ms; }
+.stagger > *:nth-child(7) { animation-delay: 260ms; }
+.stagger > *:nth-child(n + 8) { animation-delay: 300ms; }
+
+/* ── layout ───────────────────────────────────────────────────────────────── */
+
+.shell {
+  max-width: 940px;
+  margin: 0 auto;
+  padding: 40px 22px 96px;
+}
+
+.masthead {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-bottom: 30px;
+  animation: rise 700ms var(--ease-out) both;
+}
+
+.masthead .wordmark {
+  font-family: var(--font-display);
+  font-size: 36px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  margin: 0;
+
+  background: linear-gradient(96deg, var(--gold-deep), var(--gold-bright) 42%, var(--gold-pale) 52%, var(--gold) 70%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: sheen 7s var(--ease-in-out) infinite;
+}
+
+.masthead .tagline {
+  margin: 2px 0 0;
+  color: var(--text-dim);
+  font-size: 13.5px;
+  max-width: 46ch;
+}
+
+.masthead .spacer {
+  flex: 1;
+}
+
+/* ── panels ───────────────────────────────────────────────────────────────── */
+
+.panel {
+  position: relative;
+  background: linear-gradient(180deg, var(--ink-800), var(--ink-850));
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  padding: 20px 22px;
+  margin-bottom: 18px;
+  box-shadow: var(--shadow-panel);
+  animation: rise var(--t-slow) var(--ease-out) both;
+}
+
+/* A hairline of gold along the top edge. Barely visible, and it is what stops a
+   stack of dark rectangles from reading as one undifferentiated slab. */
+.panel::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: linear-gradient(90deg, transparent, rgb(227 178 60 / 45%) 22%, rgb(227 178 60 / 12%) 60%, transparent);
+}
+
+.panel > h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  margin-bottom: 16px;
+}
+
+.panel > h2 .step {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  background: var(--gold-veil);
+  border: 1px solid rgb(227 178 60 / 30%);
+  color: var(--gold);
+  font-size: 11px;
+  letter-spacing: 0;
+}
+
+.panel h3 {
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  margin: 26px 0 10px;
+}
+
+.panel.danger {
+  border-color: rgb(229 107 115 / 35%);
+  background: linear-gradient(180deg, rgb(229 107 115 / 6%), var(--ink-850));
+}
+
+.panel.danger::before {
+  background: linear-gradient(90deg, transparent, rgb(229 107 115 / 55%), transparent);
+}
+
+.panel.accent {
+  border-color: rgb(227 178 60 / 28%);
+  box-shadow: var(--shadow-panel), 0 0 0 1px rgb(227 178 60 / 8%), 0 0 60px -30px var(--gold);
+}
+
+/* ── controls ─────────────────────────────────────────────────────────────── */
+
+.row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.row:last-child {
+  margin-bottom: 0;
+}
+
+input,
+select,
+textarea {
+  background: var(--ink-950);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  padding: 10px 13px;
+  font: inherit;
+  flex: 1;
+  min-width: 170px;
+  transition: border-color var(--t-fast), box-shadow var(--t-fast), background var(--t-fast);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-faint);
+}
+
+input:hover:not(:disabled),
+select:hover:not(:disabled),
+textarea:hover:not(:disabled) {
+  border-color: var(--ink-700);
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: rgb(227 178 60 / 55%);
+  box-shadow: 0 0 0 3px rgb(227 178 60 / 14%);
+  background: var(--ink-900);
+}
+
+textarea {
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+button {
+  position: relative;
+  background: linear-gradient(180deg, var(--gold-bright), var(--gold) 55%, var(--gold-deep));
+  color: #1a1305;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 10px 17px;
+  font: inherit;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  overflow: hidden;
+  transition: transform var(--t-fast) var(--ease-spring), box-shadow var(--t-fast), filter var(--t-fast);
+  box-shadow: 0 1px 0 rgb(255 255 255 / 35%) inset, 0 6px 18px -10px var(--gold);
+}
+
+button:hover:not(:disabled) {
+  filter: brightness(1.07);
+  box-shadow: 0 1px 0 rgb(255 255 255 / 45%) inset, 0 10px 26px -10px var(--gold);
+  transform: translateY(-1px);
+}
+
+button:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+  filter: brightness(0.94);
+}
+
+/* A light sweep across the button on hover. It is the one place a purely
+   decorative animation earns its keep: it makes the primary action feel like the
+   only lit thing on the screen. */
+button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 35%, rgb(255 255 255 / 45%) 50%, transparent 65%);
+  transform: translateX(-140%);
+  transition: transform var(--t-slow) var(--ease-out);
+}
+
+button:hover:not(:disabled)::after {
+  transform: translateX(140%);
+}
+
+button:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+button.ghost {
+  background: transparent;
+  color: var(--text-dim);
+  border: 1px solid var(--line);
+  box-shadow: none;
+  font-weight: 550;
+}
+
+button.ghost:hover:not(:disabled) {
+  color: var(--gold-bright);
+  border-color: rgb(227 178 60 / 45%);
+  background: var(--gold-veil);
+  filter: none;
+}
+
+button.ghost::after {
+  display: none;
+}
+
+button.quiet {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  color: var(--text-faint);
+  font-weight: 500;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+}
+
+button.quiet:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-veil);
+  filter: none;
+  transform: none;
+}
+
+button.quiet::after {
+  display: none;
+}
+
+.filebutton {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  color: var(--text-dim);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 10px 17px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: color var(--t-fast), border-color var(--t-fast), background var(--t-fast);
+}
+
+.filebutton:hover {
+  color: var(--gold-bright);
+  border-color: rgb(227 178 60 / 45%);
+  background: var(--gold-veil);
+}
+
+:where(button, input, select, textarea, [tabindex], summary, label.filebutton):focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+/* ── tabs ─────────────────────────────────────────────────────────────────── */
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 16px;
+  padding: 5px;
+  background: rgb(0 0 0 / 30%);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tab {
+  flex: 0 0 auto;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  color: var(--text-faint);
+  font-weight: 550;
+  font-size: 13.5px;
+  padding: 9px 15px;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  transition: color var(--t-fast), background var(--t-fast);
+}
+
+.tab::after {
+  display: none;
+}
+
+.tab:hover:not(.active) {
+  color: var(--text);
+  background: rgb(255 255 255 / 4%);
+  filter: none;
+  transform: none;
+}
+
+.tab.active {
+  color: #1a1305;
+  background: linear-gradient(180deg, var(--gold-bright), var(--gold) 60%, var(--gold-deep));
+  box-shadow: 0 4px 14px -8px var(--gold);
+}
+
+/* ── the lock mark ────────────────────────────────────────────────────────── */
+
+.lockmark {
+  display: block;
+  overflow: visible;
+  flex: 0 0 auto;
+}
+
+/* The gradient paints are set as attributes in LockMark.tsx, not here: the gradient ids are
+   prefixed per instance so several marks on one page cannot collide, and a hard-coded `url(#…)` in
+   CSS is only ever correct for one of them. */
+.lockmark .lm-body {
+  stroke: var(--gold-deep);
+  stroke-width: 1.5;
+}
+
+.lockmark .lm-shackle {
+  fill: none;
+  stroke-width: 9;
+  stroke-linecap: round;
+
+  /* The pivot is the right leg's base, so the shackle swings the way a real
+     padlock does rather than levitating straight up. */
+  transform-origin: 82px 54px;
+  transition: transform var(--t-slow) var(--ease-spring);
+}
+
+.lockmark .lm-dial {
+  fill: var(--ink-950);
+  stroke: var(--gold-deep);
+  stroke-width: 1.5;
+}
+
+.lockmark .lm-ticks {
+  stroke: var(--gold);
+  stroke-width: 2;
+  stroke-linecap: round;
+  transform-origin: 60px 80px;
+  transition: transform var(--t-reveal) var(--ease-out);
+}
+
+.lockmark .lm-notch {
+  fill: var(--gold-bright);
+  transform-origin: 60px 80px;
+  transition: transform var(--t-reveal) var(--ease-out);
+}
+
+.lockmark .lm-pin {
+  fill: var(--gold-shadow);
+  transition: transform var(--t) var(--ease-spring), fill var(--t);
+}
+
+.lockmark .lm-glow {
+  fill: var(--gold);
+  opacity: 0;
+  filter: blur(9px);
+  transition: opacity var(--t-slow) var(--ease-out);
+}
+
+/* — locked: shackle seated, pins down, dial at rest — */
+.lockmark[data-state="locked"] .lm-shackle {
+  transform: rotate(0deg);
+}
+
+.lockmark[data-state="locked"] .lm-pin {
+  transform: translateY(0);
+}
+
+/* — working: the dial turns, pins hunt, nothing opens yet — */
+.lockmark[data-state="working"] .lm-ticks,
+.lockmark[data-state="working"] .lm-notch {
+  animation: lm-spin 1.5s linear infinite;
+}
+
+.lockmark[data-state="working"] .lm-pin {
+  animation: lm-hunt 900ms var(--ease-in-out) infinite alternate;
+}
+
+.lockmark[data-state="working"] .lm-pin.p2 {
+  animation-delay: 140ms;
+}
+
+.lockmark[data-state="working"] .lm-pin.p3 {
+  animation-delay: 280ms;
+}
+
+/* — unlocked: pins drop clear, dial settles past the gate, shackle swings open — */
+.lockmark[data-state="unlocked"] .lm-shackle {
+  transform: rotate(-32deg) translateY(-7px);
+}
+
+.lockmark[data-state="unlocked"] .lm-ticks,
+.lockmark[data-state="unlocked"] .lm-notch {
+  transform: rotate(214deg);
+}
+
+.lockmark[data-state="unlocked"] .lm-pin {
+  transform: translateY(4px);
+  fill: var(--gold-bright);
+}
+
+.lockmark[data-state="unlocked"] .lm-glow {
+  opacity: 0.5;
+}
+
+/* — denied: the shackle strains against the body and drops back — */
+.lockmark[data-state="denied"] {
+  animation: shake 500ms var(--ease-in-out);
+}
+
+.lockmark[data-state="denied"] .lm-body,
+.lockmark[data-state="denied"] .lm-dial {
+  stroke: var(--danger);
+}
+
+@keyframes lm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes lm-hunt {
+  to {
+    transform: translateY(3px);
+  }
+}
+
+/* The load sequence: the lock draws itself in, then the wordmark arrives.
+   It covers the crypto worker booting, which is genuinely a beat or two. */
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 26px;
+  background: radial-gradient(700px 500px at 50% 40%, var(--ink-850), var(--ink-950) 70%);
+  animation: fade 300ms var(--ease-out) both;
+}
+
+.splash.leaving {
+  animation: splash-out 520ms var(--ease-out) forwards;
+}
+
+@keyframes splash-out {
+  to {
+    opacity: 0;
+    transform: scale(1.06);
+    visibility: hidden;
+  }
+}
+
+.splash .lockmark {
+  animation: pop 700ms var(--ease-spring) both;
+}
+
+.splash .lockmark .lm-shackle {
+  animation: lm-seat 900ms var(--ease-spring) both;
+}
+
+@keyframes lm-seat {
+  0% {
+    transform: rotate(-46deg) translateY(-14px);
+    opacity: 0;
+  }
+  55% {
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(0deg);
+    opacity: 1;
+  }
+}
+
+.splash .splash-word {
+  font-family: var(--font-display);
+  font-size: 30px;
+  letter-spacing: 0.34em;
+  text-indent: 0.34em;
+  text-transform: uppercase;
+  color: var(--gold);
+  animation: rise 700ms 260ms var(--ease-out) both;
+}
+
+.splash .splash-note {
+  color: var(--text-faint);
+  font-size: 12.5px;
+  letter-spacing: 0.05em;
+  animation: rise 700ms 420ms var(--ease-out) both;
+}
+
+/* ── info bubble ──────────────────────────────────────────────────────────── */
+
+/* The rule this enforces: a screen states the *fact*, and the reasoning lives one
+   click away. Dumping four sentences of caveat next to every control trains people
+   to read none of it, which is worse than not writing it — and most of the caveats
+   in this app are ones a user genuinely needs at the moment they ask, not before. */
+
+.info {
+  position: relative;
+  display: inline-flex;
+  vertical-align: middle;
+}
+
+.info-dot {
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  border: 1px solid rgb(227 178 60 / 45%);
+  color: var(--gold);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 600;
+  font-style: italic;
+  line-height: 1;
+  cursor: help;
+  box-shadow: none;
+  transition: background var(--t-fast), color var(--t-fast), transform var(--t-fast);
+}
+
+.info-dot::after {
+  display: none;
+}
+
+.info-dot:hover:not(:disabled),
+.info-dot[aria-expanded="true"] {
+  background: var(--gold);
+  color: var(--ink-950);
+  transform: none;
+  filter: none;
+}
+
+.info-dot[aria-expanded="true"] {
+  animation: pulse-ring 1s var(--ease-out);
+}
+
+.info-pop {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 9px);
+  left: 50%;
+  width: min(340px, 78vw);
+  translate: -50% 0;
+  padding: 14px 16px;
+  background: var(--ink-750);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lift);
+  color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.62;
+  text-align: left;
+  text-transform: none;
+  letter-spacing: normal;
+  animation: pop 200ms var(--ease-spring) both;
+  cursor: auto;
+}
+
+/* Flip to the left when the bubble sits near the right edge. */
+.info-pop.flip-left {
+  left: auto;
+  right: 0;
+  translate: 0 0;
+}
+
+/* And upward when there is no room below. An explanation cut off at the fold is worse than none —
+   the reader can see there was more. */
+.info-pop.flip-up {
+  top: auto;
+  bottom: calc(100% + 9px);
+}
+
+.info-pop.flip-up::before {
+  top: auto;
+  bottom: -5px;
+  border-left: 0;
+  border-top: 0;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.info-pop::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  width: 9px;
+  height: 9px;
+  translate: -50% 0;
+  rotate: 45deg;
+  background: var(--ink-750);
+  border-left: 1px solid var(--line);
+  border-top: 1px solid var(--line);
+}
+
+.info-pop.flip-left::before {
+  left: auto;
+  right: 14px;
+  translate: 0 0;
+}
+
+.info-pop h4 {
+  margin: 0 0 7px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--gold-bright);
+  letter-spacing: 0.01em;
+}
+
+.info-pop p {
+  margin: 0 0 9px;
+}
+
+.info-pop p:last-child {
+  margin-bottom: 0;
+}
+
+.info-pop strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* ── notices ──────────────────────────────────────────────────────────────── */
+
+.hint {
+  color: var(--text-faint);
+  font-size: 13px;
+  margin: 8px 0 0;
+}
+
+.notice {
+  display: flex;
+  gap: 11px;
+  align-items: flex-start;
+  background: var(--gold-veil);
+  border: 1px solid rgb(227 178 60 / 22%);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-dim);
+  margin: 14px 0;
+  animation: pop 260ms var(--ease-out) both;
+}
+
+.notice .mark {
+  color: var(--gold);
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.notice.warn {
+  background: var(--warn-veil);
+  border-color: rgb(224 165 74 / 30%);
+}
+
+.notice.warn .mark {
+  color: var(--warn);
+}
+
+.notice.bad {
+  background: var(--danger-veil);
+  border-color: rgb(229 107 115 / 30%);
+}
+
+.notice.bad .mark {
+  color: var(--danger);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--ok-veil);
+  border: 1px solid rgb(134 201 141 / 30%);
+  color: var(--ok);
+  border-radius: var(--radius-pill);
+  padding: 5px 13px 5px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  animation: pop 300ms var(--ease-spring) both;
+}
+
+.badge .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentcolor;
+  box-shadow: 0 0 0 0 currentcolor;
+  animation: pulse-ring 2.4s var(--ease-out) infinite;
+}
+
+.badge.gold {
+  background: var(--gold-veil);
+  border-color: rgb(227 178 60 / 30%);
+  color: var(--gold);
+}
+
+.pill {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: rgb(255 255 255 / 3%);
+  color: var(--text-faint);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.code {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  background: var(--ink-950);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 13px 15px;
+  overflow-wrap: anywhere;
+  color: var(--gold-bright);
+}
+
+.check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 12px 0;
+  font-size: 14px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.check input {
+  flex: 0 0 auto;
+  min-width: auto;
+  width: 17px;
+  height: 17px;
+  margin-top: 2px;
+  accent-color: var(--gold);
+}
+
+/* ── file browser ─────────────────────────────────────────────────────────── */
+
+.crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  color: var(--text-faint);
+  flex: 1;
+  min-width: 150px;
+  overflow: hidden;
+}
+
+.crumbs button {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  color: var(--text-dim);
+  font-weight: 550;
+  padding: 3px 6px;
+  border-radius: 6px;
+}
+
+.crumbs button::after {
+  display: none;
+}
+
+.crumbs button:hover:not(:disabled) {
+  color: var(--gold-bright);
+  background: var(--gold-veil);
+  filter: none;
+  transform: none;
+}
+
+.crumbs .sep {
+  opacity: 0.4;
+}
+
+.crumbs .here {
+  color: var(--text);
+  font-weight: 600;
+  padding: 3px 6px;
+}
+
+.entries {
+  list-style: none;
+  padding: 0;
+  margin: 16px 0 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.entries li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  transition: background var(--t-fast), transform var(--t-fast) var(--ease-out);
+}
+
+.entries li:hover {
+  background: rgb(255 255 255 / 3%);
+  transform: translateX(3px);
+}
+
+.entries .name {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.entries .glyph {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: rgb(255 255 255 / 4%);
+  border: 1px solid var(--line-soft);
+  color: var(--text-faint);
+  transition: color var(--t-fast), border-color var(--t-fast), background var(--t-fast);
+}
+
+.entries .name.dir .glyph {
+  color: var(--gold);
+  background: var(--gold-veil);
+  border-color: rgb(227 178 60 / 25%);
+}
+
+.entries li:hover .glyph {
+  color: var(--gold-bright);
+  border-color: rgb(227 178 60 / 40%);
+}
+
+.entries .meta {
+  color: var(--text-faint);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.dropzone {
+  transition: border-color var(--t), background var(--t), box-shadow var(--t);
+}
+
+.dropzone.dragging {
+  border-color: rgb(227 178 60 / 60%);
+  background: linear-gradient(180deg, rgb(227 178 60 / 8%), var(--ink-850));
+  box-shadow: 0 0 0 1px var(--gold-glow), 0 0 60px -20px var(--gold);
+}
+
+.dropzone.dragging::after {
+  content: "Drop to encrypt";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius);
+  background: rgb(11 11 15 / 72%);
+  color: var(--gold-bright);
+  font-family: var(--font-display);
+  font-size: 20px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  pointer-events: none;
+  animation: fade 160ms var(--ease-out) both;
+}
+
+/* ── empty state ──────────────────────────────────────────────────────────── */
+
+.empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 46px 20px;
+  text-align: center;
+  color: var(--text-faint);
+  animation: rise var(--t-slow) var(--ease-out) both;
+}
+
+.empty .lockmark {
+  opacity: 0.55;
+  animation: drift 3.4s var(--ease-in-out) infinite alternate;
+}
+
+.empty strong {
+  color: var(--text-dim);
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.empty p {
+  margin: 0;
+  max-width: 40ch;
+  font-size: 13px;
+}
+
+/* ── progress ─────────────────────────────────────────────────────────────── */
+
+.progress {
+  margin: 16px 0;
+}
+
+.progress .bar {
+  height: 7px;
+  background: var(--ink-950);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+
+.progress .bar span {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, var(--gold-deep), var(--gold), var(--gold-bright));
+  background-size: 200% 100%;
+  box-shadow: 0 0 14px -2px var(--gold);
+  transition: width 200ms var(--ease-out);
+  animation: sheen 1.6s linear infinite;
+}
+
+.progress .bar.indeterminate span {
+  width: 34% !important;
+  animation: indeterminate 1.3s var(--ease-in-out) infinite;
+}
+
+@keyframes indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(330%);
+  }
+}
+
+/* ── recovery phrase ──────────────────────────────────────────────────────── */
+
+.phrase-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 8px;
+  margin: 16px 0;
+}
+
+.phrase-word {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  padding: 9px 12px;
+  background: var(--ink-950);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  color: var(--gold-bright);
+  animation: rise 320ms var(--ease-out) both;
+}
+
+.phrase-word .n {
+  color: var(--text-faint);
+  font-size: 11px;
+  min-width: 15px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.phrase-word.blank {
+  color: var(--text-faint);
+  border-style: dashed;
+}
+
+.phrase-word.quiz {
+  padding: 0 0 0 10px;
+  border-color: rgb(227 178 60 / 40%);
+}
+
+.phrase-word.quiz input {
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 9px 10px 9px 4px;
+  font-family: var(--font-mono);
+  font-size: 14px;
+}
+
+.phrase-word.quiz input:focus {
+  box-shadow: none;
+}
+
+.phrase-word.ok {
+  border-color: rgb(134 201 141 / 45%);
+  color: var(--ok);
+}
+
+.phrase-word.bad {
+  border-color: rgb(229 107 115 / 45%);
+  color: var(--danger);
+  animation: shake 400ms var(--ease-in-out);
+}
+
+.phrase-entry {
+  width: 100%;
+  min-height: 108px;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1.9;
+  letter-spacing: 0.02em;
+}
+
+.phrase-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--text-faint);
+  min-height: 22px;
+}
+
+.phrase-status.ok {
+  color: var(--ok);
+}
+
+.phrase-status.bad {
+  color: var(--danger);
+}
+
+.fingerprint {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  letter-spacing: 0.28em;
+  color: var(--gold-bright);
+  text-indent: 0.28em;
+}
+
+/* ── toasts ───────────────────────────────────────────────────────────────── */
+
+.toasts {
+  position: fixed;
+  right: 18px;
+  bottom: 62px;
+  z-index: 50;
+  display: grid;
+  gap: 9px;
+  justify-items: end;
+  pointer-events: none;
+  max-width: min(400px, calc(100vw - 36px));
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 15px;
+  background: var(--ink-750);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--gold);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-lift);
+  font-size: 13.5px;
+  color: var(--text);
+  pointer-events: auto;
+  animation: toast-in 380ms var(--ease-spring) both;
+}
+
+.toast.leaving {
+  animation: toast-out 240ms var(--ease-in-out) forwards;
+}
+
+.toast.bad {
+  border-left-color: var(--danger);
+}
+
+.toast.good {
+  border-left-color: var(--ok);
+}
+
+.toast button {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  color: var(--gold);
+  font-weight: 600;
+  padding: 2px 6px;
+}
+
+.toast button::after {
+  display: none;
+}
+
+.toast button:hover {
+  filter: none;
+  transform: none;
+  text-decoration: underline;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(28px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+}
+
+/* ── status bar ───────────────────────────────────────────────────────────── */
+
+.status {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  background: rgb(7 7 10 / 88%);
+  backdrop-filter: blur(14px);
+  border-top: 1px solid var(--line-soft);
+  font-size: 12.5px;
+  color: var(--text-faint);
+}
+
+.status .beacon {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  flex: 0 0 auto;
+  transition: background var(--t);
+}
+
+.status.busy {
+  color: var(--gold);
+}
+
+.status.busy .beacon {
+  background: var(--gold);
+  animation: pulse-ring 1.2s var(--ease-out) infinite;
+}
+
+.status .trailing {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── skeleton ─────────────────────────────────────────────────────────────── */
+
+.skeleton {
+  height: 13px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--ink-800) 25%, var(--ink-700) 37%, var(--ink-800) 63%);
+  background-size: 300% 100%;
+  animation: sheen 1.4s linear infinite;
+}
+
+/* ── responsive ───────────────────────────────────────────────────────────── */
+
+@media (max-width: 680px) {
+  .shell {
+    padding: 22px 14px 92px;
+  }
+
+  .masthead {
+    gap: 13px;
+  }
+
+  .masthead .wordmark {
+    font-size: 27px;
+  }
+
+  .panel {
+    padding: 17px 15px;
+  }
+
+  .row > input,
+  .row > select,
+  .row > textarea {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .row > button,
+  .row > .filebutton {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .toasts {
+    left: 14px;
+    right: 14px;
+    max-width: none;
+    justify-items: stretch;
+  }
+}
+
+/* ── reduced motion ───────────────────────────────────────────────────────────
+   Everything above is decoration except the lock, whose *position* carries the
+   state. So motion collapses to near-zero rather than to zero: the shackle still
+   ends up open or shut, it simply gets there without the journey. */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .lockmark[data-state="working"] .lm-ticks,
+  .lockmark[data-state="working"] .lm-notch,
+  .lockmark[data-state="working"] .lm-pin,
+  .empty .lockmark {
+    animation: none !important;
+  }
+}

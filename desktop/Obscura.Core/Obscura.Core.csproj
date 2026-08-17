@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Obscura.Core</RootNamespace>
+    <AssemblyName>Obscura.Core</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      One dependency, and it supplies the two primitives .NET does not have.
+
+      - Argon2id: no BCL implementation exists.
+      - AES-256-GCM-SIV (RFC 8452): no BCL implementation exists either, and it is the wrong
+        primitive to hand-roll. Deterministic filename encryption is the part of this format where a
+        subtle mistake is silent — a wrong nonce derivation still produces plausible-looking
+        ciphertext, and the vault only stops working when a file cannot be found again.
+
+      AES-GCM, SHA-256, HMAC and HKDF come from the BCL, which is hardware-accelerated.
+    -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A console runner, not a test project.
+
+    Smart App Control is enforced on the development machine, and under it `dotnet test` discovers
+    zero tests in any project — the test host is blocked from loading the assemblies. A plain
+    executable that returns a non-zero exit code on failure runs everywhere, is what CI invokes, and
+    has the useful property that its output is readable without a test explorer.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Obscura.Vectors</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Obscura.Core\Obscura.Core.csproj" />
+  </ItemGroup>
+
+</Project>

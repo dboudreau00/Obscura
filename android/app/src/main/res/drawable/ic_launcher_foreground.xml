@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Launcher foreground: the Obscura padlock, drawn as vectors.
+
+  The same silhouette as `LockGlyph` in Compose and the web mark's outline — a shackle on a rounded
+  body with a keyhole punched through it. Deliberately the *simplified* form: at 48dp a launcher
+  icon cannot show a twelve-tick dial, which turns into a grey smudge, so the detail is dropped
+  rather than the shape changed.
+
+  Vector rather than PNG so there is exactly one asset instead of five density buckets, and it stays
+  crisp on any launcher. The 108dp canvas is the adaptive-icon standard; the artwork is kept inside
+  the middle 72dp safe zone because launchers mask the outer ring to whatever shape they like, and
+  anything outside it gets clipped on round-icon devices.
+
+  The gradient is what makes the shackle read as metal rather than as a flat outline; the launcher
+  renders it fine and the monochrome variant flattens it automatically.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Shackle -->
+    <path
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M42,48 L42,40 A12,12 0 0 1 66,40 L66,48">
+        <aapt:attr xmlns:aapt="http://schemas.android.com/aapt"
+            name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="42" android:startY="26"
+                android:endX="66" android:endY="48">
+                <item android:offset="0.0" android:color="#FBEEC9" />
+                <item android:offset="0.45" android:color="#E3B23C" />
+                <item android:offset="1.0" android:color="#B8892A" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Body -->
+    <path android:pathData="M36,47 L72,47 A6,6 0 0 1 78,53 L78,76 A6,6 0 0 1 72,82 L36,82 A6,6 0 0 1 30,76 L30,53 A6,6 0 0 1 36,47 Z">
+        <aapt:attr xmlns:aapt="http://schemas.android.com/aapt"
+            name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="30" android:startY="47"
+                android:endX="78" android:endY="82">
+                <item android:offset="0.0" android:color="#F5D181" />
+                <item android:offset="0.55" android:color="#E3B23C" />
+                <item android:offset="1.0" android:color="#B8892A" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Keyhole, punched through in the plate colour -->
+    <path
+        android:fillColor="@color/ic_launcher_background"
+        android:pathData="M54,60 m-6,0 a6,6 0 1,0 12,0 a6,6 0 1,0 -12,0" />
+    <path
+        android:fillColor="@color/ic_launcher_background"
+        android:pathData="M51,64 L57,64 L58.5,75 L49.5,75 Z" />
+</vector>

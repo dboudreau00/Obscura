@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">Obscura</string>
+
+    <string name="backup_channel_name">Camera roll backup</string>
+    <string name="backup_channel_description">
+        Shows progress while new photos are encrypted and uploaded.
+    </string>
+
+    <!-- Deliberately says nothing about *which* photos. A notification is visible on a lock screen
+         to whoever is holding the phone, so a filename here would leak exactly what the vault
+         exists to hide. -->
+    <string name="backup_notification_title">Encrypting new photos</string>
+    <string name="backup_notification_progress">%1$d of %2$d</string>
+    <string name="backup_notification_waiting">Waiting for the vault to be unlocked</string>
+</resources>

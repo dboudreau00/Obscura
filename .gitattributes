@@ -1,0 +1,29 @@
+# Normalise line endings in the repository, so a Windows checkout and a Linux checkout of the same
+# commit produce the same bytes.
+* text=auto eol=lf
+
+# These two must keep LF whatever the platform. CI runs `./gradlew` on ubuntu-latest, and a CRLF
+# shebang line makes the kernel look for an interpreter named "sh\r" — the failure reads as
+# "bad interpreter: No such file or directory", which points at the wrong thing entirely.
+android/gradlew text eol=lf
+gradlew text eol=lf
+
+# Windows-only scripts, conversely, keep CRLF.
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary. Marked explicitly rather than left to content detection, so a diff never tries to merge
+# one and a checkout never rewrites bytes inside it.
+*.png binary
+*.jpg binary
+*.jar binary
+*.apk binary
+*.aab binary
+*.keystore binary
+*.webp binary
+*.ico binary
+
+# Test vectors are the normative cross-implementation contract. Showing them in a diff is the point
+# — a change here means the format moved and every implementation has to be re-run.
+packages/crypto-core/vectors/*.json text eol=lf diff

@@ -1,0 +1,38 @@
+<Project>
+  <!--
+    Shared build settings for the desktop port.
+
+    `RestorePackagesPath` is deliberately left at the machine default: this repository is built
+    offline against the local NuGet cache, and pointing restore at a project-local folder would make
+    every build attempt to reach nuget.org.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <!-- The crypto here is the third implementation of a format two others already agree on. A
+         warning that turns out to be a real bug is cheaper to fix now than a vault someone cannot
+         open later. -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!--
+      NU1900 is "could not reach nuget.org to check for known vulnerabilities". That is a statement
+      about the network, not about this code, and on a machine building offline against the local
+      package cache it is the normal case. Promoting it to an error means an offline build fails for
+      a reason that has nothing to do with the build.
+
+      The audit itself stays on: when there *is* a network, a real advisory still surfaces as
+      NU1901-NU1904, and those are still errors.
+    -->
+    <WarningsNotAsErrors>NU1900</WarningsNotAsErrors>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <!--
+      Invariant globalization: no ICU, so string comparison cannot vary with the host locale.
+      Directly load-bearing here — vault listings are sorted by code point, and the whole reason that
+      is normative is that a locale-aware sort had two implementations returning the same directory
+      in different orders.
+    -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+</Project>

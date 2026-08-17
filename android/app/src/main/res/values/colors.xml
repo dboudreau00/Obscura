@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches the web console's page background, so the two read as one product. -->
+    <color name="obscura_background">#07070A</color>
+    <!-- The icon's plate sits a shade lighter than the window, so the mark has something to sit on
+         rather than floating on the launcher wallpaper. -->
+    <color name="ic_launcher_background">#101016</color>
+    <color name="obscura_gold">#E3B23C</color>
+    <color name="obscura_gold_bright">#F5D181</color>
+</resources>

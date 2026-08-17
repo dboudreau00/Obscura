@@ -1,0 +1,42 @@
+{
+  "description": "Deterministic AES-256-GCM-SIV filename encryption. Same name + same directory must always produce the same stored name; different directories must diverge.",
+  "masterKeyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+  "cases": [
+    {
+      "dirId": "",
+      "name": "photo.jpg",
+      "kind": "file",
+      "storedName": "ut5_KLE9dV4Hq_Kj9yC5PJAPc_RpH0LjCw.obs"
+    },
+    {
+      "dirId": "",
+      "name": "photo.jpg",
+      "kind": "directory",
+      "storedName": "ut5_KLE9dV4Hq_Kj9yC5PJAPc_RpH0LjCw.obsd"
+    },
+    {
+      "dirId": "dir-one",
+      "name": "photo.jpg",
+      "kind": "file",
+      "storedName": "8dh1EAWP_ZY0zFAxRwGGhmJjLGXt1i5WtA.obs"
+    },
+    {
+      "dirId": "dir-two",
+      "name": "photo.jpg",
+      "kind": "file",
+      "storedName": "skcIpiaMunLQCAOOFQ2U6NJ30jbZF_Usyg.obs"
+    },
+    {
+      "dirId": "",
+      "name": "Ordner mit Umlauten äöü.txt",
+      "kind": "file",
+      "storedName": "doPNRwydMOSatLpE5NUZnlmnvM3WLJX6wb6Q3vb4pc4dSa9NTX8o5tEPaOJUDA.obs"
+    },
+    {
+      "dirId": "",
+      "name": "写真.heic",
+      "kind": "file",
+      "storedName": "zzP25U1iy9tvc1opTdMK_vGFMa1JJe9vjyuv.obs"
+    }
+  ]
+}

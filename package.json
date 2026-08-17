@@ -1,0 +1,20 @@
+{
+  "name": "obscura",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Client-side encrypted vault for Google Drive with Android camera-roll backup and a web console",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "vectors": "npm run vectors -w @obscura/crypto-core",
+    "verify": "npm run build && npm run typecheck && npm run test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

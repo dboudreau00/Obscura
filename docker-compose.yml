@@ -1,0 +1,50 @@
+# Self-hosted Obscura.
+#
+#   cp .env.example .env   # edit OBSCURA_ORIGIN and the Google client id
+#   docker compose up -d
+#
+# One service on purpose. There is no database container because the server uses SQLite through
+# Node's built-in driver — for a personal or small-team deployment that is the right shape, and it
+# removes the single most common way a self-host attempt stalls.
+
+services:
+  obscura:
+    build: .
+    image: obscura:local
+    restart: unless-stopped
+    ports:
+      # Bound to localhost by default. Expose it publicly only through a TLS-terminating proxy —
+      # bearer tokens over plain HTTP on a LAN is not a threat model this project endorses.
+      - "127.0.0.1:8787:8787"
+    environment:
+      PORT: 8787
+      OBSCURA_DB: /data/obscura.sqlite
+      OBSCURA_STATIC_DIR: /app/web
+      # Comma-separated. Must match the origin the console is actually served from.
+      OBSCURA_ORIGIN: ${OBSCURA_ORIGIN:-http://localhost:8787}
+      # Set to 1 when a proxy terminates TLS in front of this, so HSTS is sent and forwarded
+      # client addresses are trusted for rate limiting.
+      OBSCURA_BEHIND_TLS: ${OBSCURA_BEHIND_TLS:-0}
+      OBSCURA_TRUST_PROXY: ${OBSCURA_TRUST_PROXY:-0}
+      OBSCURA_LOG_LEVEL: ${OBSCURA_LOG_LEVEL:-info}
+      # Leave unset to expose /v1/metrics openly, which is fine on a private network.
+      OBSCURA_METRICS_TOKEN: ${OBSCURA_METRICS_TOKEN:-}
+      OBSCURA_RP_ID: ${OBSCURA_RP_ID:-localhost}
+    volumes:
+      - obscura-data:/data
+    # The container needs no write access to its own filesystem — only to /data.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  obscura-data:

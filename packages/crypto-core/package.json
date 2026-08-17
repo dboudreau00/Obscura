@@ -1,0 +1,39 @@
+{
+  "name": "@obscura/crypto-core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OBSCURA-1 vault format — TypeScript reference implementation (browser + Node)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    }
+  },
+  "files": [
+    "dist",
+    "vectors"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "vectors": "node --experimental-strip-types scripts/gen-vectors.ts",
+    "wordlist": "node --experimental-strip-types scripts/gen-wordlist.ts"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^2.3.0",
+    "@noble/hashes": "^2.0.0"
+  },
+  "devDependencies": {
+    "@scure/bip39": "^2.0.0",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  }
+}

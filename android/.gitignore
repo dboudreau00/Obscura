@@ -1,0 +1,9 @@
+# Machine-local SDK path. Not needed here — ANDROID_HOME is the supported route, and lint errors on
+# this file's path escaping. Android Studio recreates it on first open; keep it out of the repo.
+local.properties
+
+# Build output and tool caches.
+.gradle/
+.kotlin/
+build/
+*/build/

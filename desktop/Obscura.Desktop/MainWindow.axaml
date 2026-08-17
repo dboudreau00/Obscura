@@ -1,0 +1,72 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Obscura.Desktop"
+        x:Class="Obscura.Desktop.MainWindow"
+        Title="Obscura"
+        Width="1000" Height="720"
+        MinWidth="720" MinHeight="560"
+        Background="#07070A">
+
+  <Grid RowDefinitions="Auto,*,Auto">
+
+    <!-- Masthead. The lock is the app's state indicator, not an illustration: it sits closed, works
+         visibly while Argon2 grinds, strains and drops back when a password is wrong, and swings
+         open on success. -->
+    <Border Grid.Row="0" Padding="28,22,28,18">
+      <StackPanel Orientation="Horizontal" Spacing="18">
+        <local:LockMark x:Name="HeaderLock" Width="52" Height="53.7" VerticalAlignment="Center" />
+        <StackPanel VerticalAlignment="Center" Spacing="2">
+          <TextBlock Classes="wordmark" Text="OBSCURA" />
+          <TextBlock Classes="muted" MaxWidth="520"
+                     Text="Encrypted on this machine before anything is written. Whoever holds the storage gets opaque blobs with opaque names." />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center"
+                    HorizontalAlignment="Right">
+          <Button x:Name="LockButton" Classes="ghost" Content="Lock" IsVisible="False" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+
+    <!--
+      HorizontalScrollBarVisibility="Disabled" is doing real work, not tidying: without it the
+      ScrollViewer offers its content unbounded width, so a wrapping TextBlock never wraps and long
+      sentences were being clipped at the window edge instead. Disabled constrains the content to
+      the viewport, which is what makes the wrapping actually happen.
+    -->
+    <ScrollViewer Grid.Row="1" Padding="28,0,28,20"
+                  HorizontalScrollBarVisibility="Disabled"
+                  VerticalScrollBarVisibility="Auto">
+      <!--
+        MaxWidth is doing two jobs.
+
+        The visible one is typographic: a paragraph set across a maximised 4K window is unreadable,
+        and 880px is about the widest comfortable measure for this size of text.
+
+        The other is a layout bound. Without an upper limit, a long paragraph could measure wider
+        than the card holding it and paint straight through the border — a Border does not clip its
+        child by default, so the text was running past the panel and being cut off at the window
+        edge instead of wrapping inside the card.
+      -->
+      <!--
+        Stretch, not Center. A centred ContentControl is measured at its content's desired width, so
+        the cards shrank to whatever the widest button needed and sat in a narrow column with a huge
+        gutter either side. Stretch fills the available width, and MaxWidth still caps the line
+        length. Left-aligned matches the masthead above it.
+      -->
+      <ContentControl x:Name="Screen" Classes="screen"
+                      MaxWidth="880" HorizontalAlignment="Stretch" />
+    </ScrollViewer>
+
+    <Border Grid.Row="2" Background="#0B0B0F" BorderBrush="#1E1E28" BorderThickness="0,1,0,0"
+            Padding="20,10">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <Ellipse x:Name="Beacon" Grid.Column="0" Width="7" Height="7" Fill="#7D7768"
+                 VerticalAlignment="Center" Margin="0,0,10,0" />
+        <TextBlock x:Name="StatusText" Grid.Column="1" Classes="faint" Text="No vault open."
+                   VerticalAlignment="Center" />
+        <TextBlock x:Name="StatusRight" Grid.Column="2" Classes="faint" Text="Locked"
+                   VerticalAlignment="Center" />
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

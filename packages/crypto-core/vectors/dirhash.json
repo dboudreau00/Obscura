@@ -1,0 +1,22 @@
+{
+  "description": "Directory ID → physical storage path. Hides tree shape and path depth.",
+  "macKeyHex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+  "cases": [
+    {
+      "dirId": "",
+      "path": "d/QI/A6HZRAAXHEUUPWECROWU6KRDASV632"
+    },
+    {
+      "dirId": "dir-one",
+      "path": "d/GM/7X3LM2L4QBALD2HXZFRVV46OIM6HZI"
+    },
+    {
+      "dirId": "dir-two",
+      "path": "d/QE/UYTHYMC3Y7UBBCYVWZNKECRNIQ6GD7"
+    },
+    {
+      "dirId": "AAAAAAAAAAAAAAAAAAAAAA",
+      "path": "d/65/L33B4BXKUANTOQUHGIUHHIGUJ436TG"
+    }
+  ]
+}

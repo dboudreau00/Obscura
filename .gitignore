@@ -1,0 +1,38 @@
+# Dependencies and build output. Every one of these is reproducible from a checkout:
+# `npm install`, `./gradlew`, `dotnet build`.
+node_modules/
+dist/
+build/
+bin/
+obj/
+*.tsbuildinfo
+
+# Gradle and Kotlin caches. android/.gitignore covers these too; repeated here so the rule
+# survives someone flattening the module.
+.gradle/
+.kotlin/
+android/local.properties
+
+# Vendored jars that nothing on the build path references — BouncyCastle and org.json both come
+# from Maven Central via settings.gradle.kts. Kept out so a clone does not carry 9 MB of jars
+# that no build step opens.
+android/libs/
+
+# Local state. The server writes a SQLite file next to itself, and .env holds real credentials —
+# .env.example is the one that belongs in the repo.
+.env
+*.sqlite
+*.sqlite-*
+*.log
+
+# Build artifacts that are outputs, not sources.
+*.apk
+*.aab
+
+# Editor and OS noise.
+.vs/
+.idea/
+.vscode/
+*.user
+.DS_Store
+Thumbs.db

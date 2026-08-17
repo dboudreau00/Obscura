@@ -1,0 +1,652 @@
+/**
+ * Getting data back out.
+ *
+ * An encrypted vault whose only reader is the app that wrote it is a trap, not a safe. Two exports
+ * exist, and they answer different questions:
+ *
+ * - {@link exportVault} writes the **decrypted** contents to a ZIP. This is the "I want my files
+ *   back, in a form anything can read" path — the answer to being locked out by a bug, a dead
+ *   phone, or this project being abandoned.
+ * - {@link createKeyBackup} writes the **manifest**: the wrapped keys and the vault id, no
+ *   plaintext. This is the "the storage is fine but the manifest object is gone" path, which is the
+ *   one failure that otherwise destroys a vault whose ciphertext is entirely intact.
+ *
+ * The ZIP is written with the store method — no compression. Encrypted media is already
+ * incompressible, so deflate would spend CPU on a phone to save nothing; and store means the
+ * archive can be read by hand with a hex editor if it ever comes to that.
+ */
+
+import { gcm } from "@noble/ciphers/aes.js";
+import { ObscuraError } from "./errors.ts";
+import { crc32 } from "./zip.ts";
+import { fromB64u, toB64u, utf8 } from "./encoding.ts";
+import { deriveKekFromPassword, hkdfSha256, randomBytes } from "./kdf.ts";
+import { parseManifest } from "./vault.ts";
+import { ARGON2_EXPORT, GCM_NONCE_LEN, VAULT_FORMAT, type Argon2Params, type VaultManifest } from "./types.ts";
+
+/** Where archive bytes go. Returning a promise lets a caller apply backpressure. */
+export type ByteSink = (chunk: Uint8Array) => void | Promise<void>;
+
+const LOCAL_HEADER_SIG = 0x04034b50;
+const CENTRAL_HEADER_SIG = 0x02014b50;
+const EOCD_SIG = 0x06054b50;
+const ZIP64_EOCD_SIG = 0x06064b50;
+const ZIP64_LOCATOR_SIG = 0x07064b50;
+/** Bit 11: the name is UTF-8. Without it, non-ASCII filenames decode as cp437 mojibake. */
+const FLAG_UTF8 = 0x0800;
+const ZIP64_THRESHOLD = 0xffffffff;
+const U16_MAX = 0xffff;
+
+interface CentralEntry {
+  name: Uint8Array;
+  crc: number;
+  size: number;
+  offset: number;
+  dosTime: number;
+  dosDate: number;
+  zip64: boolean;
+}
+
+/**
+ * A little-endian record builder.
+ *
+ * Written by hand rather than with `DataView`: a photo library crosses 65,000 files without being
+ * unusual, and each entry needs two headers of a dozen fields. Allocating a `Uint8Array` and a
+ * `DataView` per field made a 65,600-entry archive take seven seconds to write, almost all of it in
+ * DataView construction. Direct byte writes into one preallocated buffer bring the same archive
+ * under half a second.
+ */
+class Record {
+  readonly #buf: Uint8Array;
+  #at = 0;
+
+  constructor(size: number) {
+    this.#buf = new Uint8Array(size);
+  }
+
+  u16(value: number): this {
+    this.#buf[this.#at++] = value & 0xff;
+    this.#buf[this.#at++] = (value >>> 8) & 0xff;
+    return this;
+  }
+
+  u32(value: number): this {
+    const v = value >>> 0;
+    this.#buf[this.#at++] = v & 0xff;
+    this.#buf[this.#at++] = (v >>> 8) & 0xff;
+    this.#buf[this.#at++] = (v >>> 16) & 0xff;
+    this.#buf[this.#at++] = (v >>> 24) & 0xff;
+    return this;
+  }
+
+  /** Values are ordinary JS numbers, so this is exact to 2^53 — well past any real archive. */
+  u64(value: number): this {
+    return this.u32(value % 0x100000000).u32(Math.floor(value / 0x100000000));
+  }
+
+  bytes(value: Uint8Array): this {
+    this.#buf.set(value, this.#at);
+    this.#at += value.length;
+    return this;
+  }
+
+  done(): Uint8Array {
+    if (this.#at !== this.#buf.length) {
+      // A short record is a corrupt archive that reads fine until the day it matters, so this is a
+      // hard failure rather than a truncation.
+      throw new ObscuraError(`zip record is ${this.#at} bytes, expected ${this.#buf.length}`);
+    }
+    return this.#buf;
+  }
+}
+
+/**
+ * MS-DOS timestamp, which is what ZIP carries in its headers.
+ *
+ * Two-second resolution and no timezone — a 1980s format detail every archive still pays. Dates
+ * before 1980 are clamped rather than wrapped, because a negative year field makes some extractors
+ * refuse the whole archive.
+ */
+function dosTimestamp(date: Date): { dosTime: number; dosDate: number } {
+  const year = Math.max(1980, date.getFullYear());
+  return {
+    dosDate: ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate(),
+    dosTime: (date.getHours() << 11) | (date.getMinutes() << 5) | (date.getSeconds() >> 1),
+  };
+}
+
+/**
+ * A store-only ZIP writer with ZIP64 where it is needed.
+ *
+ * Sizes and CRC are known before each entry is written, so no data descriptors are used. That
+ * costs holding one file in memory at a time — the same cost every other path in this codebase
+ * already pays — and buys an archive that older extractors accept without argument.
+ */
+export class ZipWriter {
+  readonly #sink: ByteSink;
+  readonly #entries: CentralEntry[] = [];
+  readonly #names = new Set<string>();
+  #offset = 0;
+  #finished = false;
+
+  constructor(sink: ByteSink) {
+    this.#sink = sink;
+  }
+
+  get bytesWritten(): number {
+    return this.#offset;
+  }
+
+  get entryCount(): number {
+    return this.#entries.length;
+  }
+
+  async #write(chunk: Uint8Array): Promise<void> {
+    // Only await when the sink actually returns a promise. A synchronous sink — which is what an
+    // in-memory export and every test use — otherwise pays a microtask turn per header, twice per
+    // entry, and an archive has as many entries as the user has photos.
+    const pending = this.#sink(chunk);
+    if (pending) await pending;
+    this.#offset += chunk.length;
+  }
+
+  /**
+   * Add one file.
+   *
+   * Names are normalised to forward slashes and stripped of any leading slash or `..` segment:
+   * a path-traversal entry in an archive is how an extractor gets talked into writing outside the
+   * directory the user chose, and this writer must never be the thing that produces one.
+   */
+  async add(name: string, data: Uint8Array, modifiedAt: Date = new Date()): Promise<void> {
+    if (this.#finished) throw new ObscuraError("this archive has already been finished");
+
+    const safe = sanitiseEntryName(name);
+    if (this.#names.has(safe)) throw new ObscuraError(`duplicate archive entry: ${safe}`);
+    this.#names.add(safe);
+
+    const nameBytes = utf8(safe);
+    const { dosTime, dosDate } = dosTimestamp(modifiedAt);
+    const crc = crc32(data);
+    // ZIP64 is per-entry: an archive holding one 5 GB video and a hundred thumbnails should not
+    // force every entry into the 64-bit form.
+    const zip64 = data.length > ZIP64_THRESHOLD || this.#offset > ZIP64_THRESHOLD;
+
+    const extraLength = zip64 ? 20 : 0;
+
+    this.#entries.push({
+      name: nameBytes,
+      crc,
+      size: data.length,
+      offset: this.#offset,
+      dosTime,
+      dosDate,
+      zip64,
+    });
+
+    const header = new Record(30 + nameBytes.length + extraLength)
+      .u32(LOCAL_HEADER_SIG)
+      .u16(zip64 ? 45 : 20)
+      .u16(FLAG_UTF8)
+      .u16(0) // stored
+      .u16(dosTime)
+      .u16(dosDate)
+      .u32(crc)
+      .u32(zip64 ? ZIP64_THRESHOLD : data.length)
+      .u32(zip64 ? ZIP64_THRESHOLD : data.length)
+      .u16(nameBytes.length)
+      .u16(extraLength)
+      .bytes(nameBytes);
+    if (zip64) header.u16(0x0001).u16(16).u64(data.length).u64(data.length);
+
+    await this.#write(header.done());
+    await this.#write(data);
+  }
+
+  /** Add an explicit directory entry, so empty folders survive the round trip. */
+  async addDirectory(name: string, modifiedAt: Date = new Date()): Promise<void> {
+    const withSlash = name.endsWith("/") ? name : `${name}/`;
+    await this.add(withSlash, new Uint8Array(0), modifiedAt);
+  }
+
+  /** Write the central directory and end-of-archive records. */
+  async finish(): Promise<number> {
+    if (this.#finished) throw new ObscuraError("this archive has already been finished");
+    this.#finished = true;
+
+    const centralStart = this.#offset;
+    for (const entry of this.#entries) {
+      const farOffset = entry.offset > ZIP64_THRESHOLD;
+      const needsZip64 = entry.zip64 || farOffset;
+      // Order is fixed by the spec: uncompressed, compressed, then offset — and only the fields
+      // whose 32-bit slot was set to 0xffffffff may appear.
+      const payloadLength = needsZip64 ? (farOffset ? 24 : 16) : 0;
+      const extraLength = needsZip64 ? payloadLength + 4 : 0;
+
+      const record = new Record(46 + entry.name.length + extraLength)
+        .u32(CENTRAL_HEADER_SIG)
+        .u16(45) // made by: 4.5, since any entry may carry a ZIP64 field
+        .u16(needsZip64 ? 45 : 20)
+        .u16(FLAG_UTF8)
+        .u16(0)
+        .u16(entry.dosTime)
+        .u16(entry.dosDate)
+        .u32(entry.crc)
+        .u32(needsZip64 ? ZIP64_THRESHOLD : entry.size)
+        .u32(needsZip64 ? ZIP64_THRESHOLD : entry.size)
+        .u16(entry.name.length)
+        .u16(extraLength)
+        .u16(0) // comment length
+        .u16(0) // disk number
+        .u16(0) // internal attributes
+        .u32(0) // external attributes
+        .u32(farOffset ? ZIP64_THRESHOLD : entry.offset)
+        .bytes(entry.name);
+      if (needsZip64) {
+        record.u16(0x0001).u16(payloadLength).u64(entry.size).u64(entry.size);
+        if (farOffset) record.u64(entry.offset);
+      }
+
+      await this.#write(record.done());
+    }
+
+    const centralSize = this.#offset - centralStart;
+    const needsZip64Eocd =
+      this.#entries.length > U16_MAX || centralStart > ZIP64_THRESHOLD || centralSize > ZIP64_THRESHOLD;
+
+    if (needsZip64Eocd) {
+      const zip64EocdOffset = this.#offset;
+      await this.#write(
+        new Record(56)
+          .u32(ZIP64_EOCD_SIG)
+          .u64(44) // size of this record minus its first 12 bytes
+          .u16(45)
+          .u16(45)
+          .u32(0)
+          .u32(0)
+          .u64(this.#entries.length)
+          .u64(this.#entries.length)
+          .u64(centralSize)
+          .u64(centralStart)
+          .done(),
+      );
+      await this.#write(
+        new Record(20).u32(ZIP64_LOCATOR_SIG).u32(0).u64(zip64EocdOffset).u32(1).done(),
+      );
+    }
+
+    const count = Math.min(this.#entries.length, U16_MAX);
+    await this.#write(
+      new Record(22)
+        .u32(EOCD_SIG)
+        .u16(0)
+        .u16(0)
+        .u16(count)
+        .u16(count)
+        .u32(Math.min(centralSize, ZIP64_THRESHOLD))
+        .u32(Math.min(centralStart, ZIP64_THRESHOLD))
+        .u16(0)
+        .done(),
+    );
+
+    return this.#offset;
+  }
+}
+
+/** Reject anything that would let an extractor write outside the chosen directory. */
+export function sanitiseEntryName(name: string): string {
+  const parts = name
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((part) => part !== "" && part !== "." && part !== "..");
+  if (parts.length === 0) throw new ObscuraError(`archive entry has no usable name: ${name}`);
+  const trailingSlash = name.endsWith("/") ? "/" : "";
+  return parts.join("/") + trailingSlash;
+}
+
+// ── Vault → archive ───────────────────────────────────────────────────────────
+
+/** The subset of {@link Vault} an export needs. Kept structural so tests can drive it directly. */
+export interface ExportableVault {
+  list(path?: string): Promise<{ name: string; kind: "file" | "directory" }[]>;
+  readFile(path: string): Promise<Uint8Array>;
+}
+
+export interface ExportProgress {
+  /** Vault-relative path currently being written. */
+  path: string;
+  filesDone: number;
+  bytesDone: number;
+}
+
+export interface ExportOptions {
+  /**
+   * Vault-relative directory to start from. Defaults to the whole vault.
+   *
+   * Archive paths stay vault-relative regardless — exporting `holiday` produces
+   * `holiday/2019/beach.jpg`, not `2019/beach.jpg`. Re-rooting would make two partial exports
+   * impossible to tell apart once they are both sitting in a downloads folder.
+   */
+  root?: string;
+  /** Prefix inside the archive, so an export can be dropped into a folder. */
+  archivePrefix?: string;
+  onProgress?: (progress: ExportProgress) => void;
+  /** Abort between files. An export of a 200 GB vault must be interruptible. */
+  signal?: { aborted: boolean };
+}
+
+export interface ExportSummary {
+  files: number;
+  directories: number;
+  bytes: number;
+  archiveBytes: number;
+  /** Files that could not be decrypted, with the reason. An export must not stop at the first one. */
+  failures: { path: string; reason: string }[];
+}
+
+/**
+ * Vault internals, which are bookkeeping rather than user data.
+ *
+ * Exporting `.obscura` would put the *trash* — files the user deliberately deleted — into an
+ * archive they are likely to hand to someone else. That is a privacy bug, not a completeness win.
+ */
+const INTERNAL_DIR = ".obscura";
+
+/**
+ * Decrypt a whole vault into a ZIP.
+ *
+ * Failures are collected rather than thrown: an export is most often reached for when something is
+ * already wrong, and one unreadable file must not cost the user the other nine hundred. The summary
+ * says exactly which ones did not make it.
+ */
+export async function exportVault(
+  vault: ExportableVault,
+  sink: ByteSink,
+  options: ExportOptions = {},
+): Promise<ExportSummary> {
+  const writer = new ZipWriter(sink);
+  const summary: ExportSummary = {
+    files: 0,
+    directories: 0,
+    bytes: 0,
+    archiveBytes: 0,
+    failures: [],
+  };
+  const prefix = options.archivePrefix ? `${sanitiseEntryName(options.archivePrefix)}/` : "";
+
+  const walk = async (vaultPath: string): Promise<void> => {
+    const entries = await vault.list(vaultPath);
+    for (const entry of entries) {
+      if (options.signal?.aborted) throw new ObscuraError("export cancelled");
+      if (vaultPath === "" && entry.name === INTERNAL_DIR) continue;
+
+      const childPath = vaultPath ? `${vaultPath}/${entry.name}` : entry.name;
+      if (entry.kind === "directory") {
+        summary.directories += 1;
+        await writer.addDirectory(prefix + childPath);
+        await walk(childPath);
+        continue;
+      }
+
+      let data: Uint8Array;
+      try {
+        data = await vault.readFile(childPath);
+      } catch (error) {
+        summary.failures.push({
+          path: childPath,
+          reason: error instanceof Error ? error.message : "could not be decrypted",
+        });
+        continue;
+      }
+      await writer.add(prefix + childPath, data);
+      summary.files += 1;
+      summary.bytes += data.length;
+      options.onProgress?.({ path: childPath, filesDone: summary.files, bytesDone: summary.bytes });
+    }
+  };
+
+  await walk(options.root ?? "");
+  summary.archiveBytes = await writer.finish();
+  return summary;
+}
+
+// ── Key backup ────────────────────────────────────────────────────────────────
+
+export const KEY_BACKUP_FORMAT = "obscura-key-backup";
+
+/**
+ * How a key backup's contents are protected.
+ *
+ * - `none` — the manifest in the clear, exactly as it sits in the storage provider. Still no
+ *   plaintext key, but the wrapped key is directly available to an offline cracker.
+ * - `password` — the whole manifest sealed under a passphrase at {@link ARGON2_EXPORT} cost.
+ * - `phrase` — sealed under the vault's 256-bit recovery secret. There is no password to guess.
+ */
+export type KeyBackupProtection = "none" | "password" | "phrase";
+
+export interface KeyBackupFile {
+  format: typeof KEY_BACKUP_FORMAT;
+  version: 1 | 2;
+  exportedAt: string;
+  vaultId: string;
+  /** Present on v1 files, and on v2 files with `protection: "none"`. */
+  manifest?: VaultManifest;
+  /** v2 only. The sealed manifest and the parameters needed to open it. */
+  sealed?: {
+    protection: Exclude<KeyBackupProtection, "none">;
+    kdf: { alg: "argon2id"; m: number; t: number; p: number; salt: string } | { alg: "hkdf-sha256"; salt: string };
+    nonce: string;
+    ciphertext: string;
+  };
+  /** Plain-language description of what the holder of this file can and cannot do. */
+  readme: string[];
+}
+
+/**
+ * Serialise the vault manifest for offline storage.
+ *
+ * What this file contains is the wrapped master key — the same bytes that already sit in the
+ * storage provider's copy of the manifest. It is not plaintext and not a key, but it *is* the
+ * ciphertext an offline password-guessing attack would run against. Treat it like the vault
+ * itself, which is exactly what the embedded readme says.
+ */
+export interface KeyBackupOptions {
+  /** Defaults to `password` when a passphrase is supplied, `phrase` for a secret, else `none`. */
+  passphrase?: string;
+  /** The vault's 32-byte recovery secret — the bytes a recovery phrase decodes to. */
+  recoverySecret?: Uint8Array;
+  /** Cost of the outer seal. Lowered only by tests; the default is deliberately painful. */
+  argon2?: Argon2Params;
+  now?: Date;
+}
+
+const README_COMMON = [
+  "This file restores access to an Obscura vault whose manifest has been lost. It is useless " +
+    "without the encrypted files themselves, which live in your storage provider.",
+  "It does NOT contain your files, your password, or your key in readable form.",
+];
+
+/**
+ * Serialise the vault manifest for offline storage, optionally sealed.
+ *
+ * ## Why this is sealed at all
+ *
+ * The unsealed form is the manifest exactly as it sits in the storage provider: no plaintext key,
+ * but the *wrapped* key is right there, and a wrapped key is the raw material for an offline
+ * password-guessing attack. There is no way to rate-limit that. A file on someone else's disk gets
+ * attacked at their hardware's speed, and no counter, lockout or server slows it by one guess.
+ *
+ * So the only lever is the cost of a guess, and this is where it can be pulled hard. The vault's own
+ * wrap has to stay interactive; a key backup is opened approximately never. Sealing it under
+ * {@link ARGON2_EXPORT} — 512 MiB, memory-hard — makes each guess cost roughly eight times what a
+ * guess against the vault wrap costs, on hardware that cannot parallelise its way out.
+ *
+ * `phrase` protection is the stronger option and the one worth recommending: the seal key comes from
+ * the vault's 256-bit recovery secret, so there is no password to guess at any speed. Its cost is
+ * that the backup is then only as recoverable as the phrase.
+ */
+export function createKeyBackup(manifest: VaultManifest, options: KeyBackupOptions = {}): string {
+  if (manifest.format !== VAULT_FORMAT) {
+    throw new ObscuraError(`not an ${VAULT_FORMAT} manifest`);
+  }
+  const now = options.now ?? new Date();
+
+  const protection: KeyBackupProtection = options.recoverySecret
+    ? "phrase"
+    : options.passphrase
+      ? "password"
+      : "none";
+
+  if (protection === "none") {
+    const backup: KeyBackupFile = {
+      format: KEY_BACKUP_FORMAT,
+      version: 2,
+      exportedAt: now.toISOString(),
+      vaultId: manifest.vaultId,
+      manifest,
+      readme: [
+        ...README_COMMON,
+        "This copy is UNPROTECTED: it holds your master key encrypted under your vault password, " +
+          "and someone with this file can guess passwords against it offline, as fast as their " +
+          "hardware allows, with nothing rate-limiting them. Store it the way you would store the " +
+          "vault itself.",
+        "Exporting it again with a passphrase or with your recovery phrase removes that exposure.",
+        "To use it: put this file back as the vault manifest in your storage folder, then unlock " +
+          "normally.",
+      ],
+    };
+    return `${JSON.stringify(backup, null, 2)}\n`;
+  }
+
+  const salt = randomBytes(32);
+  const nonce = randomBytes(GCM_NONCE_LEN);
+  const plaintext = utf8(JSON.stringify(manifest));
+
+  let key: Uint8Array;
+  let kdf: NonNullable<KeyBackupFile["sealed"]>["kdf"];
+  if (protection === "phrase") {
+    const secret = options.recoverySecret as Uint8Array;
+    if (secret.length !== 32) throw new ObscuraError("a recovery secret is 32 bytes");
+    key = hkdfSha256(secret, salt, "obscura/v1/keybackup");
+    kdf = { alg: "hkdf-sha256", salt: toB64u(salt) };
+  } else {
+    const params = options.argon2 ?? ARGON2_EXPORT;
+    key = deriveKekFromPassword(options.passphrase as string, salt, params);
+    kdf = { alg: "argon2id", m: params.m, t: params.t, p: params.p, salt: toB64u(salt) };
+  }
+
+  try {
+    // The vault id is bound in as AAD, so a sealed backup cannot be passed off as another vault's.
+    const ciphertext = gcm(key, nonce, utf8(`obscura/v1/keybackup|${manifest.vaultId}`)).encrypt(plaintext);
+    const backup: KeyBackupFile = {
+      format: KEY_BACKUP_FORMAT,
+      version: 2,
+      exportedAt: now.toISOString(),
+      vaultId: manifest.vaultId,
+      sealed: { protection, kdf, nonce: toB64u(nonce), ciphertext: toB64u(ciphertext) },
+      readme: [
+        ...README_COMMON,
+        protection === "phrase"
+          ? "This copy is sealed with your 24-word recovery phrase. There is no password to guess, " +
+            "so it cannot be brute-forced — but it is only as recoverable as that phrase."
+          : "This copy is sealed with a passphrase, deliberately expensive to test: roughly half a " +
+            "gigabyte of memory and several seconds per attempt, which is what makes guessing it " +
+            "impractical rather than merely slow.",
+        "To use it: open it in Obscura with the same passphrase or recovery phrase, and it will " +
+          "restore the vault manifest to your storage folder.",
+      ],
+    };
+    return `${JSON.stringify(backup, null, 2)}\n`;
+  } finally {
+    key.fill(0);
+  }
+}
+
+/** Read a key backup produced by {@link createKeyBackup}, validating enough to fail clearly. */
+export function parseKeyBackup(text: string): KeyBackupFile {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new ObscuraError("that file is not a key backup — it is not valid JSON");
+  }
+  if (typeof parsed !== "object" || parsed === null) {
+    throw new ObscuraError("that file is not a key backup");
+  }
+  const candidate = parsed as Partial<KeyBackupFile>;
+  if (candidate.format !== KEY_BACKUP_FORMAT) {
+    throw new ObscuraError("that file is not an Obscura key backup");
+  }
+  // v1 files are unsealed and still readable: someone's disaster backup must not stop working
+  // because the format learned to protect itself.
+  if (candidate.version !== 1 && candidate.version !== 2) {
+    throw new ObscuraError(`key backup version ${String(candidate.version)} is not supported`);
+  }
+
+  if (candidate.sealed) {
+    const { protection, kdf, nonce, ciphertext } = candidate.sealed;
+    if (protection !== "password" && protection !== "phrase") {
+      throw new ObscuraError("this key backup is sealed in a way this version does not understand");
+    }
+    if (typeof nonce !== "string" || typeof ciphertext !== "string" || !kdf) {
+      throw new ObscuraError("this key backup is sealed but incomplete");
+    }
+    return candidate as KeyBackupFile;
+  }
+
+  const manifest = candidate.manifest;
+  if (!manifest || manifest.format !== VAULT_FORMAT || !Array.isArray(manifest.keyWraps)) {
+    throw new ObscuraError("this key backup does not contain a usable vault manifest");
+  }
+  if (manifest.keyWraps.length === 0) {
+    throw new ObscuraError("this key backup contains no unlock methods — it cannot open anything");
+  }
+  return candidate as KeyBackupFile;
+}
+
+/** True when opening this backup needs a passphrase or the recovery phrase. */
+export function keyBackupIsSealed(backup: KeyBackupFile): boolean {
+  return Boolean(backup.sealed);
+}
+
+/**
+ * Recover the manifest from a key backup.
+ *
+ * Failures are deliberately indistinguishable: a wrong passphrase, a wrong recovery phrase, and a
+ * corrupted file all raise the same error. Telling them apart would hand an attacker a free oracle
+ * on a file they are already attacking offline.
+ */
+export function openKeyBackup(
+  backup: KeyBackupFile,
+  credentials: { passphrase?: string; recoverySecret?: Uint8Array } = {},
+): VaultManifest {
+  if (!backup.sealed) {
+    if (!backup.manifest) throw new ObscuraError("this key backup contains no manifest");
+    return backup.manifest;
+  }
+
+  const { kdf, nonce, ciphertext } = backup.sealed;
+  let key: Uint8Array;
+  if (kdf.alg === "hkdf-sha256") {
+    const secret = credentials.recoverySecret;
+    if (!secret) throw new ObscuraError("this key backup needs your recovery phrase");
+    key = hkdfSha256(secret, fromB64u(kdf.salt), "obscura/v1/keybackup");
+  } else {
+    const passphrase = credentials.passphrase;
+    if (passphrase === undefined) throw new ObscuraError("this key backup needs its passphrase");
+    // Cost comes from the file, not from this build: a backup written at 512 MiB must still open on
+    // a client whose default has since changed.
+    key = deriveKekFromPassword(passphrase, fromB64u(kdf.salt), kdf);
+  }
+
+  try {
+    const plaintext = gcm(key, fromB64u(nonce), utf8(`obscura/v1/keybackup|${backup.vaultId}`)).decrypt(
+      fromB64u(ciphertext),
+    );
+    return parseManifest(plaintext);
+  } catch (error) {
+    if (error instanceof ObscuraError) throw error;
+    throw new ObscuraError("could not open this key backup — wrong credential, or the file is damaged");
+  } finally {
+    key.fill(0);
+  }
+}

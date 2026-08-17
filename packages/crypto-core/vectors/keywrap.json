@@ -1,0 +1,50 @@
+{
+  "description": "KEK derivation for each unlock method, plus a fixed-nonce AES-256-GCM seal of the master key.",
+  "masterKeyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+  "vaultId": "vlt_0123456789abcdef",
+  "saltHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "cases": [
+    {
+      "name": "argon2id password (test-cost parameters)",
+      "method": "password",
+      "password": "correct horse battery staple",
+      "params": {
+        "m": 1024,
+        "t": 1,
+        "p": 1
+      },
+      "kekHex": "446abacde8996e6e2feda9171b50764f6e7259f54a80c3fc32669345cf67bfc9"
+    },
+    {
+      "name": "argon2id password (mobile profile)",
+      "method": "password",
+      "password": "hunter2",
+      "params": {
+        "m": 32768,
+        "t": 4,
+        "p": 1
+      },
+      "kekHex": "411fed7d704a16db18dc28a4a594e6cc75c0a711e25c87300cad3c1447a89686"
+    },
+    {
+      "name": "hkdf recovery secret",
+      "method": "recovery",
+      "secretHex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "kekHex": "e888f42b22b58aa7bfa8afddc765572f102fec163881b5002e7fc229f52e3508"
+    },
+    {
+      "name": "hkdf webauthn prf output",
+      "method": "passkey",
+      "secretHex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "kekHex": "533d495ef2b0a628c797ac901b638a81d983c3a9752de2320f14ded1541f58c2"
+    }
+  ],
+  "seal": {
+    "kekHex": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "nonceHex": "0102030405060708090a0b0c",
+    "wrapId": "wrp_fixed000000000000",
+    "wrapType": "password",
+    "aadUtf8": "obscura/v1/wrap|vlt_0123456789abcdef|wrp_fixed000000000000|password",
+    "ciphertextHex": "2f8ce82ca222967d0d67968fa80f56e05df6ca83bcfd50d4cb95407d976e130517e24aac0ed77b81b195f80d36071e9f21b5f63be9472be535fefba56c02522e3199bff1cedc309abde7ba7a4868f183"
+  }
+}
