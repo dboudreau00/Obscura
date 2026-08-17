@@ -4,6 +4,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import android.security.keystore.StrongBoxUnavailableException
 import dev.obscura.crypto.ObscuraCrypto
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -41,7 +42,7 @@ class DeviceKeyStore(private val keyAlias: String = DEFAULT_ALIAS) {
      * destroys the key — deliberately, so that adding an attacker's finger cannot silently grant
      * access to an existing vault.
      */
-    fun createKey(requireBiometric: Boolean = true): SecretKey {
+    fun createKey(requireBiometric: Boolean = true, strongBox: Boolean = true): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER)
         val spec = KeyGenParameterSpec.Builder(
             keyAlias,
@@ -58,13 +59,15 @@ class DeviceKeyStore(private val keyAlias: String = DEFAULT_ALIAS) {
                         KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
                     )
                 }
-                // No SDK_INT guard: minSdk is 26, so this is always available.
+                // No SDK_INT guard: minSdk is 26, so this is always available. Not conditional on
+                // StrongBox either — this is the flag that stops a newly enrolled fingerprint
+                // opening an existing vault, and it must survive the no-StrongBox path.
                 if (requireBiometric) {
                     setInvalidatedByBiometricEnrollment(true)
                 }
                 // StrongBox puts the key in dedicated secure hardware. Not every device has it, so
                 // fall back rather than refusing to run — handled in [createKeyWithFallback].
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     setIsStrongBoxBacked(true)
                 }
             }
@@ -74,23 +77,43 @@ class DeviceKeyStore(private val keyAlias: String = DEFAULT_ALIAS) {
         return generator.generateKey()
     }
 
-    /** StrongBox is unavailable on many devices; retry without it rather than failing the unlock. */
+    /**
+     * StrongBox is unavailable on many devices; retry without it rather than failing the unlock.
+     *
+     * **Only StrongBox is given up.** This previously caught every exception and rebuilt the key
+     * from a bare spec, which silently dropped `setInvalidatedByBiometricEnrollment(true)` and
+     * `setUserAuthenticationParameters` along with it. Since most hardware has no StrongBox, the
+     * fallback was the common path — so on most devices the property [createKey] documents as its
+     * reason for existing ("adding an attacker's finger cannot silently grant access to an existing
+     * vault") was quietly absent, and the only signal was a key that worked fine.
+     *
+     * A weaker key is a legitimate trade for hardware that cannot do better. Getting one because an
+     * unrelated call threw is not, so the catch names the exception it is willing to absorb and
+     * every other failure propagates.
+     */
     fun createKeyWithFallback(requireBiometric: Boolean = true): SecretKey =
-        runCatching { createKey(requireBiometric) }.getOrElse {
-            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER)
-            generator.init(
-                KeyGenParameterSpec.Builder(
-                    keyAlias,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .setUserAuthenticationRequired(requireBiometric)
-                    .build(),
-            )
-            generator.generateKey()
+        try {
+            createKey(requireBiometric)
+        } catch (error: Exception) {
+            if (!isStrongBoxUnavailable(error)) throw error
+            // Same spec minus StrongBox. Built by the same function so the security-relevant flags
+            // cannot drift apart from the primary path the way they did before.
+            createKey(requireBiometric, strongBox = false)
         }
+
+    /**
+     * StrongBoxUnavailableException is API 28+, and on some vendor images the failure surfaces as a
+     * plain provider exception instead, so the type check is backed up by the message.
+     */
+    private fun isStrongBoxUnavailable(error: Throwable): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            error is StrongBoxUnavailableException
+        ) {
+            return true
+        }
+        return generateSequence(error) { it.cause }
+            .any { it.message?.contains("StrongBox", ignoreCase = true) == true }
+    }
 
     private fun secretKey(): SecretKey =
         (keyStore.getKey(keyAlias, null) as? SecretKey)

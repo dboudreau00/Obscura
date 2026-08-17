@@ -31,6 +31,7 @@ import {
   FORMAT_VERSION,
   HEADER_LEN,
   VAULT_FORMAT,
+  assertArgon2Params,
   type Argon2Params,
   type ContentHeader,
   type DirEntry,
@@ -121,6 +122,16 @@ export function parseManifest(raw: Uint8Array): VaultManifest {
     }
     if (typeof kdf !== "object" || kdf === null || typeof (kdf as { alg?: unknown }).alg !== "string") {
       throw new FormatError(`key wrap ${id} has no key-derivation parameters`);
+    }
+    // The cost parameters are as hostile as the chunk size above, and were the one field here going
+    // straight to the KDF unchecked. An unbounded `m` is a permanent lockout written by anyone who
+    // can edit this file; an `m` of 8 is a password that falls in minutes.
+    if ((kdf as { alg: string }).alg === "argon2id") {
+      try {
+        assertArgon2Params(kdf as unknown as Argon2Params, "vault manifest");
+      } catch (error) {
+        throw new FormatError(error instanceof Error ? error.message : "bad Argon2 parameters");
+      }
     }
   }
 

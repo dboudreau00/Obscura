@@ -72,6 +72,24 @@ Adding a device, enrolling a passkey, or issuing a recovery code appends a wrap;
 
 `salt` is 32 random bytes per wrap, stored alongside it.
 
+**Argon2 parameters read from a manifest or a key backup MUST be bounded before use**, to
+`8 ≤ m ≤ 1048576`, `1 ≤ t ≤ 16`, `1 ≤ p ≤ 4`, integers throughout.
+
+The ceiling is the security-relevant half. Both files are untrusted — the manifest is plaintext JSON
+in a folder anyone with write access can edit, and a key backup is a file users are invited to
+receive and open. Argon2's cost is linear in `m`, so an unbounded value is a denial-of-service
+written by whoever can touch the file: `m = 4194304` asks for four gigabytes on every unlock attempt,
+and the device is killed instead. For a vault, being locked out of your own data is the harm.
+
+The floor rejects only what is *invalid* — zero, negative, and non-integer values, which degenerate
+the KDF; 8 KiB per lane is Argon2's own minimum. It deliberately does **not** try to reject "weak"
+parameters: rewriting a wrap's cost does not weaken it, it breaks it, since the KEK no longer
+derives. Choosing a weak profile is a decision only the code creating a vault can make.
+
+An implementation MUST NOT infer a new wrap's cost from an existing wrap's recorded parameters;
+re-wrapping uses this build's current profile. Inheriting them would let an edited manifest set the
+cost of the next password change.
+
 ### 3.2 The wrap itself
 
 ```
@@ -195,8 +213,14 @@ storedName     = b64u(encName) || ".obs"
 Including `dirId` in both the nonce and the AAD means the same filename in two different directories
 produces two different ciphertexts, so an observer cannot correlate names across the tree.
 
-Base64url is chosen over Base64 because `/` and `+` are hostile to path handling. Names longer than
-the backend's limit (Drive allows 255 UTF-8 bytes) MUST be shortened per §7.3.
+Base64url is chosen over Base64 because `/` and `+` are hostile to path handling. Names whose
+`storedName` would exceed the backend's limit (Drive allows 255 UTF-8 bytes) MUST be **rejected at
+write time** — see §7.3.
+
+A decrypted name MUST be re-validated against the same rules as a name being encrypted: non-empty,
+not `.` or `..`, and containing no `/`, `\`, or NUL. Authentication proves a key holder wrote the
+name, which in a vault shared with another person is not the same as proving this implementation
+wrote it, and a name carrying a separator flows onward into export archives and extraction paths.
 
 ---
 
@@ -242,14 +266,32 @@ order to the UI.
 
 ### 7.3 Long names
 
-If `storedName` exceeds 250 bytes:
+An implementation MUST refuse to write a name whose `storedName` would exceed
+`MAX_STORED_NAME_BYTES` (250). The usable plaintext limit follows from the encoding — a name is
+sealed with a 16-byte tag and then base64url-encoded, so
 
 ```
-shortName = base32(SHA-256(utf8(storedName))[0..20]) || ".obs.s"
+maxNameBytes(kind) = floor((250 - len(suffix)) * 3 / 4) - 16
 ```
 
-and the full `storedName` is written to a sibling object `shortName || ".name"`, itself encrypted per
-§5. This mirrors Cryptomator's `.c9s` mechanism.
+which is **168 bytes for a file** and 167 for a directory. The error MUST name the limit; the reason
+a 168-byte name is rejected is not guessable from the name the user typed.
+
+> **Withdrawn.** This section previously specified a Cryptomator-style `.c9s` alias:
+> `shortName = base32(SHA-256(utf8(storedName))[0..20]) || ".obs.s"`, with the full `storedName`
+> written to a sibling `shortName || ".name"` object.
+>
+> Only the alias half was ever implemented, and only in TypeScript. The sibling object was written by
+> nobody, so nothing could recover the real name; and `.obs.s` is not a suffix `kindOf` recognises,
+> so `list` skipped those objects entirely. The result was a file that was stored, was readable by
+> exact path, and was **invisible to every caller that enumerates** — the file browser, `fsck`, and
+> vault export, which omitted it while reporting no failure. Kotlin and C# implemented no shortening
+> at all, so the same name resolved to a different object on each platform.
+>
+> Restoring §7.3 properly means implementing both halves in all three implementations, regenerating
+> the vectors, and migrating existing aliases. Until then the limit is a hard bound, because a
+> refused write is recoverable and a silently unlisted file is not. `fsck` reports any surviving
+> alias as `unreachable-long-name`.
 
 ---
 

@@ -234,14 +234,14 @@ object VaultExporter {
             "argon2id" -> {
                 val pass = passphrase ?: error("this key backup needs its passphrase")
                 // Cost comes from the file, not this build: a backup written at 512 MiB must open
-                // even if the default changes later.
-                ObscuraCrypto.deriveKekFromPassword(
-                    pass,
-                    salt,
-                    (kdf["m"] as Number).toInt(),
-                    (kdf["t"] as Number).toInt(),
-                    (kdf["p"] as Number).toInt(),
-                )
+                // even if the default changes later. Within bounds, though — a key backup is a file
+                // people are told to save, move between machines, and open, which makes "whatever
+                // the file says" a way to hand someone a document that kills the app opening it.
+                val m = (kdf["m"] as Number).toInt()
+                val t = (kdf["t"] as Number).toInt()
+                val p = (kdf["p"] as Number).toInt()
+                VaultManifest.assertArgon2Params(m, t, p, "this key backup")
+                ObscuraCrypto.deriveKekFromPassword(pass, salt, m, t, p)
             }
             else -> error("this key backup is sealed in a way this version does not understand")
         }

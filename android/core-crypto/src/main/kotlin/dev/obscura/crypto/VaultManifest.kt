@@ -55,6 +55,43 @@ data class VaultManifest(
         private const val MIN_CHUNK_SIZE = 1024
         private const val MAX_CHUNK_SIZE = 64 * 1024 * 1024
 
+        /**
+         * Bounds on manifest-declared Argon2 cost, mirroring ARGON2_LIMITS in crypto-core/types.ts.
+         *
+         * The chunk size above was bounded from the start and these were not, which left the one
+         * field that goes straight to the KDF as the only unchecked one.
+         *
+         * **The ceiling is the security property.** An unbounded `m` is a permanent lockout that
+         * anyone able to write to the storage folder can install: cost scales linearly, so
+         * `m = 4194304` asks a phone to allocate four gigabytes on every unlock attempt and it is
+         * killed instead.
+         *
+         * **The floor is only a sanity check.** Rejecting a cheap wrap on read defends against
+         * nobody: an attacker who rewrites this to `m = 8` does not weaken the wrap, they break it,
+         * because the KEK no longer derives. Choosing a weak profile is a decision only the code
+         * creating a vault can make. So the floor rejects invalid values — zero and negative, which
+         * degenerate the KDF — and 8 KiB per lane is Argon2's own minimum.
+         */
+        private const val MIN_ARGON_M = 8
+        private const val MAX_ARGON_M = 1048576
+        private const val MIN_ARGON_T = 1
+        private const val MAX_ARGON_T = 16
+        private const val MIN_ARGON_P = 1
+        private const val MAX_ARGON_P = 4
+
+        internal fun assertArgon2Params(m: Int, t: Int, p: Int, label: String) {
+            fun check(value: Int, name: String, min: Int, max: Int) {
+                if (value < min || value > max) {
+                    throw ManifestException(
+                        "$label declares an out-of-range Argon2 $name: $value (allowed $min–$max)",
+                    )
+                }
+            }
+            check(m, "memory", MIN_ARGON_M, MAX_ARGON_M)
+            check(t, "iteration count", MIN_ARGON_T, MAX_ARGON_T)
+            check(p, "parallelism", MIN_ARGON_P, MAX_ARGON_P)
+        }
+
         fun parse(json: String): VaultManifest {
             val root =
                 try {
@@ -101,6 +138,13 @@ data class VaultManifest(
                 val kdf = wrap.obj("kdf") ?: throw ManifestException("key wrap $id has no key-derivation parameters")
                 val alg = kdf.string("alg") ?: throw ManifestException("key wrap $id has no key-derivation parameters")
 
+                // Defaults match ARGON2_DEFAULT in crypto-core; only used when the wrap omits them,
+                // which a conforming writer never does.
+                val m = kdf.int("m") ?: 65536
+                val t = kdf.int("t") ?: 3
+                val p = kdf.int("p") ?: 1
+                if (alg == "argon2id") assertArgon2Params(m, t, p, "vault manifest")
+
                 KeyWrap(
                     id = id,
                     type = type,
@@ -109,11 +153,9 @@ data class VaultManifest(
                     kdfSalt = kdf.string("salt") ?: "",
                     nonce = nonce,
                     ciphertext = ciphertext,
-                    // Defaults match ARGON2_DEFAULT in crypto-core; only used when the wrap omits
-                    // them, which a conforming writer never does.
-                    argonMemoryKiB = kdf.int("m") ?: 65536,
-                    argonIterations = kdf.int("t") ?: 3,
-                    argonParallelism = kdf.int("p") ?: 1,
+                    argonMemoryKiB = m,
+                    argonIterations = t,
+                    argonParallelism = p,
                     credentialId = kdf.string("credentialId"),
                 )
             }

@@ -16,7 +16,7 @@
  */
 
 import { IntegrityError } from "./errors.ts";
-import { directoryPath, kindOf, ROOT_DIR_ID } from "./names.ts";
+import { directoryPath, isOrphanedShortName, kindOf, ROOT_DIR_ID } from "./names.ts";
 import { MANIFEST_PATH as MANIFEST_OBJECT, type Vault } from "./vault.ts";
 
 export type FindingKind =
@@ -28,6 +28,13 @@ export type FindingKind =
   | "orphaned-directory"
   /** A stored object under no known directory prefix. */
   | "stray-object"
+  /**
+   * A file parked under a hashed alias by the withdrawn §7.3 name-shortening.
+   *
+   * Reported separately from `stray-object` because it is not debris — it is one of the user's
+   * files, with its bytes intact, that no listing can reach. It needs saying in those words.
+   */
+  | "unreachable-long-name"
   /** The file exists but its header will not parse or its chunks will not authenticate. */
   | "unreadable-file"
   /** The object's byte length does not match what its header claims. */
@@ -108,6 +115,20 @@ export async function fsck(vault: Vault, options: FsckOptions = {}): Promise<Fsc
 
       const kind = kindOf(storedName);
       if (kind === null) {
+        if (isOrphanedShortName(storedName)) {
+          findings.push({
+            kind: "unreachable-long-name",
+            objectPath,
+            detail:
+              "a file whose name was too long for the backend, written by a build that aliased it " +
+              "to a hash and never recorded the real name. The contents are intact and decrypt " +
+              "normally, but no listing can find it and an export will silently leave it out. " +
+              "Recover it by reading this object directly; names are now capped at write time so " +
+              "nothing new lands here.",
+            repairable: false,
+          });
+          continue;
+        }
         findings.push({
           kind: "stray-object",
           objectPath,

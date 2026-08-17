@@ -152,6 +152,47 @@ try {
                 (Join-Path $repo 'packages\crypto-core\vectors')
         }
 
+        # The check the vectors cannot make.
+        #
+        # Vectors prove each implementation reproduces the reference's output. They cannot prove the
+        # reverse — that what one implementation *writes* is readable by the others — because every
+        # fixture came from the reference. That gap let filename handling diverge across all three
+        # implementations without a single test going red, so this leg runs the other way, on one
+        # real folder on a real disk:
+        #
+        #   C#          creates the vault, three files, a sealed key backup
+        #   TypeScript  opens it, reads all three byte-for-byte, opens and re-seals the backup, writes
+        #   Kotlin      opens it, reads what both wrote, re-seals, writes
+        #   C#          reads everything back
+        #
+        # Skipped along with either the Kotlin or the desktop leg, since it needs all three.
+        if (-not $SkipKotlin) {
+            Step "cross-implementation: live three-way interop on a real folder" {
+                $dir = Join-Path ([System.IO.Path]::GetTempPath()) "obscura-interop-$PID"
+                $exe = Join-Path $repo 'desktop\Obscura.Vectors\bin\Debug\net9.0\Obscura.Vectors.exe'
+
+                & $exe --emit-interop $dir
+                if ($LASTEXITCODE -ne 0) { throw "C# could not emit the interop vault" }
+
+                Push-Location (Join-Path $repo 'packages\crypto-core')
+                try {
+                    node --experimental-strip-types scripts/interop-leg.ts $dir
+                    if ($LASTEXITCODE -ne 0) { throw "the TypeScript leg failed" }
+                } finally { Pop-Location }
+
+                Push-Location (Join-Path $repo 'android')
+                try {
+                    & ./gradlew :core-crypto:interop "-Pdir=$dir" --no-daemon -q
+                    if ($LASTEXITCODE -ne 0) { throw "the Kotlin leg failed" }
+                } finally { Pop-Location }
+
+                & $exe --read-interop $dir
+                if ($LASTEXITCODE -ne 0) { throw "C# could not read the folder back" }
+
+                Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+            }
+        }
+
         Step "desktop: Avalonia app builds" {
             dotnet build (Join-Path $repo 'desktop\Obscura.Desktop\Obscura.Desktop.csproj') -v q --nologo
         }

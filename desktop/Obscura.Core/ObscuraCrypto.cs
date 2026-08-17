@@ -385,6 +385,9 @@ public static class ObscuraCrypto
     public const string EncryptedNameSuffix = ".obs";
     public const string EncryptedDirSuffix = ".obsd";
 
+    /// <summary>Longest stored object name any backend here accepts; Drive allows 255 UTF-8 bytes.</summary>
+    public const int MaxStoredNameBytes = 250;
+
     private static byte[] FilenameNonce(byte[] macKey, string dirId)
     {
         using var hmac = new HMACSHA256(macKey);
@@ -415,16 +418,53 @@ public static class ObscuraCrypto
         return written == output.Length ? output : output[..written];
     }
 
-    public static string EncryptName(MasterKey key, string dirId, string name, bool isDirectory = false)
+    /// <summary>
+    /// Reject a name that cannot round-trip through the vault.
+    /// </summary>
+    /// <remarks>
+    /// Applied on read as well as on write. Guarding only the writer constrains names this
+    /// implementation produced; a vault shared with someone running a modified client can present
+    /// anything, and a name carrying a separator would flow onward into an export path.
+    /// </remarks>
+    private static void AssertUsableName(string name)
     {
         if (name.Length == 0) throw new FormatException_("name must not be empty");
         if (name is "." or ".." || name.Contains('/') || name.Contains('\\'))
         {
             throw new FormatException_($"illegal name: {name}");
         }
+        if (name.Contains('\0')) throw new FormatException_("name must not contain a NUL byte");
+    }
+
+    /// <summary>Longest plaintext name in UTF-8 bytes for this entry kind.</summary>
+    /// <remarks>
+    /// storedName = b64u(name || gcmSivTag(16)) || suffix, and unpadded b64u is ceil(n * 4 / 3).
+    /// </remarks>
+    public static int MaxNameBytes(bool isDirectory) =>
+        (MaxStoredNameBytes - (isDirectory ? EncryptedDirSuffix : EncryptedNameSuffix).Length) * 3 / 4
+        - GcmTagLength;
+
+    public static string EncryptName(MasterKey key, string dirId, string name, bool isDirectory = false)
+    {
+        AssertUsableName(name);
+
+        // Bounded rather than shortened. The TypeScript reference used to alias an over-long name to
+        // a hash (spec §7.3) without recording the real name anywhere, producing an object no
+        // listing recognises — the file was stored and invisible to enumeration, including to
+        // vault export. This implementation never had the aliasing and simply handed the backend a
+        // name it would reject with something opaque. Both now fail here, saying the same thing.
+        var nameBytes = Enc.Utf8(name);
+        var limit = MaxNameBytes(isDirectory);
+        if (nameBytes.Length > limit)
+        {
+            throw new FormatException_(
+                $"name is too long: {nameBytes.Length} bytes, limit is {limit}. Shorten it and try " +
+                "again — the vault stores names encrypted, which makes them longer than you typed.");
+        }
+
         var sealedName = RunAead(
             Siv(key.FilenameKey, FilenameNonce(key.MacKey, dirId), Enc.Utf8(dirId), forEncryption: true),
-            Enc.Utf8(name));
+            nameBytes);
         return Enc.ToB64U(sealedName) + (isDirectory ? EncryptedDirSuffix : EncryptedNameSuffix);
     }
 
@@ -435,9 +475,10 @@ public static class ObscuraCrypto
             : throw new FormatException_($"not an encrypted name: {storedName}");
 
         var body = storedName[..^suffix.Length];
+        string name;
         try
         {
-            return Enc.FromUtf8(RunAead(
+            name = Enc.FromUtf8(RunAead(
                 Siv(key.FilenameKey, FilenameNonce(key.MacKey, dirId), Enc.Utf8(dirId), forEncryption: false),
                 Enc.FromB64U(body)));
         }
@@ -445,6 +486,11 @@ public static class ObscuraCrypto
         {
             throw new IntegrityException("filename failed authentication — wrong key or tampered entry");
         }
+
+        // Authenticated is not the same as safe: the tag proves a key holder wrote it, which in a
+        // shared vault is not the same as "this code wrote it".
+        AssertUsableName(name);
+        return name;
     }
 
     /// <summary>

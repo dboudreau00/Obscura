@@ -37,6 +37,47 @@ public sealed record VaultManifest(
     private const int MinChunkSize = 1024;
     private const int MaxChunkSize = 64 * 1024 * 1024;
 
+    /// <summary>
+    /// Bounds on manifest-declared Argon2 cost, mirroring ARGON2_LIMITS in crypto-core/types.ts.
+    /// </summary>
+    /// <remarks>
+    /// The chunk size above was bounded from the start and these were not, leaving the one field
+    /// that goes straight to the KDF as the only unchecked one.
+    /// <para>
+    /// <b>The ceiling is the security property.</b> An unbounded <c>m</c> is a permanent lockout
+    /// installable by anyone who can write to the storage folder: cost scales linearly, so
+    /// <c>m = 4194304</c> asks for four gigabytes on every unlock attempt.
+    /// </para>
+    /// <para>
+    /// <b>The floor is only a sanity check.</b> Rejecting a cheap wrap on read defends against
+    /// nobody: an attacker who rewrites this to <c>m = 8</c> does not weaken the wrap, they break
+    /// it, because the KEK no longer derives. Choosing a weak profile is a decision only the code
+    /// creating a vault can make. So the floor rejects invalid values — zero and negative, which
+    /// degenerate the KDF — and 8 KiB per lane is Argon2's own minimum.
+    /// </para>
+    /// </remarks>
+    private const int MinArgonM = 8;
+    private const int MaxArgonM = 1048576;
+    private const int MinArgonT = 1;
+    private const int MaxArgonT = 16;
+    private const int MinArgonP = 1;
+    private const int MaxArgonP = 4;
+
+    internal static void AssertArgon2Params(int m, int t, int p, string label)
+    {
+        static void Check(int value, string name, int min, int max, string label)
+        {
+            if (value < min || value > max)
+            {
+                throw new ObscuraException(
+                    $"{label} declares an out-of-range Argon2 {name}: {value} (allowed {min}–{max})");
+            }
+        }
+        Check(m, "memory", MinArgonM, MaxArgonM, label);
+        Check(t, "iteration count", MinArgonT, MaxArgonT, label);
+        Check(p, "parallelism", MinArgonP, MaxArgonP, label);
+    }
+
     public KeyWrap? WrapOfType(string type) => KeyWraps.FirstOrDefault(w => w.Type == type);
 
     public static VaultManifest Parse(string json)
@@ -98,6 +139,13 @@ public sealed record VaultManifest(
             var alg = (string?)kdf["alg"]
                 ?? throw new ObscuraException($"key wrap {id} has no key-derivation parameters");
 
+            // Defaults match ARGON2_DEFAULT in crypto-core; only used when a wrap omits them, which
+            // a conforming writer never does.
+            var m = (int?)kdf["m"] ?? 65536;
+            var t = (int?)kdf["t"] ?? 3;
+            var p = (int?)kdf["p"] ?? 1;
+            if (alg == "argon2id") AssertArgon2Params(m, t, p, "vault manifest");
+
             wraps.Add(new KeyWrap(
                 id,
                 type,
@@ -106,11 +154,9 @@ public sealed record VaultManifest(
                 (string?)kdf["salt"] ?? "",
                 nonce,
                 ciphertext,
-                // Defaults match ARGON2_DEFAULT in crypto-core; only used when a wrap omits them,
-                // which a conforming writer never does.
-                (int?)kdf["m"] ?? 65536,
-                (int?)kdf["t"] ?? 3,
-                (int?)kdf["p"] ?? 1,
+                m,
+                t,
+                p,
                 (string?)kdf["credentialId"]));
         }
 

@@ -22,7 +22,14 @@ import { crc32 } from "./zip.ts";
 import { fromB64u, toB64u, utf8 } from "./encoding.ts";
 import { deriveKekFromPassword, hkdfSha256, randomBytes } from "./kdf.ts";
 import { parseManifest } from "./vault.ts";
-import { ARGON2_EXPORT, GCM_NONCE_LEN, VAULT_FORMAT, type Argon2Params, type VaultManifest } from "./types.ts";
+import {
+  ARGON2_EXPORT,
+  GCM_NONCE_LEN,
+  VAULT_FORMAT,
+  assertArgon2Params,
+  type Argon2Params,
+  type VaultManifest,
+} from "./types.ts";
 
 /** Where archive bytes go. Returning a promise lets a caller apply backpressure. */
 export type ByteSink = (chunk: Uint8Array) => void | Promise<void>;
@@ -590,6 +597,16 @@ export function parseKeyBackup(text: string): KeyBackupFile {
     if (typeof nonce !== "string" || typeof ciphertext !== "string" || !kdf) {
       throw new ObscuraError("this key backup is sealed but incomplete");
     }
+    // Checked before it reaches the KDF. This is the more exposed of the two untrusted sources for
+    // Argon2 parameters — a key backup is a file people are told to save, move between machines,
+    // and open — and an unbounded `m` here means a file that kills the app that opens it.
+    if (kdf.alg === "argon2id") {
+      try {
+        assertArgon2Params(kdf as unknown as Argon2Params, "this key backup");
+      } catch (error) {
+        throw new ObscuraError(error instanceof Error ? error.message : "bad Argon2 parameters");
+      }
+    }
     return candidate as KeyBackupFile;
   }
 
@@ -599,6 +616,18 @@ export function parseKeyBackup(text: string): KeyBackupFile {
   }
   if (manifest.keyWraps.length === 0) {
     throw new ObscuraError("this key backup contains no unlock methods — it cannot open anything");
+  }
+  // The unsealed path used to hand this manifest straight back while the sealed path validated
+  // what it decrypted — the weaker file getting the weaker checking, which is backwards. An
+  // unsealed backup is plaintext JSON that anyone can edit, so it earns *more* scrutiny, not less.
+  try {
+    parseManifest(utf8(JSON.stringify(manifest)));
+  } catch (error) {
+    throw new ObscuraError(
+      `this key backup's vault manifest is not usable: ${
+        error instanceof Error ? error.message : "unreadable"
+      }`,
+    );
   }
   return candidate as KeyBackupFile;
 }
@@ -621,7 +650,10 @@ export function openKeyBackup(
 ): VaultManifest {
   if (!backup.sealed) {
     if (!backup.manifest) throw new ObscuraError("this key backup contains no manifest");
-    return backup.manifest;
+    // Validated here as well as in `parseKeyBackup`, because this function is reachable with a
+    // manifest that never passed through the parser — and it is the one that hands the result to
+    // callers who will unlock with it.
+    return parseManifest(utf8(JSON.stringify(backup.manifest)));
   }
 
   const { kdf, nonce, ciphertext } = backup.sealed;
@@ -634,7 +666,15 @@ export function openKeyBackup(
     const passphrase = credentials.passphrase;
     if (passphrase === undefined) throw new ObscuraError("this key backup needs its passphrase");
     // Cost comes from the file, not from this build: a backup written at 512 MiB must still open on
-    // a client whose default has since changed.
+    // a client whose default has since changed. Within bounds, though — "whatever the file says"
+    // was how a hostile backup could make opening it allocate four gigabytes.
+    try {
+      assertArgon2Params(kdf as unknown as Argon2Params, "this key backup");
+    } catch (error) {
+      // Everything this module raises is an ObscuraError; callers catch that and show the message.
+      // A bare RangeError escaping here would reach a UI as an unhandled crash instead.
+      throw new ObscuraError(error instanceof Error ? error.message : "bad Argon2 parameters");
+    }
     key = deriveKekFromPassword(passphrase, fromB64u(kdf.salt), kdf);
   }
 

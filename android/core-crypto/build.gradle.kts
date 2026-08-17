@@ -49,3 +49,28 @@ tasks.test {
         showStandardStreams = true
     }
 }
+
+/**
+ * The Kotlin leg of the live three-way interop check: `./gradlew :core-crypto:interop -Pdir=<path>`.
+ *
+ * Vectors prove each implementation reproduces the reference's output. They cannot prove the reverse
+ * — that what one implementation *writes* is readable by the others — because every fixture came
+ * from the reference. That gap is not theoretical: name handling diverged across all three
+ * implementations and the vectors did not notice, because no fixture carries a name long enough to
+ * trigger it.
+ *
+ * A task rather than a hand-assembled `java -cp`, so `tools/verify.ps1` can run this leg without
+ * hunting jars out of the Gradle cache and silently skipping the check when it guesses wrong.
+ */
+tasks.register<JavaExec>("interop") {
+    group = "verification"
+    description = "Open a vault another implementation wrote, read it, write into it, re-seal it."
+    mainClass.set("dev.obscura.crypto.VectorTestKt")
+    classpath = sourceSets["test"].runtimeClasspath
+    args("--interop", project.findProperty("dir") as String? ?: "")
+    doFirst {
+        require((project.findProperty("dir") as String?).isNullOrEmpty().not()) {
+            "pass the interop directory: ./gradlew :core-crypto:interop -Pdir=<path>"
+        }
+    }
+}

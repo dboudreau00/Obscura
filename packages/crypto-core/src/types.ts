@@ -25,6 +25,16 @@ export const ENCRYPTED_NAME_SUFFIX = ".obs";
 export const ENCRYPTED_DIR_SUFFIX = ".obsd";
 export const MAX_STORED_NAME_BYTES = 250;
 
+/**
+ * Suffix of the hashed aliases written by the withdrawn §7.3 name-shortening.
+ *
+ * Nothing writes these any more. It survives as a constant so `fsck` can recognise and report an
+ * object left behind by an earlier build: the shortening produced an alias that `kindOf` does not
+ * classify as a vault entry, so those files are invisible to every listing and would otherwise be
+ * unfindable rather than merely awkward.
+ */
+export const SHORTENED_NAME_SUFFIX = ".obs.s";
+
 /** The subset of an unlocked master key that name/path derivation needs. */
 export interface MasterKeyLike {
   readonly encKey: Uint8Array;
@@ -96,6 +106,65 @@ export const ARGON2_MOBILE: Argon2Params = { m: 32768, t: 4, p: 1 };
  * that cost, and the point here is to be expensive rather than fast.
  */
 export const ARGON2_EXPORT: Argon2Params = { m: 524288, t: 4, p: 1 };
+
+/**
+ * Cost parameters this build will accept from a file it did not write.
+ *
+ * Argon2 parameters arrive from two places that are **not trusted**: the vault manifest, which is
+ * plaintext JSON sitting in the user's storage folder where anyone who can write to that folder can
+ * edit it, and a key backup, which is a file users are explicitly invited to receive and open.
+ * Both were passed straight to the KDF.
+ *
+ * **The ceiling is the security property.** Cost scales linearly with `m` and there was no upper
+ * bound, so `m: 4194304` made every unlock attempt allocate four gigabytes — measured here at 343 ms
+ * for the 64 MiB default against 4.9 s at 1 GiB, and a phone is killed long before that. That is a
+ * permanent denial of access to your own vault, installable by anyone who can touch the folder. For
+ * a tool whose job is keeping your photos, being locked out of them is the harm, not a nuisance.
+ *
+ * **The floor is only a sanity check, and deliberately so.** The first version of this bounded `m`
+ * below at 8 MiB on the theory that a cheap wrap is a weak wrap. It is — but refusing to *read* one
+ * defends against nobody. An attacker who rewrites the manifest to `m: 8` does not weaken the wrap,
+ * they break it: the KEK no longer derives, so unlock simply fails. And a weak wrap cannot be
+ * introduced by a hostile manifest either, because `changePassword` derives fresh parameters rather
+ * than inheriting the ones it finds. Choosing a cheap profile is a decision only the code creating a
+ * vault can make, and that decision belongs to whoever passes `params` — the library's job there is
+ * to default to something sound, which ARGON2_DEFAULT does.
+ *
+ * So the floor rejects what is *invalid* rather than what is weak: zero, negative, and non-integer
+ * values, which crash or degenerate the KDF rather than merely making it fast. `m: 8` is the Argon2
+ * specification's own minimum.
+ */
+export const ARGON2_LIMITS = {
+  /** Argon2's own minimum, 8 KiB per lane. Below this the KDF is not merely fast, it is invalid. */
+  minM: 8,
+  /** 1 GiB. Twice the export profile, and well past what any phone survives. */
+  maxM: 1048576,
+  minT: 1,
+  maxT: 16,
+  minP: 1,
+  /** Parallelism above this buys an attacker with many cores more than it buys the owner. */
+  maxP: 4,
+} as const;
+
+/**
+ * Validate Argon2 parameters read from an untrusted file.
+ *
+ * `label` names the file so the failure says which one to look at — being told a number is out of
+ * range without being told where it came from is not an actionable error.
+ */
+export function assertArgon2Params(params: Argon2Params, label: string): Argon2Params {
+  const check = (value: unknown, name: string, min: number, max: number): void => {
+    if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+      throw new RangeError(
+        `${label} declares an out-of-range Argon2 ${name}: ${String(value)} (allowed ${min}–${max})`,
+      );
+    }
+  };
+  check(params.m, "memory", ARGON2_LIMITS.minM, ARGON2_LIMITS.maxM);
+  check(params.t, "iteration count", ARGON2_LIMITS.minT, ARGON2_LIMITS.maxT);
+  check(params.p, "parallelism", ARGON2_LIMITS.minP, ARGON2_LIMITS.maxP);
+  return params;
+}
 
 /** Parsed content-header fields. `fileKey` is secret — do not log or serialise. */
 export interface ContentHeader {

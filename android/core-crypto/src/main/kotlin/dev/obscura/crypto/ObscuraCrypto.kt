@@ -45,6 +45,9 @@ object ObscuraCrypto {
     const val ENCRYPTED_NAME_SUFFIX = ".obs"
     const val ENCRYPTED_DIR_SUFFIX = ".obsd"
 
+    /** Longest stored object name any backend here accepts; Drive allows 255 UTF-8 bytes. */
+    const val MAX_STORED_NAME_BYTES = 250
+
     private const val HDR_PAYLOAD_LEN = 52
     private val secureRandom = SecureRandom()
 
@@ -380,12 +383,47 @@ object ObscuraCrypto {
     private fun filenameNonce(macKey: ByteArray, dirId: String): ByteArray =
         hmacSha256(macKey, concat(utf8("obscura/v1/fnonce"), utf8(dirId))).copyOf(GCM_NONCE_LEN)
 
-    fun encryptName(key: MasterKey, dirId: String, name: String, isDirectory: Boolean = false): String {
+    /**
+     * Reject a name that cannot round-trip through the vault.
+     *
+     * Applied on read as well as on write. Guarding only the writer constrains names this
+     * implementation produced; a vault shared with someone running a modified client can present
+     * anything, and a name carrying a separator would flow onward into an export path.
+     */
+    private fun assertUsableName(name: String) {
         require(name.isNotEmpty()) { "name must not be empty" }
         require(name != "." && name != ".." && !name.contains('/') && !name.contains('\\')) {
             "illegal name: $name"
         }
-        val sealed = gcmSiv(true, key.filenameKey, filenameNonce(key.macKey, dirId), utf8(dirId), utf8(name))
+        require(!name.contains('\u0000')) { "name must not contain a NUL byte" }
+    }
+
+    /**
+     * Longest plaintext name in UTF-8 bytes for this entry kind.
+     *
+     * storedName = b64u(name || gcmSivTag(16)) || suffix, and unpadded b64u is ceil(n * 4 / 3).
+     */
+    fun maxNameBytes(isDirectory: Boolean): Int {
+        val overhead = (if (isDirectory) ENCRYPTED_DIR_SUFFIX else ENCRYPTED_NAME_SUFFIX).length
+        return (MAX_STORED_NAME_BYTES - overhead) * 3 / 4 - GCM_TAG_LEN
+    }
+
+    fun encryptName(key: MasterKey, dirId: String, name: String, isDirectory: Boolean = false): String {
+        assertUsableName(name)
+
+        // Bounded rather than shortened. The TypeScript reference used to alias an over-long name to
+        // a hash (spec §7.3) without recording the real name anywhere, producing an object no
+        // listing could recognise — the file was stored and invisible. This implementation never had
+        // the aliasing, so it simply produced a name the backend would reject with something opaque.
+        // Both now fail here, in the same place, saying the same thing.
+        val nameBytes = utf8(name)
+        val limit = maxNameBytes(isDirectory)
+        require(nameBytes.size <= limit) {
+            "name is too long: ${nameBytes.size} bytes, limit is $limit. Shorten it and try again — " +
+                "the vault stores names encrypted, which makes them longer than you typed."
+        }
+
+        val sealed = gcmSiv(true, key.filenameKey, filenameNonce(key.macKey, dirId), utf8(dirId), nameBytes)
         return toB64u(sealed) + if (isDirectory) ENCRYPTED_DIR_SUFFIX else ENCRYPTED_NAME_SUFFIX
     }
 
@@ -397,7 +435,11 @@ object ObscuraCrypto {
         }
         val body = fromB64u(storedName.dropLast(suffix.length))
         val plain = gcmSiv(false, key.filenameKey, filenameNonce(key.macKey, dirId), utf8(dirId), body)
-        return String(plain, StandardCharsets.UTF_8)
+        val name = String(plain, StandardCharsets.UTF_8)
+        // Authenticated is not the same as safe: the tag proves a key holder wrote it, which in a
+        // shared vault is not the same as "this code wrote it".
+        assertUsableName(name)
+        return name
     }
 
     fun directoryPath(macKey: ByteArray, dirId: String): String {

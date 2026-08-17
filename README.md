@@ -114,13 +114,13 @@ sealed on the desktop opens on the phone, and that is [tested](#interoperability
 ## What actually works right now
 
 `pwsh tools/verify.ps1` → **ALL CHECKS PASSED**
-(241 crypto tests · 56 server tests · 212 Kotlin checks · 98 C# vector checks · web build · both
+(255 crypto tests · 59 server tests · 212 Kotlin checks · 98 C# vector checks · web build · both
 Android variants + lint · desktop build · secret scan). CI runs the same gate on every push —
 [.github/workflows/verify.yml](.github/workflows/verify.yml).
 
 | Component | State | Verified |
 |---|---|---|
-| **OBSCURA-1 format** — chunked AES-256-GCM, GCM-SIV filenames, hashed directory tree | Complete | ✅ 241 tests |
+| **OBSCURA-1 format** — chunked AES-256-GCM, GCM-SIV filenames, hashed directory tree | Complete | ✅ 255 tests |
 | **TypeScript implementation** (`packages/crypto-core`) | Complete | ✅ reference |
 | **Kotlin implementation** (`android/core-crypto`) | Complete | ✅ 78 vector checks |
 | **C# implementation** (`desktop/Obscura.Core`) | Complete | ✅ 98 vector checks, passed first run |

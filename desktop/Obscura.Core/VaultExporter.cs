@@ -228,12 +228,19 @@ public static class VaultExporter
                 key = ObscuraCrypto.HkdfSha256(recoverySecret, salt, "obscura/v1/keybackup");
                 break;
             case "argon2id":
+            {
                 if (passphrase is null) throw new ObscuraException("this key backup needs its passphrase");
                 // Cost comes from the file, not this build: a backup written at 512 MiB must open
-                // even if the default changes later.
-                key = ObscuraCrypto.DeriveKekFromPassword(
-                    passphrase, salt, (int)kdf["m"]!, (int)kdf["t"]!, (int)kdf["p"]!);
+                // even if the default changes later. Within bounds, though — a key backup is a file
+                // people are told to save, move between machines, and open, which makes "whatever
+                // the file says" a way to hand someone a document that kills the app opening it.
+                var m = (int)kdf["m"]!;
+                var t = (int)kdf["t"]!;
+                var p = (int)kdf["p"]!;
+                VaultManifest.AssertArgon2Params(m, t, p, "this key backup");
+                key = ObscuraCrypto.DeriveKekFromPassword(passphrase, salt, m, t, p);
                 break;
+            }
             default:
                 throw new ObscuraException("this key backup is sealed in a way this version does not understand");
         }

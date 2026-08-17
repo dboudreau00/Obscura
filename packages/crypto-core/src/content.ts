@@ -37,8 +37,27 @@ import {
 const HDR_PAYLOAD_LEN = 52; // fileKey(32) + nonceSeed(8) + plaintextSize(8) + chunkSize(4)
 const FLAGS = 0x0000;
 
+/**
+ * Chunk indices are a 32-bit counter inside a 12-byte nonce (`nonceSeed(8) || uint32BE(index)`), so
+ * a file may not have more chunks than that counter can distinguish. Past 2³² the index wraps and
+ * two chunks of one file are sealed under the same key *and* the same nonce, which is the failure
+ * AES-GCM does not survive: it leaks the XOR of the two plaintexts and exposes the authentication
+ * subkey, so an attacker can forge chunks at will.
+ *
+ * Unreachable at the 256 KiB default — it would take an exabyte — but `chunkSize` is a parameter,
+ * and at the format's 1 KiB minimum a 4 TB file gets there. Cheap to assert, catastrophic to miss.
+ */
+const MAX_CHUNK_COUNT = 0xffffffff;
+
 export function chunkCountFor(plaintextSize: number, chunkSize: number): number {
-  return Math.max(1, Math.ceil(plaintextSize / chunkSize));
+  const count = Math.max(1, Math.ceil(plaintextSize / chunkSize));
+  if (count > MAX_CHUNK_COUNT) {
+    throw new FormatError(
+      `a ${plaintextSize}-byte file in ${chunkSize}-byte chunks needs ${count} chunks, over the ` +
+        `${MAX_CHUNK_COUNT} the nonce counter can address — use a larger chunk size`,
+    );
+  }
+  return count;
 }
 
 /** Exact ciphertext length for a plaintext of `plaintextSize`. Invertible — see {@link plaintextSizeOf}. */

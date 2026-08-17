@@ -21,7 +21,7 @@ import {
   renderMetrics,
   statusClass,
 } from "./observability.ts";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 
 import { Database, verifyPassword } from "./db.ts";
 import { serveStatic } from "./static.ts";
@@ -144,6 +144,11 @@ route("POST", "/v1/auth/login", (ctx) => {
  * is resolved in favour of making the user re-authenticate.
  */
 route("POST", "/v1/auth/refresh", (ctx) => {
+  // Refresh tokens are 256 bits of CSPRNG output, so this is not what stops them being guessed —
+  // nothing needs to. It caps an unauthenticated endpoint that otherwise takes a database round
+  // trip per call, and it bounds how fast a client stuck in a refresh loop can hammer the reuse
+  // detector into revoking its own family. Loose enough that no legitimate client will meet it.
+  limit(ctx, "refresh", 60, 15 * 60_000);
   const refreshToken = requireString(ctx.body, "refreshToken");
   const session = db.findSessionByRefresh(refreshToken);
   if (!session) throw new HttpError(401, "invalid refresh token");
@@ -462,6 +467,25 @@ function resolveSession(req: IncomingMessage): Ctx["session"] {
   };
 }
 
+/**
+ * Constant-time bearer-token check.
+ *
+ * `===` on the whole header returns as soon as two bytes differ, so how long the comparison takes
+ * tracks how much of the token the caller got right — enough, over enough requests, to recover it a
+ * byte at a time. Every other secret comparison in this server already goes through
+ * `timingSafeEqual`; this one was reading `!==` while that function sat imported at the top of the
+ * same file.
+ *
+ * Both sides are hashed first so the comparison is over equal-length buffers whatever the caller
+ * sent: `timingSafeEqual` throws on a length mismatch, and returning early on length would leak the
+ * token's length.
+ */
+function bearerMatches(header: string | undefined, expected: string): boolean {
+  const supplied = createHash("sha256").update(header ?? "").digest();
+  const wanted = createHash("sha256").update(`Bearer ${expected}`).digest();
+  return timingSafeEqual(supplied, wanted);
+}
+
 function clientIpOf(req: IncomingMessage): string {
   // Trust a forwarding header only when explicitly configured; otherwise it is attacker-controlled
   // and would let anyone bypass per-IP rate limiting by spoofing it.
@@ -536,7 +560,7 @@ export const server = createServer((req, res) => {
     // Metrics are plain text and are exposed before routing so they cannot be affected by, or
     // cost, a database round trip.
     if (req.method === "GET" && url.pathname === "/v1/metrics") {
-      if (METRICS_TOKEN && req.headers.authorization !== `Bearer ${METRICS_TOKEN}`) {
+      if (METRICS_TOKEN && !bearerMatches(req.headers.authorization, METRICS_TOKEN)) {
         res.statusCode = 401;
         res.end(JSON.stringify({ error: "unauthorised" }));
         return;
