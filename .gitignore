@@ -29,7 +29,9 @@ android/libs/
 *.apk
 *.aab
 
-# Editor and OS noise.
+# Editor and OS noise. Per-developer tooling configuration is machine-specific and describes
+# nobody's project but its author's, so it stays out — but the general case belongs in a global
+# excludes file rather than here, where every contributor's choice of tools would accumulate.
 .vs/
 .idea/
 .vscode/

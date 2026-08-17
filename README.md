@@ -230,13 +230,15 @@ by anyone. That is inherent to the design, not a gap in it.
 | **[AUTH.md](docs/AUTH.md)** | Password / passkey / MFA design, and why TOTP guards the account rather than the files |
 | **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** | System shape, buckets, sources vs targets, sync, server threat model |
 | **[ROADMAP.md](docs/ROADMAP.md)** | What to build next, in order |
+| **[ENGINEERING-NOTES.md](docs/ENGINEERING-NOTES.md)** | Invariants that are not obvious from the code, and the mistakes already made once |
 
 ---
 
 ## Layout
 
 ```
-docs/                RESEARCH · CRYPTO-SPEC · AUTH · ARCHITECTURE · ROADMAP · screenshots
+docs/                RESEARCH · CRYPTO-SPEC · AUTH · ARCHITECTURE · ROADMAP ·
+                     ENGINEERING-NOTES · screenshots
 packages/crypto-core TypeScript OBSCURA-1 reference implementation + vector generator
 apps/server          zero-knowledge account/MFA/key-wrap API (Node, no runtime deps)
 apps/web             console (Vite + React, crypto in a Web Worker)
