@@ -2,6 +2,7 @@
   "name": "obscura",
   "version": "0.1.0",
   "private": true,
+  "license": "AGPL-3.0-only",
   "description": "Client-side encrypted vault for Google Drive with Android camera-roll backup and a web console",
   "workspaces": [
     "packages/*",

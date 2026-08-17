@@ -2,6 +2,7 @@
   "name": "@obscura/server",
   "version": "0.1.0",
   "private": true,
+  "license": "AGPL-3.0-only",
   "description": "Obscura zero-knowledge account, MFA, and key-wrap coordination API",
   "type": "module",
   "scripts": {

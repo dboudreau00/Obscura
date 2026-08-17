@@ -257,3 +257,20 @@ tools/verify.ps1     one command that checks all of the above
 4. **Put the server behind TLS** and give it backups and a scaling story.
 5. **Treat recovery UX as the highest-risk surface.** Zero-knowledge means a lost phrase is
    unrecoverable data loss; that flow deserves more care than the crypto did.
+
+---
+
+## Licence
+
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only).
+
+The Affero clause is the point rather than an afterthought. This is a tool whose entire claim is
+that you can check what it does with your files, and the ordinary GPL lets someone run a modified
+copy as a hosted service without ever publishing their changes — which is exactly the position a
+user of an encrypted vault cannot verify their way out of. **Under §13, running a modified version
+as a network service obliges you to offer its source to the people using it.** Self-hosting it
+unchanged carries no such duty; modifying it and serving other people does.
+
+For the avoidance of doubt about what the licence does *not* promise: §§15–16 disclaim all warranty.
+Nothing here has had an independent security review, and the status block at the top of this file
+means what it says.

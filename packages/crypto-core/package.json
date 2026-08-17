@@ -2,6 +2,7 @@
   "name": "@obscura/crypto-core",
   "version": "0.1.0",
   "private": true,
+  "license": "AGPL-3.0-only",
   "description": "OBSCURA-1 vault format — TypeScript reference implementation (browser + Node)",
   "type": "module",
   "main": "./dist/index.js",
