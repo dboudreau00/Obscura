@@ -7,7 +7,7 @@ rules before touching the format.
 ## What this is
 
 A Cryptomator-style client-side encrypted vault: Android app + web console + zero-knowledge server,
-storing ciphertext in Google Drive. Read [docs/RESEARCH.md](docs/RESEARCH.md) before proposing
+storing ciphertext in Google Drive. Read [RESEARCH.md](RESEARCH.md) before proposing
 anything involving Google Photos.
 
 ## Hard rules
@@ -102,6 +102,17 @@ dictionary, and rates `Abcdefghijkl1!` above `correct horse battery staple 7!`. 
 labels are observations rather than verdicts and why nothing gates on the score. Do not reword them
 into promises; if a real estimate is ever wanted, that means zxcvbn and a 400 KB dictionary in a
 bundle whose pitch is auditability, which is a trade worth making deliberately or not at all.
+
+**Entrance animations use `fill-mode: backwards`, never `both`/`forwards` — and the reason is
+subtle enough to have shipped.** Fill retains the value interpolated at progress 1, and a transform
+interpolated toward a missing final keyframe lands on the identity *matrix*, not on `none`. An
+identity transform still creates a stacking context, so every panel permanently trapped its own
+info popovers underneath the next panel — whatever z-index the popover carried, because sibling
+stacking contexts paint in DOM order. `backwards` keeps the half the stagger needs (the from-state
+during the delay) and retains nothing afterwards. `.panel:has(.info-pop)` in styles.css raises
+whichever panel holds an open popover, so the invariant survives any future rule that turns panels
+into stacking contexts again. Classic's `rise` is safe only because its last keyframe says
+`transform: none` explicitly.
 
 Two things from the source design were deliberately dropped: its Google Fonts `@import` (the console
 runs under `default-src 'self'` with no `font-src`, so that request is blocked and the page just
@@ -243,7 +254,7 @@ enums, no parameter properties (`constructor(private x)`), no namespaces. `tsc` 
 
 TOTP **cannot** gate decryption — a 6-digit time-derived code is not key material, and any design
 that pretends otherwise either hands the server a KEK input or just stores another file next to the
-vault. See [docs/AUTH.md §2.3](docs/AUTH.md#why-totp-is-not-a-key-factor). Label MFA honestly in the
+vault. See [AUTH.md §2.3](AUTH.md#why-totp-is-not-a-key-factor). Label MFA honestly in the
 UI: "protects your account", not "protects your files".
 
 ## Packaging rule

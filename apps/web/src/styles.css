@@ -302,6 +302,20 @@ hr {
 
 /* ── panels ───────────────────────────────────────────────────────────────── */
 
+/*
+ * A panel with an open info popover must stack above its siblings.
+ *
+ * The popover is absolutely positioned inside the panel with its own z-index, but z-index only
+ * competes inside one stacking context: the moment a panel becomes a context itself (an entrance
+ * animation whose final keyframe retained a transform did exactly that), a popover hanging below
+ * panel N paints UNDER panel N+1, which is opaque and later in DOM order. The keyframes no longer
+ * retain transforms, but this guard makes the invariant hold whatever future rule — a transform, a
+ * filter, a backdrop-filter — turns panels into contexts again.
+ */
+.panel:has(.info-pop) {
+  z-index: 30;
+}
+
 .panel {
   position: relative;
   background: linear-gradient(180deg, var(--ink-800), var(--ink-850));

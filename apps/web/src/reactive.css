@@ -59,7 +59,7 @@
   50% { transform: translateX(-4px) rotate(-1deg); }
   68% { transform: translateX(3px) rotate(0.6deg); }
   85% { transform: translateX(-1px); }
-  100% { transform: translateX(0); }
+  100% { opacity: 1; }
 }
 
 @keyframes r-row-in {
@@ -69,7 +69,6 @@
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -91,10 +90,17 @@
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
+/*
+ * The `to` keyframes deliberately carry no transform. With `fill-mode: both` the final
+ * keyframe's values are retained after the animation ends, and a retained transform — even
+ * `translateY(0)` — makes the element a permanent stacking context. Each panel then traps its
+ * own info popovers: a popover hanging below panel N painted UNDER panel N+1, whatever its
+ * z-index, because sibling stacking contexts paint in DOM order. A property absent from the last
+ * keyframe animates back to its base value and is not retained, which is exactly what is wanted.
+ */
 @keyframes r-panel-in {
   from {
     opacity: 0;
@@ -102,7 +108,6 @@
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -115,7 +120,7 @@
 /* ── panels arrive, rather than appearing ──────────────────────────────────── */
 
 [data-ui="reactive"] .panel {
-  animation: r-panel-in 300ms var(--out-r) both;
+  animation: r-panel-in 300ms var(--out-r) backwards;
   transition:
     border-color 220ms var(--out-r),
     box-shadow 220ms var(--out-r),
@@ -221,7 +226,7 @@
 
 .r-crossfade {
   display: inline-block;
-  animation: r-fade-up 190ms var(--out-r) both;
+  animation: r-fade-up 190ms var(--out-r) backwards;
 }
 
 /* ── status dot ────────────────────────────────────────────────────────────── */
@@ -234,7 +239,7 @@
 
 [data-ui="reactive"] .files li,
 [data-ui="reactive"] .file-row {
-  animation: r-row-in 260ms var(--out-r) both;
+  animation: r-row-in 260ms var(--out-r) backwards;
   transition:
     transform 200ms var(--out-r),
     border-color 200ms var(--out-r),
@@ -344,7 +349,7 @@
 /* ── wrong password: the whole card flinches ───────────────────────────────── */
 
 [data-ui="reactive"] .panel[data-denied="true"] {
-  animation: r-shudder 320ms var(--out-r) both;
+  animation: r-shudder 320ms var(--out-r) backwards;
   border-color: rgb(229 107 115 / 55%);
 }
 
