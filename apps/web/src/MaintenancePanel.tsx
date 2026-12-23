@@ -6,28 +6,18 @@
  * different mode from browsing, and mixing the two puts "empty trash" next to "download".
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+
+import type { FsckReport, KeyWrapSummary, TrashEntry } from "@obscura/crypto-core";
 
 import { Info } from "./Info.tsx";
 import { LockMark } from "./LockMark.tsx";
-import {
-  vaultClient,
-  type FsckReport,
-  type KeyWrapSummary,
-  type TrashEntry,
-} from "./vaultClient.ts";
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return `${value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`;
-}
+import type { ToastTone } from "./Toasts.tsx";
+import { messageOf } from "./actions.ts";
+import { formatBytes, save } from "./format.ts";
+import type { Jobs } from "./jobs.ts";
+import type { BackupProtection, NewPhrase } from "./protocol.ts";
+import type { OpenPlace } from "./vaultClient.ts";
 
 const WRAP_GLYPH: Record<string, string> = {
   password: "✦",
@@ -37,14 +27,14 @@ const WRAP_GLYPH: Record<string, string> = {
 };
 
 export interface MaintenancePanelProps {
-  onStatus: (message: string) => void;
+  place: OpenPlace;
+  jobs: Jobs;
   /** Hands a freshly rotated phrase up to the app, which shows it in the reveal flow. */
-  onRecoveryPhrase: (phrase: string, code: string, fingerprint: string) => void;
-  notify: (message: string, tone?: "info" | "good" | "bad") => void;
+  onRecoveryPhrase: (phrase: NewPhrase) => void;
+  notify: (message: string, tone?: ToastTone) => void;
 }
 
-export function MaintenancePanel({ onStatus, onRecoveryPhrase, notify }: MaintenancePanelProps) {
-  const client = useMemo(() => vaultClient(), []);
+export function MaintenancePanel({ place, jobs, onRecoveryPhrase, notify }: MaintenancePanelProps) {
   const [trash, setTrash] = useState<TrashEntry[]>([]);
   const [wraps, setWraps] = useState<KeyWrapSummary[]>([]);
   const [report, setReport] = useState<FsckReport | null>(null);
@@ -55,49 +45,36 @@ export function MaintenancePanel({ onStatus, onRecoveryPhrase, notify }: Mainten
   const [confirmPassword, setConfirmPassword] = useState("");
 
   const refresh = useCallback(async () => {
-    const [trashResult, wrapResult] = await Promise.all([client.trashList(), client.listWraps()]);
+    const [trashResult, wrapResult] = await Promise.all([place.call("trashList", {}), place.call("keys", {})]);
     setTrash(trashResult.entries);
-    setWraps(wrapResult.wraps);
-  }, [client]);
+    setWraps(wrapResult.keys);
+  }, [place]);
 
   useEffect(() => {
-    void refresh().catch(() => {
-      /* The panel is read-only until the vault is open; nothing to report. */
-    });
-  }, [refresh]);
+    refresh().catch((error: unknown) => notify(messageOf(error), "bad"));
+  }, [refresh, notify]);
 
-  const run = async (label: string, task: () => Promise<string>) => {
+  const run = async (_: string, task: () => Promise<string>) => {
     setBusy(true);
-    onStatus(`${label}…`);
     try {
       const message = await task();
-      onStatus(message);
       notify(message, "good");
       await refresh();
     } catch (error) {
-      const message = error instanceof Error ? error.message : `${label} failed.`;
-      onStatus(message);
-      notify(message, "bad");
+      notify(messageOf(error), "bad");
     } finally {
       setBusy(false);
     }
   };
 
-  const downloadKeyBackup = async (
-    options: { protection?: "none" | "password" | "phrase"; passphrase?: string; phrase?: string } = {},
-  ) => {
-    const { text } = await client.keyBackup(options);
-    const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `obscura-key-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    anchor.click();
-    URL.revokeObjectURL(url);
+  const downloadKeyBackup = async (protection: BackupProtection = { kind: "none" }) => {
+    const { text } = await place.call("keyBackup", { protection });
+    save(new Blob([text], { type: "application/json" }), `obscura-key-backup-${new Date().toISOString().slice(0, 10)}.json`);
     notify(
-      options.protection && options.protection !== "none"
-        ? "Sealed key backup saved."
-        : "Unsealed key backup saved. Keep it where you would keep the vault itself.",
-      options.protection && options.protection !== "none" ? "good" : "bad",
+      protection.kind === "none"
+        ? "Unsealed key backup saved. Keep it where you would keep the vault itself."
+        : "Sealed key backup saved.",
+      protection.kind === "none" ? "bad" : "good",
     );
   };
 
@@ -146,7 +123,7 @@ export function MaintenancePanel({ onStatus, onRecoveryPhrase, notify }: Mainten
                       disabled={busy}
                       onClick={() =>
                         void run("Restoring", async () => {
-                          const { path } = await client.trashRestore(entry.id);
+                          const { path } = await place.call("trashRestore", { id: entry.id });
                           return `Restored to ${path}.`;
                         })
                       }
@@ -158,7 +135,7 @@ export function MaintenancePanel({ onStatus, onRecoveryPhrase, notify }: Mainten
                       disabled={busy}
                       onClick={() =>
                         void run("Deleting permanently", async () => {
-                          await client.trashPurge(entry.id);
+                          await place.call("trashPurge", { id: entry.id });
                           return "Permanently deleted.";
                         })
                       }
@@ -175,7 +152,7 @@ export function MaintenancePanel({ onStatus, onRecoveryPhrase, notify }: Mainten
                 disabled={busy}
                 onClick={() =>
                   void run("Emptying trash", async () => {
-                    const result = await client.trashEmpty();
+                    const result = await place.call("trashEmpty", {});
                     return `Emptied — ${result.purged} item(s), ${formatBytes(result.reclaimedBytes)} reclaimed.`;
                   })
                 }
@@ -214,7 +191,7 @@ export function MaintenancePanel({ onStatus, onRecoveryPhrase, notify }: Mainten
             disabled={busy || !currentPassword || nextPassword.length < 8 || nextPassword !== confirmPassword}
             onClick={() =>
               void run("Changing password", async () => {
-                await client.changePassword(currentPassword, nextPassword);
+                await place.call("changePassword", { current: currentPassword, next: nextPassword });
                 setCurrentPassword("");
                 setNextPassword("");
                 setConfirmPassword("");
@@ -278,7 +255,7 @@ export function MaintenancePanel({ onStatus, onRecoveryPhrase, notify }: Mainten
                     disabled={busy}
                     onClick={() =>
                       void run("Revoking", async () => {
-                        await client.revokeWrap(wrap.id);
+                        await place.call("revokeKey", { id: wrap.id });
                         return `${wrap.label} revoked.`;
                       })
                     }
@@ -297,8 +274,7 @@ export function MaintenancePanel({ onStatus, onRecoveryPhrase, notify }: Mainten
             disabled={busy}
             onClick={() =>
               void run("Issuing a new recovery phrase", async () => {
-                const { recoveryPhrase, recoveryCode, fingerprint } = await client.rotateRecovery();
-                onRecoveryPhrase(recoveryPhrase, recoveryCode, fingerprint);
+                onRecoveryPhrase(await place.call("replacePhrase", {}));
                 return "New recovery phrase issued. The old one no longer works.";
               })
             }
@@ -315,7 +291,7 @@ export function MaintenancePanel({ onStatus, onRecoveryPhrase, notify }: Mainten
                     "somewhere the vault never goes.",
                 );
                 if (!passphrase) return "Cancelled.";
-                await downloadKeyBackup({ protection: "password", passphrase });
+                await downloadKeyBackup({ kind: "password", passphrase });
                 return "Sealed key backup saved.";
               })
             }
@@ -374,7 +350,7 @@ export function MaintenancePanel({ onStatus, onRecoveryPhrase, notify }: Mainten
             disabled={busy}
             onClick={() =>
               void run("Checking", async () => {
-                const result = await client.fsck(false);
+                const result = await jobs.start("Checking", (options) => place.call("check", { deep: false }, options));
                 setReport(result.report);
                 return result.summary;
               })
@@ -387,7 +363,7 @@ export function MaintenancePanel({ onStatus, onRecoveryPhrase, notify }: Mainten
             disabled={busy}
             onClick={() =>
               void run("Checking every file", async () => {
-                const result = await client.fsck(true);
+                const result = await jobs.start("Checking", (options) => place.call("check", { deep: true }, options));
                 setReport(result.report);
                 return result.summary;
               })
@@ -429,7 +405,7 @@ export function MaintenancePanel({ onStatus, onRecoveryPhrase, notify }: Mainten
                       disabled={busy}
                       onClick={() =>
                         void run("Repairing", async () => {
-                          const result = await client.fsckRepair();
+                          const result = await place.call("repair", {});
                           setReport(null);
                           return `Repaired ${result.repaired}; left ${result.skipped} for you to decide.`;
                         })

@@ -478,6 +478,63 @@ describe("a name that is taken", () => {
   });
 });
 
+describe("a name that somebody else takes at the last moment", () => {
+  /** A store that can tell, and in which another device is faster the first `times` times. */
+  class Rival extends MemoryBackend {
+    times = 0;
+    private overtake(path: string): boolean {
+      if (this.times > 0 && !this.objects.has(path)) {
+        this.times--;
+        this.objects.set(path, text("theirs"));
+      }
+      return this.objects.has(path);
+    }
+    async create(path: string, _size: number, source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>): Promise<boolean> {
+      if (this.overtake(path)) return false;
+      for await (const part of source) await this.put(path, part);
+      return true;
+    }
+    override async move(from: string, to: string): Promise<void> {
+      if (this.overtake(to)) throw new NameTakenError("an encrypted name");
+      await super.move(from, to);
+    }
+  }
+  const rivalVault = async () => {
+    const backend = new Rival();
+    const { vault } = await Vault.create(backend, PASSWORD, { argon2: FAST_ARGON2 });
+    return { backend, vault };
+  };
+
+  it("is left alone, and the file gets the next free one", async () => {
+    const { backend, vault } = await rivalVault();
+    backend.times = 2;
+    assert.equal(await vault.writeFile("a.txt", text("mine"), "rename"), "a (3).txt");
+    assert.equal(read(await vault.readFile("a (3).txt")), "mine");
+    backend.times = 1;
+    assert.equal(await vault.moveFile("a (3).txt", "b.txt", "rename"), "b (2).txt");
+    assert.equal(read(await vault.readFile("b (2).txt")), "mine");
+    assert.equal([...backend.objects.values()].filter((data) => read(data) === "theirs").length, 3);
+  });
+
+  it("is an error with the real name when no other was allowed, and the file stays where it was", async () => {
+    const { backend, vault } = await rivalVault();
+    await vault.writeFile("a.txt", text("mine"));
+    backend.times = 1;
+    await assert.rejects(() => vault.moveFile("a.txt", "b.txt"), (error: Error) => error instanceof NameTakenError && /"b\.txt"/.test(error.message));
+    backend.times = 1;
+    await assert.rejects(() => vault.writeFile("c.txt", text("mine")), /"c\.txt"/);
+    assert.equal(read(await vault.readFile("a.txt")), "mine");
+  });
+
+  it("does not go on for ever", async () => {
+    const { backend, vault } = await rivalVault();
+    await vault.writeFile("a.txt", text("mine"));
+    backend.times = Infinity;
+    await assert.rejects(() => vault.moveFile("a.txt", "b.txt", "rename"), NameTakenError);
+    await assert.rejects(() => vault.writeFile("c.txt", text("mine"), "rename"), NameTakenError);
+  });
+});
+
 describe("folders", () => {
   it("are renamed and moved with everything in them", async () => {
     const { vault } = await slowVault();

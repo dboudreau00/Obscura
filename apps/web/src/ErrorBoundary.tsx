@@ -34,11 +34,7 @@ export class ErrorBoundary extends Component<Props, State> {
     // there should not be: a stack trace from a vault console can carry a file path, and file paths
     // are exactly what the encryption is hiding.
     console.error("Obscura UI error", error, info.componentStack);
-    void vaultClient()
-      .lock()
-      .catch(() => {
-        /* Already locked, or the worker is gone. Either way the key is not reachable. */
-      });
+    void vaultClient().shut();
   }
 
   render(): ReactNode {

@@ -1,0 +1,213 @@
+/**
+ * The real thing for the tests in this folder: the real server, serving the production build under its real
+ * content policy, and an installed Chrome without a window.
+ *
+ * Build first: these tests look at `dist`, and `npm run e2e` does not build it.
+ */
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { after, afterEach } from "node:test";
+
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+
+const web = fileURLToPath(new URL("..", import.meta.url));
+const server = fileURLToPath(new URL("../../server/src/index.ts", import.meta.url));
+
+/** Undone in reverse order when the test file ends, whatever happened in it. */
+const cleanups: Array<() => unknown> = [];
+after(async () => {
+  // With a limit each: a browser that does not want to close must not keep the tests from ending.
+  const limit = () => new Promise((resolve) => setTimeout(resolve, 10_000).unref());
+  for (const undo of cleanups.reverse()) await Promise.race([undo(), limit()]);
+});
+
+export function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "obscura-e2e-"));
+  cleanups.push(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // Virus scanners like to hold on to browser profiles. It is in the temp folder either way.
+    }
+  });
+  return dir;
+}
+
+/** Write a file for a test and answer its path. */
+export function fileIn(dir: string, name: string, data: string | Uint8Array): string {
+  const path = join(dir, name);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, data);
+  return path;
+}
+
+/** A free port, from `OBSCURA_E2E_PORTS` (such as 18787-18799) where only some may be used. */
+async function freePort(): Promise<number> {
+  const [from, to] = (process.env.OBSCURA_E2E_PORTS ?? "0-0").split("-").map(Number) as [number, number];
+  const start = from + ((process.pid * 7) % (to - from + 1));
+  for (let i = 0; i <= to - from; i++) {
+    const wanted = from === 0 ? 0 : from + ((start - from + i) % (to - from + 1));
+    const got = await new Promise<number | null>((resolve) => {
+      const probe = createServer();
+      probe.on("error", () => resolve(null));
+      // On all addresses, like the server. A port can be free on one of them and taken on another.
+      probe.listen(wanted, () => {
+        const { port } = probe.address() as { port: number };
+        probe.close(() => resolve(port));
+      });
+    });
+    if (got !== null) return got;
+  }
+  throw new Error(`no free port in ${process.env.OBSCURA_E2E_PORTS}`);
+}
+
+/** The Obscura server with the console in `root`, by default the production build. */
+export async function startServer(env: Record<string, string> = {}, root = join(web, "dist")): Promise<string> {
+  assert.ok(existsSync(join(root, "index.html")), "build the console first: npm run build");
+  const port = await freePort();
+  const base = `http://localhost:${port}`;
+  const child = spawn(process.execPath, [server], {
+    env: { ...process.env, PORT: String(port), OBSCURA_DB: ":memory:", OBSCURA_STATIC_DIR: root, OBSCURA_ORIGIN: base, OBSCURA_LOG_LEVEL: "warn", ...env },
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  cleanups.push(() => {
+    child.kill();
+    return exited;
+  });
+  for (let i = 0; ; i++) {
+    assert.ok(i < 100 && child.exitCode === null, "the server did not start");
+    if (await fetch(`${base}/v1/ready`).then((answer) => answer.ok, () => false)) return base;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+const options = {
+  headless: true,
+  // `channel` finds an installed Chrome on every system. CHROME_PATH is for one that is somewhere else.
+  ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" }),
+};
+const view = { viewport: { width: 1280, height: 900 }, reducedMotion: "reduce", acceptDownloads: true } as const;
+
+let browser: Promise<Browser> | null = null;
+const contexts = new Set<BrowserContext>();
+
+// Where a test left its pages when it failed, as pictures. Every test makes its own profiles, so whatever is
+// still open afterwards goes.
+let shot = 0;
+afterEach(async (test) => {
+  const { name, passed } = test as unknown as { name: string; passed: boolean };
+  const pages = [...contexts].flatMap((context) => context.pages());
+  if (!passed && process.env.OBSCURA_E2E_SHOTS) {
+    for (const page of pages) {
+      const file = `${name.replace(/[^a-z0-9]+/gi, "-").slice(0, 60)}-${++shot}.png`;
+      await page.screenshot({ path: join(process.env.OBSCURA_E2E_SHOTS, file) }).catch(() => {});
+    }
+  }
+  for (const context of contexts) await context.close().catch(() => {});
+  contexts.clear();
+});
+
+/** A fresh browser profile that is gone when it is closed. Tabs opened in it share their storage. */
+export async function newProfile(base: string, more: object = {}): Promise<BrowserContext> {
+  browser ??= chromium.launch(options).then((started) => {
+    cleanups.push(() => started.close());
+    return started;
+  });
+  const context = watched(await (await browser).newContext({ ...view, baseURL: base, ...more }));
+  contexts.add(context);
+  return context;
+}
+
+/** A profile on disk, for what has to survive a restart of the browser. Close it yourself. */
+export async function savedProfile(base: string, dir: string): Promise<BrowserContext> {
+  const context = watched(await chromium.launchPersistentContext(dir, { ...options, ...view, baseURL: base }));
+  cleanups.push(() => context.close());
+  return context;
+}
+
+/** What the browser complained about. A test that ends with something in here has failed. */
+export const complaints: string[] = [];
+
+function watched(context: BrowserContext): BrowserContext {
+  context.setDefaultTimeout(10_000);
+  context.on("page", (page) => {
+    page.on("pageerror", (error) => complaints.push(`page: ${error.message}`));
+    page.on("console", (message) => {
+      if (message.type() === "error" || message.type() === "warning") complaints.push(`console: ${message.text()}`);
+    });
+  });
+  return context;
+}
+
+// ── the console ───────────────────────────────────────────────────────────────
+
+export const PASSWORD = "correct horse battery";
+
+export async function openConsole(context: BrowserContext): Promise<Page> {
+  const page = await context.newPage();
+  await page.goto("/");
+  await page.locator(".splash").waitFor({ state: "detached" });
+  return page;
+}
+
+export const button = (page: Page, name: string | RegExp) =>
+  page.getByRole("button", { name, ...(typeof name === "string" ? { exact: true } : {}) });
+
+/** Write the phrase down and pass the quiz. Answers the phrase. */
+export async function passPhrase(page: Page): Promise<string> {
+  await button(page, "Show the phrase").click();
+  const words = await page.locator(".phrase-word .word").allInnerTexts();
+  assert.equal(words.length, 24);
+  await button(page, "I have written it down").click();
+  for (const field of await page.locator(".phrase-word.quiz").all()) {
+    const position = Number(await field.locator(".n").innerText());
+    await field.locator("input").fill(words[position - 1] as string);
+  }
+  await button(page, "Check").click();
+  await button(page, "Open the vault").click();
+  return words.join(" ");
+}
+
+export async function createVault(page: Page, password = PASSWORD): Promise<string> {
+  await page.getByLabel("Password for the new vault").fill(password);
+  await page.getByLabel("The same again").fill(password);
+  await button(page, "Create vault").click();
+  const phrase = await passPhrase(page);
+  await page.getByText("This folder is empty").waitFor();
+  return phrase;
+}
+
+export async function unlock(page: Page, password = PASSWORD): Promise<void> {
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await button(page, "Unlock").click();
+  await button(page, "Lock").waitFor();
+}
+
+export async function lock(page: Page): Promise<void> {
+  await button(page, "Lock").click();
+  await page.getByRole("heading", { name: "Obscura" }).waitFor();
+}
+
+/** Choose files with the button and wait for what the console says about them. */
+export async function upload(page: Page, paths: string | string[], expected = /^Stored /): Promise<string> {
+  const told = page.locator(".toast span").filter({ hasText: expected });
+  const before = await told.count();
+  await page.getByLabel("Upload files").setInputFiles(paths);
+  await told.nth(before).waitFor();
+  return told.nth(before).innerText();
+}
+
+/** Names in the folder that is showing. */
+export const names = (page: Page) => page.locator(".entries .label").allInnerTexts();
+
+export async function dismissToasts(page: Page): Promise<void> {
+  for (const toast of await page.getByRole("button", { name: "Dismiss" }).all()) await toast.click().catch(() => {});
+  await page.waitForFunction(() => !document.querySelector(".toast"));
+}

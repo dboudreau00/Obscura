@@ -76,6 +76,9 @@ export const INTERNAL_DIR = ".obscura";
 /** What to do when the name a file should get is already in use. Spec §7.4. */
 export type IfExists = "fail" | "replace" | "rename";
 
+/** How often a free name may turn out to be taken before that is reported instead of looked at again. */
+const MAX_RACES = 10;
+
 export function splitPath(path: string): string[] {
   return path.split("/").filter((segment) => segment.length > 0);
 }
@@ -718,7 +721,7 @@ export class Vault {
     assertStorableName(name);
     const dirId = await this.openPath(parent, true);
     const sealed = await this.seal(plaintext);
-    for (;;) {
+    for (let attempt = 1; ; attempt++) {
       const claimed = await this.claim(dirId, name, ifExists);
       try {
         if (ifExists === "replace") {
@@ -731,7 +734,7 @@ export class Vault {
         claimed.release();
       }
       // Free a moment ago and taken now, by another device. The next look finds it.
-      if (ifExists === "fail") throw new NameTakenError(name);
+      if (ifExists === "fail" || attempt === MAX_RACES) throw new NameTakenError(name);
     }
   }
 
@@ -868,14 +871,20 @@ export class Vault {
 
     const dirId = await this.openPath(parent, true);
     if (this.fileObject(dirId, name) === source) return [...parent, name].join("/");
-    const claimed = await this.claim(dirId, name, ifExists);
-    try {
-      this.masterKey.assertLive();
-      await moveObject(this.backend, source, claimed.objectPath);
-    } finally {
-      claimed.release();
+    for (let attempt = 1; ; attempt++) {
+      const claimed = await this.claim(dirId, name, ifExists);
+      try {
+        this.masterKey.assertLive();
+        await moveObject(this.backend, source, claimed.objectPath);
+        return [...parent, claimed.name].join("/");
+      } catch (error) {
+        // From the store, about a name nobody can read: somebody else was faster.
+        if (!(error instanceof NameTakenError)) throw error;
+        if (ifExists === "fail" || attempt === MAX_RACES) throw new NameTakenError(name);
+      } finally {
+        claimed.release();
+      }
     }
-    return [...parent, claimed.name].join("/");
   }
 
   /** Parsed content header, without downloading the body. */

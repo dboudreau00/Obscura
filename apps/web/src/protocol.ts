@@ -1,0 +1,144 @@
+/**
+ * What the page can ask the crypto worker for, and what it gets back. One table, used by both sides.
+ *
+ * No entry ever returns key material. The recovery phrase is the one secret that crosses, once, because
+ * somebody has to write it down.
+ */
+
+import type {
+  DirEntry,
+  ExportSummary,
+  FsckReport,
+  ImportSummary,
+  KeyWrapSummary,
+  TrashEntry,
+} from "@obscura/crypto-core";
+
+/** Where a vault is kept. */
+export type Home =
+  /** In this tab's memory. For trying it out. */
+  | { kind: "memory" }
+  /** In the browser's own storage, in a folder of this name. */
+  | { kind: "browser"; directory: string; create: boolean }
+  | { kind: "folder"; handle: FileSystemDirectoryHandle }
+  | { kind: "drive"; folderName: string; folderId?: string };
+
+export interface Place {
+  /**
+   * Number of this opening. Every request about the vault carries it, and the worker refuses one from an
+   * earlier opening. Without that, a page that switches vaults during an upload stores the rest of the files
+   * in the other vault, under the other key.
+   */
+  session: number;
+  home: Home["kind"];
+  state: "empty" | "vault" | "orphaned" | "damaged" | "newer";
+  /** From the vault file. Null when there is none that can be read. */
+  vaultId: string | null;
+  /** Passkeys that open this vault, by credential id. */
+  passkeys: string[];
+  /** The Drive folder that was found or made, to go straight to it next time. */
+  folderId?: string;
+}
+
+export interface NewPhrase {
+  phrase: string;
+  /** The same secret as one string, for a password manager. */
+  code: string;
+  fingerprint: string;
+}
+
+export interface Failure {
+  path: string;
+  reason: string;
+}
+
+export interface UploadItem {
+  /** Where the file goes, folders included. */
+  path: string;
+  file: File;
+}
+
+export interface UploadSummary {
+  stored: string[];
+  failures: Failure[];
+  /** Why the rest was not tried: the vault was locked, the disk is full, somebody pressed Stop. */
+  stopped: string | null;
+  notTried: number;
+}
+
+export type BackupProtection =
+  | { kind: "none" }
+  | { kind: "password"; passphrase: string }
+  | { kind: "phrase"; phrase: string };
+
+/** Name → what goes in, what comes out. */
+export interface Calls {
+  open: [{ home: Home }, Place];
+  /** Look at the same place again, after something else has changed it. */
+  look: [object, Place];
+  /** Forget the keys of whatever is open. For a page that is going away or has broken. */
+  shut: [object, null];
+
+  create: [{ password: string }, NewPhrase & { vaultId: string }];
+  unlock: [{ password: string }, { vaultId: string }];
+  unlockWithPhrase: [{ phrase: string }, { vaultId: string }];
+  unlockWithPasskey: [{ credentialId: string; prfOutput: ArrayBuffer }, { vaultId: string }];
+  /** Forgets the keys at once, whatever is running. */
+  lock: [object, null];
+  phraseCheck: [
+    { phrase: string },
+    { words: number; expected: number; valid: boolean; fingerprint?: string; error?: string },
+  ];
+
+  list: [{ path: string }, { entries: DirEntry[]; unreadable: number }];
+  mkdir: [{ path: string }, null];
+  upload: [{ items: UploadItem[]; folders: string[] }, UploadSummary];
+  download: [{ path: string }, { blob: Blob }];
+  remove: [{ path: string }, { entry: TrashEntry }];
+
+  trashList: [object, { entries: TrashEntry[] }];
+  trashRestore: [{ id: string }, { path: string }];
+  trashPurge: [{ id: string }, null];
+  trashEmpty: [object, { purged: number; reclaimedBytes: number; failed: number }];
+
+  keys: [object, { keys: KeyWrapSummary[] }];
+  changePassword: [{ current: string; next: string }, { oldVersionsRemain: boolean }];
+  replacePhrase: [object, NewPhrase & { oldVersionsRemain: boolean }];
+  revokeKey: [{ id: string }, { oldVersionsRemain: boolean }];
+  keyBackup: [{ protection: BackupProtection }, { text: string }];
+
+  check: [{ deep: boolean }, { report: FsckReport; summary: string }];
+  repair: [object, { repaired: number; skipped: number }];
+  export: [object, { summary: ExportSummary; blob: Blob }];
+  importTakeout: [{ file: File }, ImportSummary];
+
+  /** Ask a running job to stop. It answers its own call when it has. */
+  cancel: [{ job: number }, null];
+}
+
+export type CallName = keyof Calls;
+export type Params<K extends CallName> = Calls[K][0];
+export type Result<K extends CallName> = Calls[K][1];
+
+/** How far a long job is. `total` is 0 while it is not known. */
+export interface Progress {
+  done: number;
+  total: number;
+  /** Bytes, where a job counts those as well. */
+  bytes?: number;
+  totalBytes?: number;
+  /** What it is working on. */
+  item: string;
+}
+
+export interface Request<K extends CallName = CallName> {
+  id: number;
+  session: number | null;
+  name: K;
+  params: Params<K>;
+}
+
+export type Reply =
+  | { id: number; result: unknown }
+  | { id: number; error: { code: string; message: string } }
+  | { id: number; progress: Progress };

@@ -9,11 +9,15 @@
  * The shackle animates down into the body on arrival: the app's first frame shows the
  * vault closing, which is the honest state, and every unlock afterwards is that same
  * mark opening.
+ *
+ * Somebody who has asked their system for less motion gets the page at once.
  */
 
 import { useEffect, useState } from "react";
 
 import { LockMark } from "./LockMark.tsx";
+
+export const wantsSplash = (): boolean => !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export function Splash() {
   const [leaving, setLeaving] = useState(false);
@@ -30,7 +34,6 @@ export function Splash() {
     <div className={leaving ? "splash leaving" : "splash"} aria-hidden>
       <LockMark state="locked" size={96} idPrefix="splash" />
       <div className="splash-word">Obscura</div>
-      <div className="splash-note">Preparing the encryption worker</div>
     </div>
   );
 }

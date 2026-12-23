@@ -267,7 +267,8 @@ export interface StorageBackend {
    * metadata change, not 8 GB of transfer on someone's phone plan. Drive, the local filesystem, and
    * the in-memory backend can all do it natively; implement it wherever the store allows.
    *
-   * Must be atomic-or-throw: a failure has to leave `from` intact rather than losing both.
+   * Must be atomic-or-throw: a failure has to leave `from` intact rather than losing both. A store that can
+   * tell throws `NameTakenError` when there is something at `to`.
    */
   move?(from: string, to: string): Promise<void>;
 }
