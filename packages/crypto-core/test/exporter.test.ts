@@ -350,7 +350,7 @@ describe("key backup", () => {
 
     const damaged = parseKeyBackup(text);
     const bytes = fromB64u(damaged.sealed!.ciphertext);
-    bytes[10] ^= 0xff;
+    bytes[10]! ^= 0xff;
     damaged.sealed!.ciphertext = toB64u(bytes);
     assert.throws(() => openKeyBackup(damaged, { passphrase: "seal me" }), /did not open the key backup/);
   });

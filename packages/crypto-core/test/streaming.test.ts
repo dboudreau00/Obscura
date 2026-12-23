@@ -309,7 +309,7 @@ describe("storing a file from a stream", () => {
   it("takes a Blob from a file picker", async () => {
     const vault = await vaultOn(new MemoryBackend());
     const data = randomBytes(9 * MB + 1);
-    const blob = new Blob([data]);
+    const blob = new Blob([new Uint8Array(data)]);
     await vault.writeStream("picked.bin", blob.size, blobStream(blob));
     assert.deepEqual(await vault.readFile("picked.bin"), data);
   });

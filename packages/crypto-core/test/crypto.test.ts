@@ -178,7 +178,7 @@ describe("content encryption", () => {
     const ct = encryptContent(mk.encKey, VAULT_ID, randomBytes(5000));
     for (const offset of [0, 40, HEADER_LEN, HEADER_LEN + 100, ct.length - 1]) {
       const tampered = ct.slice();
-      tampered[offset] ^= 0x01;
+      tampered[offset]! ^= 0x01;
       assert.throws(
         () => decryptContent(mk.encKey, VAULT_ID, tampered),
         (err: unknown) => err instanceof Error,

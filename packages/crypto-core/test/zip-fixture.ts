@@ -53,7 +53,7 @@ function u64(value: number): number[] {
 async function deflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
   const stream = new CompressionStream("deflate-raw");
   const writer = stream.writable.getWriter();
-  void writer.write(bytes).then(() => writer.close());
+  void writer.write(new Uint8Array(bytes)).then(() => writer.close());
   const chunks: Uint8Array[] = [];
   let total = 0;
   const reader = stream.readable.getReader();
