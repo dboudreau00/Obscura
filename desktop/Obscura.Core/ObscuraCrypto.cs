@@ -7,15 +7,6 @@ using Org.BouncyCastle.Crypto.Parameters;
 
 namespace Obscura.Core;
 
-/// <summary>Base type for every error this library raises.</summary>
-public class ObscuraException(string message) : Exception(message);
-
-/// <summary>Ciphertext failed authentication: tampered, truncated, reordered, or from another vault.</summary>
-public sealed class IntegrityException(string message) : ObscuraException(message);
-
-/// <summary>Input did not conform to the OBSCURA-1 format.</summary>
-public sealed class FormatException_(string message) : ObscuraException(message);
-
 /// <summary>
 /// The OBSCURA-1 primitives, in C#.
 ///
@@ -53,45 +44,97 @@ public static class ObscuraCrypto
     /// An unlocked vault's root secret.
     ///
     /// Hold it for as short a time as possible and call <see cref="Destroy"/> on lock. Like the other
-    /// implementations this is best-effort — the CLR gives no guarantee a copy is not still resident
-    /// after a GC — but it removes the obvious window.
+    /// implementations this is best-effort: the CLR gives no guarantee a copy is not still resident
+    /// after a GC, but it removes the obvious window.
+    ///
+    /// A zeroed key still encrypts. A write that outlived the lock used to store its file under 32 zero
+    /// bytes, readable by anyone and missing from the vault, and report success. So every accessor fails
+    /// once the key is destroyed, and a write calls <see cref="AssertLive"/> again after its last
+    /// encryption, before the object becomes visible (spec section 2).
     /// </summary>
     public sealed class MasterKey
     {
-        public byte[] EncKey { get; }
-        public byte[] MacKey { get; }
-        public byte[] FilenameKey { get; }
-        public bool Destroyed { get; private set; }
+        private readonly byte[] _encKey;
+        private readonly byte[] _macKey;
+        private readonly byte[] _filenameKey;
+        private readonly Lock _gate = new();
+        private volatile bool _destroyed;
 
+        public byte[] EncKey => Live(_encKey);
+        public byte[] MacKey => Live(_macKey);
+        public byte[] FilenameKey => Live(_filenameKey);
+        public bool Destroyed => _destroyed;
+
+        /// <summary>Copies <paramref name="raw"/>. The caller still owns it and should zero it.</summary>
         public MasterKey(byte[] raw)
         {
             if (raw.Length != MasterKeyLength)
             {
                 throw new ObscuraException($"master key must be {MasterKeyLength} bytes, got {raw.Length}");
             }
-            EncKey = raw[..SubkeyLength];
-            MacKey = raw[SubkeyLength..MasterKeyLength];
-            FilenameKey = HkdfSha256(EncKey, MacKey, "obscura/v1/filename");
+            _encKey = raw[..SubkeyLength];
+            _macKey = raw[SubkeyLength..MasterKeyLength];
+            _filenameKey = HkdfSha256(_encKey, _macKey, "obscura/v1/filename");
         }
 
-        public static MasterKey Generate() => new(RandomBytes(MasterKeyLength));
+        /// <summary>Take over <paramref name="raw"/>: the bytes are zeroed once the key has its own copy.</summary>
+        public static MasterKey Take(byte[] raw)
+        {
+            try
+            {
+                return new MasterKey(raw);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(raw);
+            }
+        }
 
-        /// <summary>The 64-byte serialised form. Only ever passed to a wrap operation.</summary>
+        public static MasterKey Generate() => Take(RandomBytes(MasterKeyLength));
+
+        /// <summary>
+        /// The 64-byte serialised form, as a fresh copy. Only ever passed to a wrap operation, and zeroed
+        /// by whoever asked for it.
+        /// </summary>
         public byte[] Raw
         {
             get
             {
-                if (Destroyed) throw new ObscuraException("master key has been destroyed — the vault is locked");
-                return Enc.Concat(EncKey, MacKey);
+                lock (_gate)
+                {
+                    if (_destroyed) throw new VaultLockedException();
+                    return Enc.Concat(_encKey, _macKey);
+                }
+            }
+        }
+
+        private byte[] Live(byte[] key) => _destroyed ? throw new VaultLockedException() : key;
+
+        /// <summary>
+        /// Fail if the key was destroyed at any time before this call.
+        ///
+        /// The lock is the point. A plain read of the flag could be ordered before the caller's earlier
+        /// reads of the key, and miss a zeroing they already saw. Either this runs first, and nothing read
+        /// so far was zeroed, or <see cref="Destroy"/> did, and this throws.
+        /// </summary>
+        public void AssertLive()
+        {
+            lock (_gate)
+            {
+                if (_destroyed) throw new VaultLockedException();
             }
         }
 
         public void Destroy()
         {
-            CryptographicOperations.ZeroMemory(EncKey);
-            CryptographicOperations.ZeroMemory(MacKey);
-            CryptographicOperations.ZeroMemory(FilenameKey);
-            Destroyed = true;
+            lock (_gate)
+            {
+                // The flag first. In the other order another thread could still pick up a zeroed key.
+                _destroyed = true;
+                CryptographicOperations.ZeroMemory(_encKey);
+                CryptographicOperations.ZeroMemory(_macKey);
+                CryptographicOperations.ZeroMemory(_filenameKey);
+            }
         }
     }
 
@@ -106,10 +149,25 @@ public static class ObscuraCrypto
     /// </summary>
     public static byte[] DeriveKekFromPassword(string password, byte[] salt, int memoryKiB, int iterations, int parallelism)
     {
-        // NFKC on every platform. Dropping it on one means a password typed on the phone will not
-        // open the vault on the desktop, and the failure looks exactly like a wrong password.
-        var normalized = Enc.Utf8(password.Normalize(NormalizationForm.FormKC));
+        var normalized = NormalizedPassword(password);
+        try
+        {
+            return DeriveKekFromPasswordBytes(normalized, salt, memoryKiB, iterations, parallelism);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(normalized);
+        }
+    }
 
+    /// <summary>
+    /// The same, from bytes that are already what the KDF should see.
+    ///
+    /// For the one case where they are not the normalised form: a vault made by a desktop build before
+    /// 0.6, which skipped that step (spec section 4.2).
+    /// </summary>
+    public static byte[] DeriveKekFromPasswordBytes(byte[] password, byte[] salt, int memoryKiB, int iterations, int parallelism)
+    {
         var generator = new Argon2BytesGenerator();
         generator.Init(
             new Argon2Parameters.Builder(Argon2Parameters.Argon2id)
@@ -121,9 +179,34 @@ public static class ObscuraCrypto
                 .Build());
 
         var output = new byte[SubkeyLength];
-        generator.GenerateBytes(normalized, output);
-        CryptographicOperations.ZeroMemory(normalized);
+        generator.GenerateBytes(password, output);
         return output;
+    }
+
+    /// <summary>
+    /// False when .NET runs without its Unicode tables. <c>Normalize</c> then returns every string
+    /// unchanged and raises nothing, which is how a password with a ² in it came to open a vault on one
+    /// device and be "wrong" on the next.
+    /// </summary>
+    private static readonly bool NormalizationWorks = "\u00b2".Normalize(NormalizationForm.FormKC) == "2";
+
+    /// <summary>
+    /// The bytes a password is stretched from: NFKC, then UTF-8, on every platform.
+    ///
+    /// Dropping the first step on one platform means a password typed on the phone does not open the
+    /// vault on the desktop, and the failure looks exactly like a wrong password.
+    /// </summary>
+    public static byte[] NormalizedPassword(string password)
+    {
+        // Half of a surrogate pair becomes U+FFFD first, as it does in the browser. Normalize refuses it.
+        var text = Enc.FromUtf8(Enc.Utf8(password));
+        if (!NormalizationWorks && !Ascii.IsValid(text))
+        {
+            throw new ObscuraException(
+                "This computer cannot process accents and symbols in passwords, because the ICU library is missing. " +
+                "Install it (libicu on Linux) and start Obscura again.");
+        }
+        return Enc.Utf8(text.Normalize(NormalizationForm.FormKC));
     }
 
     /// <summary>
@@ -170,7 +253,7 @@ public static class ObscuraCrypto
         {
             // Never surface the underlying cause: wrong password, corrupt blob, and wrong vault must
             // be indistinguishable to anyone probing the vault.
-            throw new IntegrityException("unable to unlock vault with the supplied credential");
+            throw new IntegrityException("That did not open the vault.");
         }
         return plaintext;
     }
@@ -213,10 +296,25 @@ public static class ObscuraCrypto
         byte[] HeaderTag);
 
     public static int ChunkCountFor(long plaintextSize, int chunkSize) =>
-        (int)Math.Max(1, (plaintextSize + chunkSize - 1) / chunkSize);
+        checked((int)Math.Max(1, (plaintextSize + chunkSize - 1) / chunkSize));
 
     public static long CiphertextSizeOf(long plaintextSize, int chunkSize = DefaultChunkSize) =>
         HeaderLength + plaintextSize + (long)GcmTagLength * ChunkCountFor(plaintextSize, chunkSize);
+
+    /// <summary>
+    /// The plaintext size of an object of this many bytes, or null when no plaintext gives that length.
+    ///
+    /// Lets a listing show sizes from the folder alone. Opening each file for its header would make a sync
+    /// tool download every one of them.
+    /// </summary>
+    public static long? PlaintextSizeOf(long ciphertextSize, int chunkSize)
+    {
+        var body = ciphertextSize - HeaderLength;
+        if (body < GcmTagLength) return null;
+        var perChunk = (long)chunkSize + GcmTagLength;
+        var size = body - (body + perChunk - 1) / perChunk * GcmTagLength;
+        return size >= 0 && CiphertextSizeOf(size, chunkSize) == ciphertextSize ? size : null;
+    }
 
     private static byte[] HeaderAad(string vaultId) =>
         Enc.Concat(Magic.ToArray(), [0, 1], [0, 0], Enc.Utf8(vaultId));
@@ -262,11 +360,16 @@ public static class ObscuraCrypto
 
     public static ContentHeader ParseHeader(byte[] encKey, string vaultId, ReadOnlySpan<byte> bytes)
     {
-        if (bytes.Length < HeaderLength) throw new FormatException_("truncated header");
-        if (!CryptographicOperations.FixedTimeEquals(bytes[..8], Magic)) throw new FormatException_("not an OBSCURA-1 file");
+        if (bytes.Length < HeaderLength) throw new IntegrityException("This file is incomplete or damaged.");
+        if (!CryptographicOperations.FixedTimeEquals(bytes[..8], Magic)) throw new FormatException_("This is not a file from an Obscura vault, or it is damaged.");
 
         var version = (bytes[8] << 8) | bytes[9];
-        if (version != 1) throw new FormatException_($"unsupported format version {version}");
+        // The flags are reserved and zero today. Refusing any other value is what lets a later version use
+        // them: a client that ignored them would misread the file instead of saying so.
+        if (version != 1 || bytes[10] != 0 || bytes[11] != 0)
+        {
+            throw new FormatException_("A newer version of Obscura wrote this file. Update Obscura to open it.");
+        }
 
         var headerNonce = bytes.Slice(12, GcmNonceLength).ToArray();
         var body = bytes[24..HeaderLength];
@@ -281,12 +384,13 @@ public static class ObscuraCrypto
         }
         catch (CryptographicException)
         {
-            throw new IntegrityException("file header failed authentication — wrong key, wrong vault, or tampered");
+            throw new IntegrityException("This file is damaged or belongs to another vault.");
         }
 
         var plaintextSize = (long)Enc.ReadUInt64Be(payload, SubkeyLength + NonceSeedLength);
         var chunkSize = (int)Enc.ReadUInt32Be(payload, SubkeyLength + NonceSeedLength + 8);
-        if (chunkSize <= 0 || chunkSize > 64 * 1024 * 1024) throw new FormatException_("implausible chunk size");
+        if (chunkSize <= 0 || chunkSize > 64 * 1024 * 1024) throw new FormatException_("This file is damaged: its chunk size makes no sense.");
+        if (plaintextSize < 0 || plaintextSize / chunkSize >= int.MaxValue) throw new FormatException_("This file is damaged: its size makes no sense.");
 
         return new ContentHeader(
             payload[..SubkeyLength],
@@ -297,45 +401,59 @@ public static class ObscuraCrypto
             tag);
     }
 
-    public static byte[] EncryptChunk(ContentHeader header, int index, ReadOnlySpan<byte> plaintext)
+    private static void AssertChunkIndex(ContentHeader header, int index)
     {
         if (index < 0 || index >= header.ChunkCount)
         {
             throw new FormatException_($"chunk index {index} out of range (0..{header.ChunkCount - 1})");
         }
-        var ciphertext = new byte[plaintext.Length];
-        var tag = new byte[GcmTagLength];
-        using var gcm = new AesGcm(header.FileKey, GcmTagLength);
-        gcm.Encrypt(ChunkNonce(header.NonceSeed, index), plaintext, ciphertext, tag,
-            ChunkAad(header.HeaderTag, index, header.ChunkCount));
-        return Enc.Concat(ciphertext, tag);
     }
 
-    public static byte[] DecryptChunk(ContentHeader header, int index, ReadOnlySpan<byte> sealedChunk)
+    /// <summary>Encrypt one chunk into <paramref name="sealedChunk"/>, which is 16 bytes longer.</summary>
+    internal static void SealChunk(AesGcm gcm, ContentHeader header, int index, ReadOnlySpan<byte> plaintext, Span<byte> sealedChunk)
     {
-        if (index < 0 || index >= header.ChunkCount)
-        {
-            throw new FormatException_($"chunk index {index} out of range (0..{header.ChunkCount - 1})");
-        }
-        if (sealedChunk.Length < GcmTagLength) throw new IntegrityException($"chunk {index} is too short");
+        AssertChunkIndex(header, index);
+        gcm.Encrypt(ChunkNonce(header.NonceSeed, index), plaintext, sealedChunk[..plaintext.Length],
+            sealedChunk[plaintext.Length..], ChunkAad(header.HeaderTag, index, header.ChunkCount));
+    }
 
-        var ciphertext = sealedChunk[..^GcmTagLength];
-        var tag = sealedChunk[^GcmTagLength..];
-        var plaintext = new byte[ciphertext.Length];
+    /// <summary>Decrypt one chunk into <paramref name="plaintext"/>, which is 16 bytes shorter.</summary>
+    internal static void OpenChunk(AesGcm gcm, ContentHeader header, int index, ReadOnlySpan<byte> sealedChunk, Span<byte> plaintext)
+    {
+        AssertChunkIndex(header, index);
+        if (sealedChunk.Length < GcmTagLength) throw new IntegrityException("This file is incomplete or damaged.");
         try
         {
-            using var gcm = new AesGcm(header.FileKey, GcmTagLength);
-            gcm.Decrypt(ChunkNonce(header.NonceSeed, index), ciphertext, tag, plaintext,
-                ChunkAad(header.HeaderTag, index, header.ChunkCount));
+            gcm.Decrypt(ChunkNonce(header.NonceSeed, index), sealedChunk[..^GcmTagLength], sealedChunk[^GcmTagLength..],
+                plaintext, ChunkAad(header.HeaderTag, index, header.ChunkCount));
         }
         catch (CryptographicException)
         {
             // Binding index and chunkCount into the AAD means reordering, truncation, extension, and
             // cross-file transplantation all land here rather than silently producing wrong plaintext.
-            throw new IntegrityException($"chunk {index} failed authentication");
+            throw new IntegrityException("This file is damaged: part of it could not be verified.");
         }
+    }
+
+    public static byte[] EncryptChunk(ContentHeader header, int index, ReadOnlySpan<byte> plaintext)
+    {
+        var sealedChunk = new byte[plaintext.Length + GcmTagLength];
+        using var gcm = new AesGcm(header.FileKey, GcmTagLength);
+        SealChunk(gcm, header, index, plaintext, sealedChunk);
+        return sealedChunk;
+    }
+
+    public static byte[] DecryptChunk(ContentHeader header, int index, ReadOnlySpan<byte> sealedChunk)
+    {
+        var plaintext = new byte[Math.Max(0, sealedChunk.Length - GcmTagLength)];
+        using var gcm = new AesGcm(header.FileKey, GcmTagLength);
+        OpenChunk(gcm, header, index, sealedChunk, plaintext);
         return plaintext;
     }
+
+    /// <summary>Plaintext bytes in chunk <paramref name="index"/>. Only the last one may be short.</summary>
+    internal static int ChunkLength(ContentHeader header, int index) =>
+        (int)Math.Min(header.ChunkSize, Math.Max(0, header.PlaintextSize - (long)index * header.ChunkSize));
 
     public static byte[] EncryptContent(
         byte[] encKey,
@@ -347,37 +465,55 @@ public static class ObscuraCrypto
         byte[]? headerNonce = null)
     {
         var (bytes, header) = BuildHeader(encKey, vaultId, plaintext.Length, chunkSize, fileKey, nonceSeed, headerNonce);
-        using var output = new MemoryStream();
-        output.Write(bytes);
+        var output = new byte[CiphertextSizeOf(plaintext.Length, chunkSize)];
+        bytes.CopyTo(output, 0);
+
+        using var gcm = new AesGcm(header.FileKey, GcmTagLength);
+        var from = 0;
+        var to = HeaderLength;
         for (var i = 0; i < header.ChunkCount; i++)
         {
-            var start = (long)i * chunkSize;
-            var take = (int)Math.Min(chunkSize, Math.Max(0, plaintext.Length - start));
-            output.Write(EncryptChunk(header, i, plaintext.AsSpan((int)start, take)));
+            var take = ChunkLength(header, i);
+            SealChunk(gcm, header, i, plaintext.AsSpan(from, take), output.AsSpan(to, take + GcmTagLength));
+            from += take;
+            to += take + GcmTagLength;
         }
-        return output.ToArray();
+        return output;
     }
 
-    public static byte[] DecryptContent(byte[] encKey, string vaultId, byte[] ciphertext)
-    {
-        var header = ParseHeader(encKey, vaultId, ciphertext);
-        var expected = CiphertextSizeOf(header.PlaintextSize, header.ChunkSize);
-        if (ciphertext.Length != expected)
-        {
-            throw new IntegrityException(
-                $"ciphertext length {ciphertext.Length} does not match the authenticated size {expected}");
-        }
+    public static byte[] DecryptContent(byte[] encKey, string vaultId, byte[] ciphertext) =>
+        DecryptContent(ParseHeader(encKey, vaultId, ciphertext), ciphertext);
 
-        using var output = new MemoryStream();
-        var offset = HeaderLength;
+    internal static byte[] DecryptContent(ContentHeader header, byte[] ciphertext)
+    {
+        AssertStoredSize(header, ciphertext.Length);
+        var output = new byte[header.PlaintextSize];
+        using var gcm = new AesGcm(header.FileKey, GcmTagLength);
+        var from = HeaderLength;
+        var to = 0;
         for (var i = 0; i < header.ChunkCount; i++)
         {
-            var remaining = header.PlaintextSize - (long)i * header.ChunkSize;
-            var take = (int)Math.Min(header.ChunkSize, Math.Max(0, remaining)) + GcmTagLength;
-            output.Write(DecryptChunk(header, i, ciphertext.AsSpan(offset, take)));
-            offset += take;
+            var take = ChunkLength(header, i);
+            OpenChunk(gcm, header, i, ciphertext.AsSpan(from, take + GcmTagLength), output.AsSpan(to, take));
+            from += take + GcmTagLength;
+            to += take;
         }
-        return output.ToArray();
+        return output;
+    }
+
+    /// <summary>
+    /// Compare an object's length with the one its authenticated header implies.
+    ///
+    /// Says "incomplete" where a missing tail would otherwise surface as a chunk that fails to verify.
+    /// </summary>
+    internal static void AssertStoredSize(ContentHeader header, long stored)
+    {
+        var expected = CiphertextSizeOf(header.PlaintextSize, header.ChunkSize);
+        if (stored != expected)
+        {
+            throw new IntegrityException(
+                $"This file is incomplete or damaged: {stored} bytes are stored and there should be {expected}.");
+        }
     }
 
     // ── names ────────────────────────────────────────────────────────────────
@@ -428,12 +564,11 @@ public static class ObscuraCrypto
     /// </remarks>
     private static void AssertUsableName(string name)
     {
-        if (name.Length == 0) throw new FormatException_("name must not be empty");
-        if (name is "." or ".." || name.Contains('/') || name.Contains('\\'))
+        if (name.Length == 0) throw new FormatException_("A name must not be empty.");
+        if (name is "." or ".." || name.Contains('/') || name.Contains('\\') || name.Contains('\0'))
         {
-            throw new FormatException_($"illegal name: {name}");
+            throw new FormatException_($"This name cannot be used: {name}");
         }
-        if (name.Contains('\0')) throw new FormatException_("name must not contain a NUL byte");
     }
 
     /// <summary>Longest plaintext name in UTF-8 bytes for this entry kind.</summary>
@@ -443,6 +578,49 @@ public static class ObscuraCrypto
     public static int MaxNameBytes(bool isDirectory) =>
         (MaxStoredNameBytes - (isDirectory ? EncryptedDirSuffix : EncryptedNameSuffix).Length) * 3 / 4
         - GcmTagLength;
+
+    /// <summary>Attempts before <see cref="FreeName"/> gives up. It bounds a broken <c>taken</c>.</summary>
+    private const int MaxNameAttempts = 9999;
+
+    /// <summary>
+    /// The name to store a file under when <paramref name="wanted"/> may already be in use:
+    /// <c>photo.jpg</c>, <c>photo (2).jpg</c>, and so on.
+    ///
+    /// Replacing the existing file is never the answer. Two cameras both write <c>IMG_0001.jpg</c>, and in a
+    /// vault nobody else can read there is no copy to fall back on. Spec section 7.4 fixes the scheme so that
+    /// a clash resolves to the same name on every device, and <c>vectors/freename.json</c> pins it.
+    /// </summary>
+    public static string FreeName(string wanted, Func<string, bool> taken)
+    {
+        if (!taken(wanted)) return wanted;
+
+        // A leading dot starts a hidden name, not an extension: `.bashrc` becomes `.bashrc (2)`.
+        var dot = wanted.LastIndexOf('.');
+        var stem = dot > 0 ? wanted[..dot] : wanted;
+        var extension = dot > 0 ? wanted[dot..] : "";
+
+        var limit = MaxNameBytes(isDirectory: false);
+        if (Encoding.UTF8.GetByteCount(extension) + $" ({MaxNameAttempts})".Length >= limit)
+        {
+            stem = wanted;
+            extension = "";
+        }
+
+        for (var n = 2; n <= MaxNameAttempts; n++)
+        {
+            var tail = $" ({n}){extension}";
+            var budget = limit - Encoding.UTF8.GetByteCount(tail);
+            // Trimmed by code point, so an emoji is dropped whole rather than cut into a broken half.
+            var keep = stem.Length;
+            while (Encoding.UTF8.GetByteCount(stem.AsSpan(0, keep)) > budget)
+            {
+                keep -= keep >= 2 && char.IsSurrogatePair(stem[keep - 2], stem[keep - 1]) ? 2 : 1;
+            }
+            var candidate = stem[..keep] + tail;
+            if (!taken(candidate)) return candidate;
+        }
+        throw new FormatException_($"There is no free name left for {wanted}.");
+    }
 
     public static string EncryptName(MasterKey key, string dirId, string name, bool isDirectory = false)
     {
@@ -458,8 +636,8 @@ public static class ObscuraCrypto
         if (nameBytes.Length > limit)
         {
             throw new FormatException_(
-                $"name is too long: {nameBytes.Length} bytes, limit is {limit}. Shorten it and try " +
-                "again — the vault stores names encrypted, which makes them longer than you typed.");
+                $"This name is too long: {nameBytes.Length} bytes, and the limit is {limit}. Shorten it and try again. " +
+                "Names are stored encrypted, which makes them longer than you typed.");
         }
 
         var sealedName = RunAead(
@@ -472,19 +650,23 @@ public static class ObscuraCrypto
     {
         var suffix = storedName.EndsWith(EncryptedDirSuffix, StringComparison.Ordinal) ? EncryptedDirSuffix
             : storedName.EndsWith(EncryptedNameSuffix, StringComparison.Ordinal) ? EncryptedNameSuffix
-            : throw new FormatException_($"not an encrypted name: {storedName}");
+            : throw new FormatException_($"This is not an encrypted name: {storedName}");
 
         var body = storedName[..^suffix.Length];
         string name;
         try
         {
+            var sealedName = Enc.FromB64U(body);
+            // The decoder skips spaces and ignores spare bits, so a second spelling of the same bytes would
+            // list as a twin of a file that cannot be reached by its name.
+            if (Enc.ToB64U(sealedName) != body) throw new FormatException("not the canonical spelling");
             name = Enc.FromUtf8(RunAead(
                 Siv(key.FilenameKey, FilenameNonce(key.MacKey, dirId), Enc.Utf8(dirId), forEncryption: false),
-                Enc.FromB64U(body)));
+                sealedName));
         }
         catch (Exception error) when (error is not ObscuraException)
         {
-            throw new IntegrityException("filename failed authentication — wrong key or tampered entry");
+            throw new IntegrityException($"This name could not be read: {storedName}");
         }
 
         // Authenticated is not the same as safe: the tag proves a key holder wrote it, which in a

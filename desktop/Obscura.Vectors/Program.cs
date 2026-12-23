@@ -287,18 +287,21 @@ foreach (var testCase in mnemonic.GetProperty("rejected").EnumerateArray())
 Console.WriteLine("\nvault.json");
 failed += VaultFixture.Run(vectorDir, Check, CheckTrue);
 
+// ── Behaviour ────────────────────────────────────────────────────────────────
+CoreTests.Run(vectorDir, Check, CheckTrue);
+
 Console.WriteLine();
 Console.WriteLine(new string('=', 60));
 Console.WriteLine($"passed: {passed}   failed: {failed}");
 
 if (failed > 0)
 {
-    Console.WriteLine("\nVECTOR MISMATCH — the C# implementation disagrees with the reference.");
-    Console.WriteLine("A vault written on the desktop would not open on the phone. Do not ship.");
+    Console.WriteLine("\nFAILED. Either the C# implementation disagrees with the reference, and a vault written on the");
+    Console.WriteLine("desktop would not open on the phone, or it can lose a file. Do not ship.");
     return 1;
 }
 
-Console.WriteLine("C# agrees with the TypeScript reference on every vector.");
+Console.WriteLine("C# agrees with the TypeScript reference on every vector, and every behaviour check holds.");
 return 0;
 
 static bool Throws(Action action)

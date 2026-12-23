@@ -169,7 +169,7 @@ public static partial class RecoveryPhrase
         if (tokens.Count != WordCount)
         {
             throw new PhraseException(
-                $"a recovery phrase is {WordCount} words; this one has {tokens.Count}", PhraseReason.Length);
+                $"A recovery phrase is {WordCount} words, and this one has {tokens.Count}.", PhraseReason.Length);
         }
 
         var indices = new List<int>(WordCount);
@@ -183,7 +183,7 @@ public static partial class RecoveryPhrase
         if (problems.Count > 0)
         {
             var list = string.Join(", ", problems.Select(p => $"#{p.Index + 1} \"{p.Word}\""));
-            throw new PhraseException($"not a recovery word: {list}", PhraseReason.Word, problems);
+            throw new PhraseException($"Not a recovery word: {list}", PhraseReason.Word, problems);
         }
 
         var bytes = new byte[EntropyBytes + 1];
@@ -209,7 +209,7 @@ public static partial class RecoveryPhrase
             // which ones or in what order.
             CryptographicOperations.ZeroMemory(secret);
             throw new PhraseException(
-                "the words are all real but the phrase does not check out — one is wrong or out of order",
+                "The words are all real, but together they do not check out. One is wrong or out of order.",
                 PhraseReason.Checksum);
         }
         return secret;
