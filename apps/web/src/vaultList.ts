@@ -13,6 +13,7 @@
 
 import { BucketRegistry, createBucket, type BucketBackendConfig, type BucketDefinition } from "@obscura/crypto-core";
 
+import { googleToken } from "./google.ts";
 import type { Home } from "./protocol.ts";
 
 const STORAGE_KEY = "obscura.buckets.v1";
@@ -153,18 +154,21 @@ export type Access =
   /** The browser wants a click before it opens this folder again. */
   | { state: "ask"; request: () => Promise<boolean> }
   /** The browser has lost the folder. It has to be picked again. */
-  | { state: "lost" };
+  | { state: "lost" }
+  /** Somebody has to sign in to Google first. */
+  | { state: "google" };
 
 /** What it takes to open a vault on the list. */
 export async function accessTo(entry: VaultEntry): Promise<Access> {
   switch (entry.backend.kind) {
     case "browser":
       return { state: "ready", home: { kind: "browser", directory: entry.backend.directory, create: entry.vaultId === null } };
-    case "drive":
-      return {
-        state: "ready",
-        home: { kind: "drive", folderName: entry.backend.rootFolderName, folderId: entry.backend.rootFolderId },
-      };
+    case "drive": {
+      const token = googleToken();
+      if (!token) return { state: "google" };
+      const { rootFolderName: folderName, rootFolderId: folderId } = entry.backend;
+      return { state: "ready", home: { kind: "drive", folderName, folderId, token } };
+    }
     case "folder": {
       const handle = (await loadFolder(entry.backend.key)) as WithPermission | undefined;
       if (!handle) return { state: "lost" };

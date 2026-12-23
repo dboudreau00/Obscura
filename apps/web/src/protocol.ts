@@ -22,7 +22,7 @@ export type Home =
   /** In the browser's own storage, in a folder of this name. */
   | { kind: "browser"; directory: string; create: boolean }
   | { kind: "folder"; handle: FileSystemDirectoryHandle }
-  | { kind: "drive"; folderName: string; folderId?: string };
+  | { kind: "drive"; folderName: string; folderId?: string; token: string };
 
 export interface Place {
   /**
@@ -37,8 +37,6 @@ export interface Place {
   vaultId: string | null;
   /** Passkeys that open this vault, by credential id. */
   passkeys: string[];
-  /** The Drive folder that was found or made, to go straight to it next time. */
-  folderId?: string;
 }
 
 export interface Unlocked {
@@ -48,6 +46,8 @@ export interface Unlocked {
    * unlocks just as well, and shows nothing to somebody who is looking for their files.
    */
   ownsFiles: boolean;
+  /** The Drive folder it is in, to go straight to it next time instead of to another one of the same name. */
+  folderId?: string;
 }
 
 export interface NewPhrase {
@@ -111,7 +111,7 @@ export interface Calls {
   wraps: [object, { keyWraps: KeyWrap[] }];
   /** Build the vault file again from such a copy. `replace` as in restoreBackup. */
   restoreWraps: [{ vaultId: string; keyWraps: KeyWrap[]; replace: boolean }, null];
-  /** Whether this is the password of the open vault, which no server should ever be given. */
+  /** Whether this is the password of the vault in this place, which no server should ever be given. */
   isVaultPassword: [{ password: string }, { same: boolean }];
 
   phraseCheck: [
@@ -148,6 +148,9 @@ export interface Calls {
   export: [object, { summary: ExportSummary; blob: Blob }];
   importTakeout: [{ file: File }, ImportSummary];
 
+  /** The answer to an `ask` of the worker. Null when the person did not want to sign in. */
+  answer: [{ ask: number; token: string | null }, null];
+
   /** Ask a running job to stop. It answers its own call when it has. */
   cancel: [{ job: number }, null];
 }
@@ -177,4 +180,6 @@ export interface Request<K extends CallName = CallName> {
 export type Reply =
   | { id: number; result: unknown }
   | { id: number; error: { code: string; message: string } }
-  | { id: number; progress: Progress };
+  | { id: number; progress: Progress }
+  /** Google does not accept the token any more. Whatever needed it waits for the answer and then goes on. */
+  | { ask: number };

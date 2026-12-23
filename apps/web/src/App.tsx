@@ -1,14 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import { api, type ServerConfig } from "./api.ts";
+import { Dialog } from "./Dialog.tsx";
 import { LockedView, type OpenVault } from "./LockedView.tsx";
 import { OpenView } from "./OpenView.tsx";
 import { RecoveryPhrase } from "./RecoveryPhrase.tsx";
 import { ReactiveToggle, useReactiveUI, useRipple } from "./Reactive.tsx";
 import { Splash, wantsSplash } from "./Splash.tsx";
 import { Toasts, useToasts } from "./Toasts.tsx";
+import { useAction } from "./actions.ts";
+import { api, type ServerConfig } from "./api.ts";
+import { signInWithGoogle, type GoogleSignIn } from "./google.ts";
 import { useLeaveWarning } from "./jobs.ts";
 import type { NewPhrase } from "./protocol.ts";
+import { vaultClient } from "./vaultClient.ts";
 import "./styles.css";
 
 /**
@@ -49,11 +53,27 @@ export function App() {
     setVault(opened);
     setPhrase(opened.phrase ? { ...opened.phrase, replaces: false } : null);
   }, []);
+
+  // ── Google, in the middle of something ──
+  /** Who waits for somebody to sign in again. The work stands still in the worker meanwhile, and goes on by itself. */
+  const [asking, setAsking] = useState<Array<(token: string | null) => void>>([]);
+  const signingIn = useAction();
+  const attempt = useRef<GoogleSignIn | null>(null);
+  useEffect(() => {
+    vaultClient().onTokenNeeded = () => new Promise((answer) => setAsking((others) => [...others, answer]));
+  }, []);
+  const giveUp = useCallback(() => {
+    attempt.current?.cancel();
+    for (const answer of asking) answer(null);
+    setAsking([]);
+  }, [asking]);
+
   const onLocked = useCallback(() => {
     setLocked(vault);
     setVault(null);
     setPhrase(null);
-  }, [vault]);
+    giveUp();
+  }, [vault, giveUp]);
 
   return (
     <>
@@ -86,6 +106,25 @@ export function App() {
           </footer>
         )}
       </div>
+
+      {asking.length > 0 && server?.googleClientId && (
+        <Dialog
+          title="Sign in to Google again"
+          confirm={signingIn.busy ? "Waiting for Google…" : "Continue with Google"}
+          cancel="Not now"
+          action={signingIn}
+          onConfirm={async () => {
+            attempt.current?.cancel();
+            attempt.current = signInWithGoogle(server.googleClientId as string);
+            const token = await attempt.current.token;
+            for (const answer of asking) answer(token);
+          }}
+          onStop={() => {}}
+          onClose={giveUp}
+        >
+          <p>Google lets Obscura in for an hour at a time. What was running goes on from where it stopped.</p>
+        </Dialog>
+      )}
 
       <Toasts toasts={toasts} onDismiss={dismiss} />
     </>

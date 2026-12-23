@@ -419,8 +419,8 @@ function joined(parts: Uint8Array[]): Uint8Array {
 
 async function bodyBytes(body: BodyInit | null | undefined): Promise<Uint8Array> {
   if (!body) return new Uint8Array(0);
-  if (body instanceof Uint8Array) return body.slice();
   if (typeof body === "string") return new TextEncoder().encode(body);
+  if (body instanceof Uint8Array) return body.slice();
   return new Uint8Array(await new Response(body).arrayBuffer());
 }
 

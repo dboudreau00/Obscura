@@ -11,4 +11,8 @@ export default defineConfig({
     },
   },
   worker: { format: "es" },
+  build: {
+    // The second page is where Google's sign-in window comes back to.
+    rollupOptions: { input: ["index.html", "oauth.html"] },
+  },
 });

@@ -18,10 +18,14 @@ export const accountPasswordProblem = (password: string, repeat: string): string
 export const SAME_AS_VAULT =
   "That is the password of this vault. Choose another one: the server sees the password of the account, and must never see that of a vault.";
 
+/** Somebody who gave both the same one with an earlier version needs a way out of this. */
+const NOT_SENT =
+  "That is the password of this vault, so it was not sent to the server. If the account has the same one, change the password of the vault first.";
+
 export interface SignInProps {
   config: ServerConfig;
-  /** Tells whether something is the password of the open vault. Absent where no vault is open. */
-  isVaultPassword?: (password: string) => Promise<boolean>;
+  /** Tells whether something is the password of the vault that is on the screen. */
+  isVaultPassword: (password: string) => Promise<boolean>;
 }
 
 export function SignIn({ config, isVaultPassword }: SignInProps) {
@@ -44,7 +48,7 @@ function Credentials({ config, isVaultPassword }: SignInProps) {
     setProblem(wrong);
     if (wrong) return;
     void action.run(async () => {
-      if (await isVaultPassword?.(password)) return setProblem(SAME_AS_VAULT);
+      if (await isVaultPassword(password)) return setProblem(creating ? SAME_AS_VAULT : NOT_SENT);
       if (creating) await api.register(email, password);
       await api.login(email, password);
     });

@@ -26,7 +26,6 @@ export * from "./buckets.ts";
 export * from "./keyring.ts";
 export * from "./trash.ts";
 export * from "./fsck.ts";
-export * from "./oauth.ts";
 export * from "./mnemonic.ts";
 export * from "./exporter.ts";
 export * from "./throttle.ts";

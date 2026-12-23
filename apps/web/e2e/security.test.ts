@@ -36,8 +36,12 @@ before(async () => {
   base = await startServer();
 });
 
-async function withVault(options: object = {}): Promise<{ context: BrowserContext; page: Page; phrase: string }> {
+async function withVault(
+  options: object = {},
+  prepare?: (context: BrowserContext) => Promise<void>,
+): Promise<{ context: BrowserContext; page: Page; phrase: string }> {
   const context = await newProfile(base, options);
+  await prepare?.(context);
   const page = await openConsole(context);
   await button(page, /^This browser/).click();
   const phrase = await createVault(page);
@@ -52,19 +56,23 @@ async function unlockWithPhrase(page: Page, phrase: string): Promise<void> {
   await button(page, "Unlock").click();
 }
 
-/** Change bytes of the vault file in the browser's storage, or remove it. */
-const spoilManifest = (page: Page, content: string | null) =>
+/** Put something else in place of the vault file in the browser's storage, or nothing. Answers what was there. */
+const swapVaultFile = (page: Page, content: string | null) =>
   page.evaluate(async (content) => {
     const vaults = await (await navigator.storage.getDirectory()).getDirectoryHandle("vaults");
+    let before = "";
     for await (const vault of vaults.values()) {
       const folder = vault as FileSystemDirectoryHandle;
+      const handle = await folder.getFileHandle("vault.obscura.json", { create: true });
+      before = await (await handle.getFile()).text();
       if (content === null) await folder.removeEntry("vault.obscura.json");
       else {
-        const file = await (await folder.getFileHandle("vault.obscura.json")).createWritable();
+        const file = await handle.createWritable();
         await file.write(content);
         await file.close();
       }
     }
+    return before;
   }, content);
 
 async function saveBackup(page: Page, protection: RegExp, fill?: () => Promise<void>): Promise<string> {
@@ -251,7 +259,7 @@ describe("a key backup", () => {
     assert.ok(!readFileSync(backup, "utf8").includes("keyWraps"), "a sealed backup shows none of the keys");
     for (const damage of ["{ damaged", null]) {
       await lock(page);
-      await spoilManifest(page, damage);
+      await swapVaultFile(page, damage);
       await page.reload();
       await refused(page, damage ? /The vault file is damaged/ : /the vault file with their keys is missing/);
       await button(page, "Restore from a key backup").click();
@@ -266,6 +274,30 @@ describe("a key backup", () => {
       await unlock(page);
       await expectNames(page, ["note.txt"]);
     }
+  });
+
+  it("does not go over a vault file that came back in the meantime", async () => {
+    const { page } = await withVault();
+    await upload(page, noteFile);
+    const backup = await saveBackup(page, /^Nothing\./);
+    await page.getByLabel("Current password").fill(PASSWORD);
+    await page.getByLabel("New password", { exact: true }).fill("a later password");
+    await page.getByLabel("New password again").fill("a later password");
+    await button(page, "Change password").click();
+    await page.getByText("Password changed.").waitFor();
+    await lock(page);
+    const current = await swapVaultFile(page, null);
+    await page.reload();
+    await refused(page, /the vault file with their keys is missing/);
+    await button(page, "Restore from a key backup").click();
+    await page.getByLabel("Choose the key backup").setInputFiles(backup);
+    await page.getByText(/made on/).waitFor();
+    await swapVaultFile(page, current); // the sync tool has caught up
+    await page.getByRole("dialog").getByRole("button", { name: "Restore", exact: true }).click();
+    await refused(page, "This vault has a vault file already, so nothing was changed. Try to unlock it first.");
+    await button(page, "Cancel").click();
+    await button(page, "Try again").click();
+    await unlock(page, "a later password");
   });
 
   it("is only sealed with the phrase of this vault", async () => {
@@ -322,28 +354,38 @@ describe("a key backup", () => {
 });
 
 describe("the automatic lock", () => {
+  // Before the page, or its timers are real ones that no test can move.
+  const withClock = () => withVault({}, (context) => context.clock.install());
+
+  /** Locking takes the page a moment. Asking right after the clock was moved would always find an open vault. */
+  const stillOpen = async (page: Page, why: string) => {
+    await page.waitForTimeout(500);
+    assert.equal(await button(page, "Lock").count(), 1, why);
+  };
+
   it("locks a vault that nobody uses, not one that is used, and not one that is busy", async () => {
-    const { page } = await withVault();
-    await page.clock.install();
+    const { page } = await withClock();
     await page.clock.runFor(14 * 60_000);
     await page.mouse.move(300, 300);
     await page.clock.runFor(14 * 60_000);
-    assert.equal(await button(page, "Lock").count(), 1, "somebody moved the mouse after 14 minutes");
+    await stillOpen(page, "somebody moved the mouse after 14 minutes");
 
-    // A job, as far as the page can tell: the file field is given a file that takes for ever to read.
-    await page.evaluate(() => {
-      const never = new File(["x"], "slow.txt");
-      const field = document.querySelector<HTMLInputElement>("input[type=file]")!;
-      const transfer = new DataTransfer();
-      transfer.items.add(never);
-      field.files = transfer.files;
+    // An upload that cannot go on, as if another tab were busy with the keys all the time.
+    await page.evaluate(async () => {
       const [{ vaultId }] = JSON.parse(localStorage.getItem("obscura.buckets.v1")!).buckets;
-      void navigator.locks.request(`obscura:vault:${vaultId}`, () => new Promise((release) => Object.assign(window, { release })));
-      field.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise<void>((held) => {
+        const hold = () =>
+          new Promise((release) => {
+            Object.assign(window, { release });
+            held();
+          });
+        void navigator.locks.request(`obscura:vault:${vaultId}`, hold);
+      });
     });
+    await page.getByLabel("Upload files").setInputFiles(noteFile);
     await page.getByRole("progressbar").waitFor();
     await page.clock.runFor(60 * 60_000);
-    assert.equal(await button(page, "Lock").count(), 1, "never in the middle of an upload");
+    await stillOpen(page, "never in the middle of an upload");
     await page.evaluate(() => (window as unknown as { release: () => void }).release());
     await page.getByRole("progressbar").waitFor({ state: "detached" });
     await page.clock.runFor(16 * 60_000);
@@ -352,12 +394,11 @@ describe("the automatic lock", () => {
   });
 
   it("goes by the time that was chosen, which is remembered", async () => {
-    const { page } = await withVault();
+    const { page } = await withClock();
     await goTo(page, "Security");
     await page.getByLabel("Lock this vault when it was not used for").selectOption({ label: "Never" });
-    await page.clock.install();
     await page.clock.runFor(5 * 3600_000);
-    assert.equal(await button(page, "Lock").count(), 1);
+    await stillOpen(page, "never is never");
     await page.getByLabel("Lock this vault when it was not used for").selectOption({ label: "5 minutes" });
     await page.reload();
     await unlock(page);

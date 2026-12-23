@@ -189,7 +189,8 @@ export class GoogleDriveBackend implements StorageBackend {
   private readonly sleep: (ms: number) => Promise<void>;
   private rootFolderId: string | undefined;
   private rootChecked = false;
-  private findingRoot: Promise<string> | null = null;
+  private findingRoot: Promise<string | null> | null = null;
+  private creatingRoot: Promise<string> | null = null;
 
   /** Folder path → ids of every folder with that path, the oldest first. */
   private readonly folders = new Map<string, string[]>();
@@ -340,13 +341,28 @@ export class GoogleDriveBackend implements StorageBackend {
    * goes straight to this folder instead of to whatever has the same name by then.
    */
   async ensureRoot(): Promise<string> {
+    const found = await this.findRoot();
+    if (found) return found;
+    this.creatingRoot ??= this.createRoot().finally(() => {
+      this.creatingRoot = null;
+    });
+    return this.keepRoot(await this.creatingRoot);
+  }
+
+  /** The root folder, or null when there is none yet. Looking into a Drive leaves nothing behind in it. */
+  private async findRoot(): Promise<string | null> {
     if (this.rootFolderId && this.rootChecked) return this.rootFolderId;
-    this.findingRoot ??= (this.rootFolderId ? this.checkRoot(this.rootFolderId) : this.findRoot()).finally(() => {
+    this.findingRoot ??= (this.rootFolderId ? this.checkRoot(this.rootFolderId) : this.searchRoot()).finally(() => {
       this.findingRoot = null;
     });
-    this.rootFolderId = await this.findingRoot;
+    const id = await this.findingRoot;
+    return id && this.keepRoot(id);
+  }
+
+  private keepRoot(id: string): string {
+    this.rootFolderId = id;
     this.rootChecked = true;
-    return this.rootFolderId;
+    return id;
   }
 
   private async checkRoot(id: string): Promise<string> {
@@ -365,17 +381,19 @@ export class GoogleDriveBackend implements StorageBackend {
     return id;
   }
 
-  private async findRoot(): Promise<string> {
-    const query = `name=${quoted(this.rootFolderName)} and mimeType='${FOLDER_MIME}'`;
-    let found = await this.search(query);
-    if (found.length === 0) {
-      const created = await this.createFile(this.rootFolderName, [], null);
-      // Look again instead of taking the new one: another device may have done the same a moment earlier.
-      found = await this.search(query);
-      if (!found.some((folder) => folder.id === created.id)) found.push(created);
-    }
+  private async createRoot(): Promise<string> {
+    const created = await this.createFile(this.rootFolderName, [], null);
+    // Look again instead of taking the new one: another device may have done the same a moment earlier.
+    return (await this.searchRoot(created)) as string;
+  }
+
+  /** The folder of this name that counts. `created` is one that a search may not know about yet. */
+  private async searchRoot(created?: DriveFile): Promise<string | null> {
+    const found = await this.search(`name=${quoted(this.rootFolderName)} and mimeType='${FOLDER_MIME}'`);
+    if (created && !found.some((folder) => folder.id === created.id)) found.push(created);
     found.sort(byAge);
-    const oldest = found[0] as DriveFile;
+    const oldest = found[0];
+    if (!oldest) return null;
     if (found.length === 1) return oldest.id;
 
     const withVault: string[] = [];
@@ -394,7 +412,9 @@ export class GoogleDriveBackend implements StorageBackend {
 
   /** Ids of the folders at a path, the oldest first. Null when there is none and `create` is not set. */
   private async folderIds(segments: string[], create: boolean): Promise<string[] | null> {
-    let ids = [await this.ensureRoot()];
+    const root = create ? await this.ensureRoot() : await this.findRoot();
+    if (!root) return null;
+    let ids = [root];
     let path = "";
     for (const segment of segments) {
       path = path ? `${path}/${segment}` : segment;

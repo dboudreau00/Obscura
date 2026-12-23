@@ -128,7 +128,13 @@ describe("an account", () => {
   });
 
   it("stays signed in when the short-lived token runs out, with one renewal for all requests", async () => {
-    const { page } = await withVault();
+    const page = await openConsole(await newProfile(base));
+    // With a trial vault the page asks for everything at the same time.
+    const trial = async () => {
+      await button(page, /^Try it out/).click();
+      await createVault(page);
+    };
+    await trial();
     const email = newEmail();
     await createAccount(page, email);
     await signedIn(page, email);
@@ -137,7 +143,7 @@ describe("an account", () => {
       sessionStorage.setItem("obscura.session", JSON.stringify({ ...session, accessToken: "expired" }));
     });
     await page.reload();
-    await unlock(page);
+    await trial();
     const renewals: number[] = [];
     page.on("response", (response) => response.url().endsWith("/v1/auth/refresh") && renewals.push(response.status()));
     await goTo(page, "Account");
@@ -156,8 +162,9 @@ describe("the copy of the keys", () => {
     await page.getByText("The account has no copy of the keys of this vault yet.").waitFor();
     await button(page, "Keep a copy").click();
     await page.getByText(/^The account has a copy of the locked keys of this vault/).waitFor();
+    const updated = page.waitForResponse((response) => response.url().endsWith("/keywraps") && response.request().method() === "PUT");
     await changeVaultPassword(page, PASSWORD, "the password of today");
-    await page.waitForResponse((response) => response.url().endsWith("/keywraps") && response.request().method() === "PUT").catch(() => {});
+    assert.equal((await updated).status(), 200);
     await lock(page);
     await loseVaultFile(page);
     await page.reload();
@@ -209,6 +216,11 @@ describe("the copy of the keys", () => {
     await button(page, "Sign out").click();
     await lock(page);
     await button(page, "Restore from my account").click();
+    const requests: string[] = [];
+    page.on("request", (request) => request.url().includes("/v1/auth/") && requests.push(request.url()));
+    await signIn(page, email, PASSWORD); // the page asks for two passwords, and this is the other one
+    await refused(page, /That is the password of this vault, so it was not sent to the server/);
+    assert.deepEqual(requests, []);
     await signIn(page, email);
     await page.getByText(/^This vault has its vault file\. Replacing it brings back/).waitFor();
     await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();

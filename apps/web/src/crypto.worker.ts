@@ -22,11 +22,13 @@
  */
 
 import {
+  GoogleDriveBackend,
   INTERNAL_DIR,
   MemoryBackend,
   NameTakenError,
   ObscuraError,
   PHRASE_WORD_COUNT,
+  SignInRequiredError,
   StorageUnavailableError,
   UnlockError,
   Vault,
@@ -158,9 +160,36 @@ async function backendFor(home: Home): Promise<StorageBackend> {
         );
       }
     }
-    case "drive":
-      throw new StorageUnavailableError("Google Drive is not set up on this server.");
+    case "drive": {
+      let { token } = home;
+      let asking: Promise<string> | null = null;
+      return new GoogleDriveBackend({
+        rootFolderName: home.folderName,
+        rootFolderId: home.folderId,
+        // Several requests can hear at the same time that the hour is over. One question is enough for them.
+        getAccessToken: async (rejected) => {
+          if (token !== rejected) return token;
+          asking ??= askForToken()
+            .then((next) => (token = next))
+            .finally(() => (asking = null));
+          return asking;
+        },
+      });
+    }
   }
+}
+
+/** Questions to the page that have no answer yet. */
+const questions = new Map<number, (token: string | null) => void>();
+let lastQuestion = 0;
+
+/** Have somebody sign in to Google again. Takes as long as it takes them. */
+function askForToken(): Promise<string> {
+  const ask = ++lastQuestion;
+  return new Promise((resolve, reject) => {
+    questions.set(ask, (token) => (token ? resolve(token) : reject(new SignInRequiredError("The sign-in with Google has expired."))));
+    post({ ask });
+  });
 }
 
 async function look(at: Open): Promise<Place> {
@@ -184,7 +213,8 @@ async function keep(at: Open, vault: Vault): Promise<Unlocked> {
   at.vault?.lock();
   at.vault = vault;
   if (at.backend instanceof HandleBackend && at.home === "browser") void sweep(at.backend, vault.vaultId);
-  return { vaultId: vault.vaultId, ownsFiles: await vault.ownsStoredFiles() };
+  const folderId = at.backend instanceof GoogleDriveBackend ? await at.backend.ensureRoot() : undefined;
+  return { vaultId: vault.vaultId, ownsFiles: await vault.ownsStoredFiles(), folderId };
 }
 
 /** Clear up after tabs that were closed in the middle of a write, if nobody is writing at the moment. */
@@ -322,7 +352,7 @@ async function allEntries(vault: Vault): Promise<Found[]> {
 type Handlers = { [K in CallName]: (params: Params<K>, at: Open, job: Job) => Promise<Result<K>> };
 
 /** Calls that make sense without an open place. */
-const PLACELESS: ReadonlySet<CallName> = new Set(["open", "shut", "phraseCheck", "readBackup"]);
+const PLACELESS: ReadonlySet<CallName> = new Set(["open", "shut", "answer", "phraseCheck", "readBackup"]);
 /** Calls that run for long and can be stopped. No other vault can be opened meanwhile. */
 const JOBS: ReadonlySet<CallName> = new Set(["upload", "download", "check", "export", "importTakeout"]);
 
@@ -412,7 +442,10 @@ const handlers: Handlers = {
   },
 
   async isVaultPassword({ password }, at) {
-    return { same: verifyPassword(need(at).manifest, password) };
+    // From the place and not from the open vault: the locked page asks as well, and another tab may have changed
+    // the password since this one was unlocked.
+    const found = await Vault.inspect(at.backend);
+    return { same: found.state === "vault" && verifyPassword(found.manifest, password) };
   },
 
   async lock(_, at) {
@@ -680,6 +713,12 @@ const handlers: Handlers = {
         });
       });
     })) as Result<"importTakeout">;
+  },
+
+  async answer({ ask, token }) {
+    questions.get(ask)?.(token);
+    questions.delete(ask);
+    return null;
   },
 
   async cancel({ job }, at) {

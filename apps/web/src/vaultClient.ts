@@ -29,6 +29,12 @@ export interface JobOptions {
 }
 
 export class VaultClient {
+  /**
+   * Called when Google does not accept the token any more, in the middle of whatever is running. Resolves with a
+   * new one, or with null to give up.
+   */
+  onTokenNeeded: () => Promise<string | null> = async () => null;
+
   private readonly worker = new Worker(new URL("./crypto.worker.ts", import.meta.url), { type: "module" });
   private readonly waiting = new Map<number, Waiting>();
   private nextId = 1;
@@ -36,6 +42,13 @@ export class VaultClient {
   constructor() {
     this.worker.addEventListener("message", (event: MessageEvent<Reply>) => {
       const reply = event.data;
+      if ("ask" in reply) {
+        this.onTokenNeeded()
+          .catch(() => null)
+          .then((token) => this.call(null, "answer", { ask: reply.ask, token }))
+          .catch(() => {});
+        return;
+      }
       const call = this.waiting.get(reply.id);
       if (!call) return;
       if ("progress" in reply) {

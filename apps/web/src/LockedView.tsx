@@ -6,7 +6,7 @@
  * all it took to destroy every key of an existing vault with one click.
  */
 
-import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { Dialog } from "./Dialog.tsx";
 import { LockMark, type LockState } from "./LockMark.tsx";
@@ -17,8 +17,9 @@ import { RestoreBackup } from "./RestoreBackup.tsx";
 import { RestoreFromAccount } from "./RestoreFromAccount.tsx";
 import { passwordProblem } from "./Security.tsx";
 import type { Notify } from "./Toasts.tsx";
-import { codeOf, messageOf, useAction } from "./actions.ts";
+import { codeOf, messageOf, useAction, type Action } from "./actions.ts";
 import type { ServerConfig } from "./api.ts";
+import { signInWithGoogle, type GoogleSignIn } from "./google.ts";
 import { askPasskey, canUsePasskeys } from "./passkeys.ts";
 import type { NewPhrase, Unlocked } from "./protocol.ts";
 import { vaultClient, type OpenPlace } from "./vaultClient.ts";
@@ -117,7 +118,9 @@ export function LockedView({ reactive, server, resume, notify, onOpen }: LockedV
   };
   const open = (entry: VaultEntry | null, place: OpenPlace, unlocked: Unlocked, phrase?: NewPhrase) => {
     if (entry) {
-      updateVault(entry.id, { vaultId: unlocked.vaultId, ...(place.found.folderId && entry.backend.kind === "drive" ? { backend: { ...entry.backend, rootFolderId: place.found.folderId } } : {}) });
+      const { vaultId, folderId } = unlocked;
+      const { backend } = entry;
+      updateVault(entry.id, { vaultId, ...(folderId && backend.kind === "drive" ? { backend: { ...backend, rootFolderId: folderId } } : {}) });
       rememberLast(entry.id);
     }
     // As it is on the list now: another tab may have changed its name or its settings since this page was drawn.
@@ -195,7 +198,13 @@ export function LockedView({ reactive, server, resume, notify, onOpen }: LockedV
       )}
 
       {adding ? (
-        <AddVault first={vaults.length === 0} notify={notify} onAdded={added} onTrial={() => select("trial")} />
+        <AddVault
+          first={vaults.length === 0}
+          server={server}
+          notify={notify}
+          onAdded={added}
+          onTrial={() => select("trial")}
+        />
       ) : (
         <button type="button" className="ghost wide" onClick={() => setAdding(true)}>
           Add a vault
@@ -248,11 +257,13 @@ const SUBFOLDER = "Obscura vault";
 
 function AddVault({
   first,
+  server,
   notify,
   onAdded,
   onTrial,
 }: {
   first: boolean;
+  server: ServerConfig | null;
   notify: LockedViewProps["notify"];
   onAdded: (entry: VaultEntry) => void;
   onTrial: () => void;
@@ -261,6 +272,7 @@ function AddVault({
   const inner = useAction();
   /** A folder that was picked and has other things in it. */
   const [crowded, setCrowded] = useState<FileSystemDirectoryHandle | null>(null);
+  const [inDrive, setInDrive] = useState(false);
 
   const addFolder = async (folder: FileSystemDirectoryHandle) => {
     const known = await vaultInFolder(folder);
@@ -301,6 +313,14 @@ function AddVault({
           disabled={!canStoreInBrowser() || action.busy}
           onClick={() => void inBrowser()}
         />
+        {server?.googleClientId && (
+          <Home
+            name="Google Drive"
+            about="In a folder of its own. It does not see vaults that a sync tool has put there."
+            disabled={action.busy}
+            onClick={() => setInDrive(true)}
+          />
+        )}
         <Home
           name="Try it out"
           about="Nothing is kept. It is gone when you close this tab."
@@ -312,6 +332,9 @@ function AddVault({
         <p className="error" role="alert">
           {action.error}
         </p>
+      )}
+      {inDrive && server?.googleClientId && (
+        <DriveFolder clientId={server.googleClientId} onAdded={onAdded} onClose={() => setInDrive(false)} />
       )}
       {crowded && (
         <Dialog
@@ -325,6 +348,92 @@ function AddVault({
         </Dialog>
       )}
     </section>
+  );
+}
+
+function DriveFolder({ clientId, onAdded, onClose }: { clientId: string; onAdded: (entry: VaultEntry) => void; onClose: () => void }) {
+  const [name, setName] = useState("Obscura");
+  const action = useAction();
+  const google = useGoogle(clientId);
+  const id = useId();
+  return (
+    <Dialog
+      title="A vault in Google Drive"
+      confirm={action.busy ? "Waiting for Google…" : "Continue with Google"}
+      disabled={!name.trim()}
+      action={action}
+      onConfirm={async () => {
+        await google.signIn();
+        onAdded(addVault("Google Drive", { kind: "drive", rootFolderName: name.trim() }));
+      }}
+      onStop={google.cancel}
+      onClose={onClose}
+    >
+      <p>
+        Obscura asks Google for one permission: to see and change the files that it has made itself. It sees nothing else
+        in your Drive.
+      </p>
+      <label htmlFor={id}>Folder in your Google Drive</label>
+      <input id={id} value={name} autoComplete="off" onChange={(event) => setName(event.target.value)} />
+    </Dialog>
+  );
+}
+
+/** One attempt to sign in at a time. A second one replaces the first, whose window may be long gone. */
+function useGoogle(clientId: string): { signIn: (otherAccount?: boolean) => Promise<string>; cancel: () => void } {
+  const running = useRef<GoogleSignIn | null>(null);
+  useEffect(() => () => running.current?.cancel(), []);
+  return {
+    signIn: async (otherAccount = false) => {
+      running.current?.cancel();
+      running.current = signInWithGoogle(clientId, { otherAccount });
+      return running.current.token;
+    },
+    cancel: () => running.current?.cancel(),
+  };
+}
+
+/**
+ * The button that opens Google's window. Nobody can tell from here whether that window is still open, so there is a
+ * way out next to it for as long as it takes.
+ */
+function GoogleButton({
+  clientId,
+  action,
+  otherAccount = false,
+  look,
+  children,
+  onSignedIn,
+}: {
+  clientId: string;
+  action: Action;
+  otherAccount?: boolean;
+  look: "primary" | "ghost" | "link";
+  children: string;
+  onSignedIn: () => void;
+}) {
+  const google = useGoogle(clientId);
+  return (
+    <>
+      <button
+        type="button"
+        className={look}
+        disabled={action.busy}
+        onClick={() =>
+          void action.run(async () => {
+            await google.signIn(otherAccount);
+            onSignedIn();
+          })
+        }
+      >
+        {action.busy ? "Waiting for Google…" : children}
+      </button>
+      {action.busy && (
+        <button type="button" className={look === "link" ? "link" : "ghost"} onClick={google.cancel}>
+          Cancel
+        </button>
+      )}
+    </>
   );
 }
 
@@ -343,6 +452,7 @@ type Look =
   | { state: "looking" }
   | { state: "ask"; request: () => Promise<boolean> }
   | { state: "lost" }
+  | { state: "google" }
   | { state: "failed"; message: string }
   | { state: "found"; place: OpenPlace };
 
@@ -362,6 +472,7 @@ function Door({ entry, resume, reactive, server, onMark, onChanged, onOpen }: Do
   const [round, setRound] = useState(0);
   const again = useCallback(() => setRound((current) => current + 1), []);
   const action = useAction();
+  const clientId = entry?.backend.kind === "drive" ? (server?.googleClientId ?? null) : null;
   const id = entry?.id;
 
   useEffect(() => {
@@ -438,9 +549,32 @@ function Door({ entry, resume, reactive, server, onMark, onChanged, onOpen }: Do
         </Problem>
       );
 
+    case "google":
+      return (
+        <Problem
+          text={
+            clientId
+              ? "Sign in to the Google account that this vault is in."
+              : "This vault is in Google Drive, which is not set up on this server."
+          }
+          action={action}
+        >
+          {clientId && (
+            <GoogleButton clientId={clientId} action={action} look="primary" onSignedIn={again}>
+              Continue with Google
+            </GoogleButton>
+          )}
+        </Problem>
+      );
+
     case "failed":
       return (
         <Problem text={look.message} bad action={action}>
+          {clientId && (
+            <GoogleButton clientId={clientId} action={action} otherAccount look="ghost" onSignedIn={again}>
+              Use another Google account
+            </GoogleButton>
+          )}
           <button type="button" className="ghost" onClick={again}>
             Try again
           </button>
@@ -454,6 +588,7 @@ function Door({ entry, resume, reactive, server, onMark, onChanged, onOpen }: Do
           place={look.place}
           reactive={reactive}
           server={server}
+          clientId={clientId}
           onMark={onMark}
           onAgain={again}
           onOpen={onOpen}
@@ -493,6 +628,7 @@ function Found({
   place,
   reactive,
   server,
+  clientId,
   onMark,
   onAgain,
   onOpen,
@@ -501,6 +637,8 @@ function Found({
   place: OpenPlace;
   reactive: boolean;
   server: ServerConfig | null;
+  /** For a vault in Google Drive, when this server knows Google. */
+  clientId: string | null;
   onMark: (state: LockState) => void;
   onAgain: () => void;
   onOpen: DoorProps["onOpen"];
@@ -523,6 +661,24 @@ function Found({
       )}
     </>
   );
+  const otherAccount = (look: "ghost" | "link") =>
+    clientId && (
+      <GoogleButton clientId={clientId} action={action} otherAccount look={look} onSignedIn={onAgain}>
+        Use another Google account
+      </GoogleButton>
+    );
+  /** What else can be done here, below the form. */
+  const more = (
+    <div className="door-more">
+      {restore(false)}
+      {otherAccount("link")}
+      {action.error && (
+        <p className="error" role="alert">
+          {action.error}
+        </p>
+      )}
+    </div>
+  );
   const dialog = (
     <>
       {restoring === "backup" && <RestoreBackup place={place} onRestored={onAgain} onClose={() => setRestoring(null)} />}
@@ -537,7 +693,7 @@ function Found({
       <>
         {known && known !== vaultId && <p className="notice">This is another vault than the one that was here last time.</p>}
         <Unlock place={place} onMark={onMark} onAgain={onAgain} onOpen={onOpen} />
-        <div className="door-more">{restore(false)}</div>
+        {more}
         {dialog}
       </>
     );
@@ -576,7 +732,16 @@ function Found({
   // back to the old one.
   if (known && !startOver) {
     return (
-      <Problem bad text="The vault that was here is gone. Was the folder replaced, or is a sync tool still at work?" action={action}>
+      <Problem
+        bad
+        text={
+          clientId
+            ? "The vault that was here is gone, or it is in another Google account."
+            : "The vault that was here is gone. Was the folder replaced, or is a sync tool still at work?"
+        }
+        action={action}
+      >
+        {otherAccount("ghost")}
         <button type="button" className="ghost" onClick={() => setStartOver(true)}>
           Create a new vault here
         </button>
@@ -590,7 +755,7 @@ function Found({
     <>
       <Create place={place} reactive={reactive} onMark={onMark} onAgain={onAgain} onOpen={onOpen} />
       {/* For a vault whose files are on their way here, or whose vault file was the only one that got lost. */}
-      {entry && <div className="door-more">{restore(false)}</div>}
+      {entry && more}
       {dialog}
     </>
   );
@@ -625,8 +790,8 @@ function Create({
       // Asked while the person is looking at it. A browser that says no is dealt with once the vault is open.
       if (place.found.home === "browser") await navigator.storage.persist?.().catch(() => false);
       try {
-        const { vaultId, ownsFiles, ...phrase } = await place.call("create", { password });
-        onOpen(place, { vaultId, ownsFiles }, phrase);
+        const { phrase, code, fingerprint, ...unlocked } = await place.call("create", { password });
+        onOpen(place, unlocked, { phrase, code, fingerprint });
       } catch (error) {
         // Somebody has put a vault here meanwhile. Look again and offer to unlock that one.
         if (codeOf(error) === "vault-exists") onAgain();

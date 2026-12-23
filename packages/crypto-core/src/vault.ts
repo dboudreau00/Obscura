@@ -512,7 +512,7 @@ export class Vault {
         throw new VaultExistsError("This place holds a different vault than the key backup. Nothing was changed.");
       }
       if (!options.replaceExisting) {
-        throw new VaultExistsError("This vault still has its vault file. Nothing was changed.");
+        throw new VaultExistsError("This vault has a vault file already, so nothing was changed. Try to unlock it first.");
       }
     }
     await Vault.storeManifest(backend, manifest);

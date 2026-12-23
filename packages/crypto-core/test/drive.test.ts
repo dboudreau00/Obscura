@@ -401,6 +401,20 @@ describe("two of the same name", () => {
     return ((await response.json()) as { id: string }).id;
   };
 
+  it("looking into a Drive leaves nothing behind in it", async () => {
+    const drive = new FakeDrive();
+    const { backend } = device(drive);
+    assert.equal((await Vault.inspect(backend)).state, "empty");
+    assert.deepEqual([await backend.list("d/"), await backend.stat("vault.obscura.json")], [[], null]);
+    await backend.delete("d/none.obs");
+    await assert.rejects(() => backend.get("vault.obscura.json"), NotFoundError);
+    assert.equal(drive.files.size, 0);
+
+    // Two writers that find nothing make one folder, not two.
+    await Promise.all([backend.put("a.txt", text("a")), backend.put("b.txt", text("b"))]);
+    assert.equal(drive.named("Obscura").length, 1);
+  });
+
   it("root folders: both devices settle on one", async () => {
     const drive = new FakeDrive();
     const [a, b] = [device(drive).backend, device(drive).backend];

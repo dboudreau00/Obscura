@@ -50,7 +50,10 @@ export function RestoreFromAccount({
       <div className="door sign-in">
         <h2>Restore from my account</h2>
         {/* A new account has nothing to restore from. */}
-        <SignIn config={{ ...config, registration: "closed" }} />
+        <SignIn
+          config={{ ...config, registration: "closed" }}
+          isVaultPassword={async (password) => (await place.call("isVaultPassword", { password })).same}
+        />
         <button type="button" className="link cancel" onClick={onClose}>
           Cancel
         </button>
@@ -71,11 +74,13 @@ export function RestoreFromAccount({
       }}
       onClose={onClose}
     >
-      {replaces && (
+      {replaces ? (
         <p>
           This vault has its vault file. Replacing it brings back the password, the phrase and the passkeys from the day
           of the copy.
         </p>
+      ) : (
+        <p>The vault then opens with the password or phrase from the day of the copy.</p>
       )}
       {loading.error && (
         <p className="error" role="alert">
