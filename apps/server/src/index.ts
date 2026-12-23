@@ -12,7 +12,14 @@
  * surface matters more here than framework ergonomics.
  */
 
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+
+import { ConfigError, readConfig, type Config } from "./config.ts";
+import { Database, verifyPassword, type SessionRow, type UserRow } from "./db.ts";
+import { HttpError, addressBucket, describeAgent, forwardedAddress, plainAddress } from "./http.ts";
 import {
   increment,
   log,
@@ -21,10 +28,7 @@ import {
   renderMetrics,
   statusClass,
 } from "./observability.ts";
-import { createHash, timingSafeEqual } from "node:crypto";
-
-import { Database, verifyPassword } from "./db.ts";
-import { serveStatic } from "./static.ts";
+import { consoleCsp, serveStatic } from "./static.ts";
 import { generateSecret, provisioningUri, toBase32, verifyTotp } from "./totp.ts";
 import {
   beginPasskeyLogin,
@@ -32,13 +36,42 @@ import {
   finishPasskeyLogin,
   finishPasskeyRegistration,
 } from "./webauthn.ts";
+import { checkWrap } from "./wraps.ts";
 
-const PORT = Number(process.env.PORT ?? 8787);
-const db = new Database();
+const { version: VERSION } = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+) as { version: string };
 
-/** Sweep expired challenges, handoffs, and sessions. */
-const vacuumTimer = setInterval(() => db.vacuumExpired(), 60_000);
-vacuumTimer.unref();
+const listening = process.env.OBSCURA_NO_LISTEN !== "1";
+
+/** Settings and database, or a plain message and the end of the process. A stack trace helps nobody here. */
+function start(): { config: Config; db: Database } {
+  try {
+    const config = readConfig(process.env);
+    // Before the database file is created: nobody else on this machine needs to read it.
+    process.umask(0o077);
+    return { config, db: new Database(config.db, config.secretKey) };
+  } catch (error) {
+    if (!listening) throw error;
+    const expected = error instanceof ConfigError || (error instanceof Error && !("errcode" in error));
+    console.error(`Obscura cannot start. ${expected ? (error as Error).message : `The database did not open: ${String(error)}`}`);
+    process.exit(1);
+  }
+}
+
+const { config, db } = start();
+
+/** Remove expired challenges, handoffs, and sessions. */
+export function sweep(): void {
+  try {
+    db.vacuumExpired();
+  } catch (error) {
+    // Usually somebody else holding the database for a moment. The rows are still there in a minute, and
+    // an exception in a timer would end the process.
+    log("warn", "sweep failed", { reason: error instanceof Error ? error.message : "unknown" });
+  }
+}
+setInterval(sweep, 60_000).unref();
 
 export interface Ctx {
   req: IncomingMessage;
@@ -51,14 +84,6 @@ export interface Ctx {
 }
 
 type Handler = (ctx: Ctx) => Promise<unknown> | unknown;
-
-export class HttpError extends Error {
-  status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
 
 const routes: Array<{
   method: string;
@@ -82,16 +107,65 @@ function route(method: string, path: string, handler: Handler): void {
 }
 
 function authed(ctx: Ctx, requireMfa = false): { userId: string; sessionId: string } {
-  if (!ctx.session) throw new HttpError(401, "authentication required");
-  if (requireMfa && !ctx.session.mfaVerified) throw new HttpError(403, "mfa required");
+  if (!ctx.session) throw new HttpError(401, "Sign in first.");
+  if (requireMfa && !ctx.session.mfaVerified) {
+    throw new HttpError(403, "This needs a code from your authenticator app first.");
+  }
   return { userId: ctx.session.userId, sessionId: ctx.session.sessionId };
 }
 
-function limit(ctx: Ctx, bucket: string, max: number, windowMs: number): void {
-  if (!db.hitRateLimit(`${bucket}:${ctx.clientIp}`, max, windowMs)) {
-    throw new HttpError(429, "too many requests");
+// ── Rate limits ───────────────────────────────────────────────────────────────
+
+const MINUTES = 60_000;
+
+/**
+ * Two kinds of limit, with different jobs.
+ *
+ * The one per **account** is what stops guessing. It is tight, and it costs something: whoever knows an
+ * address can keep its owner from signing in with a password for a quarter of an hour at a time. The one per
+ * **address** only stops floods and is generous, because behind Docker's own network or a proxy that is not
+ * configured here, every visitor of the deployment comes from the same address.
+ */
+const LIMITS = {
+  loginPerAccount: { max: 8, windowMs: 15 * MINUTES },
+  loginPerAddress: { max: 60, windowMs: 15 * MINUTES },
+  registerPerAddress: { max: 30, windowMs: 60 * MINUTES },
+  refreshPerAddress: { max: 600, windowMs: 15 * MINUTES },
+  passkeyPerAddress: { max: 120, windowMs: 15 * MINUTES },
+  secondFactorPerUser: { max: 8, windowMs: 15 * MINUTES },
+  passwordCheckPerUser: { max: 8, windowMs: 15 * MINUTES },
+  wrapReadsPerUser: { max: 60, windowMs: 60 * MINUTES },
+} as const;
+
+/**
+ * Count an attempt against each bucket, or refuse it. `forgive` gives it back after a success.
+ *
+ * An attempt that one bucket refuses does not count in the others. Otherwise hammering on one locked account
+ * would use up the address that everybody else signs in from.
+ */
+function attempt(...buckets: Array<[name: string, limit: { max: number; windowMs: number }]>): { forgive: () => void } {
+  const counted: string[] = [];
+  const forgive = () => counted.forEach((name) => db.forgiveAttempt(name));
+  for (const [name, { max, windowMs }] of buckets) {
+    const waitMs = db.countAttempt(name, max, windowMs);
+    if (waitMs === 0) {
+      counted.push(name);
+      continue;
+    }
+    forgive();
+    const minutes = Math.ceil(waitMs / MINUTES);
+    throw new HttpError(
+      429,
+      `Too many attempts. Try again in ${minutes === 1 ? "a minute" : `${minutes} minutes`}.`,
+      Math.ceil(waitMs / 1000),
+    );
   }
+  return { forgive };
 }
+
+const perAddress = (ctx: Ctx, what: string): string => `${what}:addr:${addressBucket(ctx.clientIp)}`;
+
+// ── Input ─────────────────────────────────────────────────────────────────────
 
 function requireString(body: Record<string, unknown>, field: string): string {
   const value = body[field];
@@ -101,40 +175,95 @@ function requireString(body: Record<string, unknown>, field: string): string {
   return value;
 }
 
+/** Longest address that can receive mail (RFC 5321). */
+const MAX_EMAIL_LENGTH = 254;
+const MIN_PASSWORD_LENGTH = 12;
+const MAX_PASSWORD_LENGTH = 1024;
+
+function requireEmail(body: Record<string, unknown>): string {
+  const email = requireString(body, "email").trim().toLowerCase();
+  if (email.length > MAX_EMAIL_LENGTH || !/^[^\s@]+@[^\s@]+$/.test(email)) {
+    throw new HttpError(400, "That is not an email address.");
+  }
+  return email;
+}
+
+/**
+ * A password for a new account, or a new one for an existing account. Never applied at sign-in: people have
+ * accounts from before there was a minimum, and refusing their password would lock them out.
+ */
+function requireNewPassword(body: Record<string, unknown>, field: string): string {
+  const password = requireString(body, field);
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    throw new HttpError(400, `An account password needs at least ${MIN_PASSWORD_LENGTH} characters.`);
+  }
+  if (password.length > MAX_PASSWORD_LENGTH) throw new HttpError(400, "That password is too long.");
+  return password;
+}
+
 // ── Account ───────────────────────────────────────────────────────────────────
 
-route("POST", "/v1/auth/register", (ctx) => {
-  limit(ctx, "register", 5, 60 * 60_000);
-  const email = requireString(ctx.body, "email").trim().toLowerCase();
-  if (!email.includes("@")) throw new HttpError(400, "valid email required");
+/** What the console needs to know before anybody has signed in. Nothing here is secret. */
+route("GET", "/v1/config", () => ({
+  googleClientId: config.googleClientId,
+  registration: config.registration,
+}));
 
-  const accountPassword = typeof ctx.body.password === "string" ? ctx.body.password : undefined;
-  const user = db.createUser(email, accountPassword);
+route("POST", "/v1/auth/register", async (ctx) => {
+  if (config.registration === "closed") throw new HttpError(403, "This server does not take new accounts.");
+  attempt([perAddress(ctx, "register"), LIMITS.registerPerAddress]);
+  const email = requireEmail(ctx.body);
+  const user = await db.createUser(email, requireNewPassword(ctx.body, "password"));
+  // Says that the address is taken. Hiding it would take a mail to the owner, and this server sends none;
+  // answering "created" instead left people with a password that was never stored.
+  if (!user) throw new HttpError(409, "There is an account for this address already. Sign in instead.");
+  db.recordAudit(user.id, "account.create", "success", ctx.clientIp);
   return { userId: user.id, email: user.email };
 });
 
-route("POST", "/v1/auth/login", (ctx) => {
-  limit(ctx, "login", 5, 15 * 60_000);
+/** Checked when there is no account, so that the time an answer takes does not say whether there is one. */
+const NOBODY = { salt: randomBytes(16).toString("hex"), hash: randomBytes(64).toString("hex") };
+
+route("POST", "/v1/auth/login", async (ctx) => {
   const email = requireString(ctx.body, "email").trim().toLowerCase();
   const password = requireString(ctx.body, "password");
+  // Hashed: what somebody types into this field is not always an address, and can be two megabytes long.
+  const account = createHash("sha256").update(email).digest("hex");
+  const tried = attempt(
+    [`login:acct:${account}`, LIMITS.loginPerAccount],
+    [perAddress(ctx, "login"), LIMITS.loginPerAddress],
+  );
 
   const user = db.findUserByEmail(email);
-  // Uniform failure: an attacker must not learn whether an account exists.
-  if (!user?.account_password_hash || !user.account_password_salt) {
-    throw new HttpError(401, "invalid credentials");
+  const known = user?.account_password_hash && user.account_password_salt;
+  const matches = await verifyPassword(
+    password.slice(0, MAX_PASSWORD_LENGTH),
+    user?.account_password_salt ?? NOBODY.salt,
+    user?.account_password_hash ?? NOBODY.hash,
+  );
+  if (!user || !known || !matches) {
+    // Recorded against the account so the owner can see attempts against it. The uniform 401 still hides
+    // account existence from the attacker; the log is for the person who owns it.
+    if (user) db.recordAudit(user.id, "auth.login", "failure", ctx.clientIp);
+    throw new HttpError(401, "The email address or the password is not right.");
   }
-  if (!verifyPassword(password, user.account_password_salt, user.account_password_hash)) {
-    // Recorded against the account so the owner can see attempts against it. The uniform 401 above
-    // still hides account existence from the attacker; the log is for the person who owns it.
-    db.recordAudit(user.id, "auth.login", "failure", ctx.clientIp);
-    throw new HttpError(401, "invalid credentials");
-  }
+  tried.forgive();
 
   const mfaRequired = Boolean(user.totp_secret);
-  const tokens = db.createSession({ userId: user.id, mfaVerified: !mfaRequired });
+  const tokens = startSession(ctx, user.id, !mfaRequired);
   db.recordAudit(user.id, "auth.login", "success", ctx.clientIp);
   return { ...tokens, mfaRequired };
 });
+
+function startSession(ctx: Ctx, userId: string, mfaVerified: boolean, continues?: SessionRow) {
+  return db.createSession({
+    userId,
+    mfaVerified,
+    continues,
+    clientIp: ctx.clientIp,
+    agent: describeAgent(ctx.req.headers["user-agent"]),
+  });
+}
 
 /**
  * Refresh with rotation and reuse detection.
@@ -148,65 +277,130 @@ route("POST", "/v1/auth/refresh", (ctx) => {
   // nothing needs to. It caps an unauthenticated endpoint that otherwise takes a database round
   // trip per call, and it bounds how fast a client stuck in a refresh loop can hammer the reuse
   // detector into revoking its own family. Loose enough that no legitimate client will meet it.
-  limit(ctx, "refresh", 60, 15 * 60_000);
+  attempt([perAddress(ctx, "refresh"), LIMITS.refreshPerAddress]);
   const refreshToken = requireString(ctx.body, "refreshToken");
   const session = db.findSessionByRefresh(refreshToken);
-  if (!session) throw new HttpError(401, "invalid refresh token");
-
-  if (session.revoked_at || session.refresh_expires < Date.now()) {
+  if (!session) throw new HttpError(401, "This sign-in has ended. Sign in again.");
+  if (session.revoked_at) {
     db.revokeFamily(session.refresh_family);
     // The loudest signal this server can produce: a consumed refresh token came back, which means
     // it leaked. Worth the user seeing even though the family is already revoked.
     db.recordAudit(session.user_id, "auth.refresh_reuse", "failure", ctx.clientIp);
-    throw new HttpError(401, "refresh token reuse detected — all sessions revoked");
+    throw new HttpError(401, "This sign-in was used from two places and has been ended. Sign in again.");
   }
+  if (session.refresh_expires < Date.now()) throw new HttpError(401, "This sign-in has expired. Sign in again.");
 
   db.revokeSession(session.id);
-  const tokens = db.createSession({
-    userId: session.user_id,
-    mfaVerified: session.mfa_verified === 1,
-    family: session.refresh_family,
-  });
-  return tokens;
+  return startSession(ctx, session.user_id, session.mfa_verified === 1, session);
 });
 
 route("POST", "/v1/auth/logout", (ctx) => {
-  const { sessionId } = authed(ctx);
-  db.revokeSession(sessionId);
+  const { userId, sessionId } = authed(ctx);
+  db.endSession(userId, sessionId);
+  db.recordAudit(userId, "auth.logout", "success", ctx.clientIp);
   return { ok: true };
+});
+
+/** Who is signed in, and how well the account is protected. */
+route("GET", "/v1/account", (ctx) => {
+  const { userId } = authed(ctx);
+  const user = db.getUser(userId);
+  return {
+    email: user.email,
+    createdAt: user.created_at,
+    mfaVerified: ctx.session?.mfaVerified ?? false,
+    totpEnabled: Boolean(user.totp_secret),
+    backupCodesLeft: db.countBackupCodes(userId),
+  };
+});
+
+/**
+ * Change the account password.
+ *
+ * Asks for the current one although there is a session, because a browser left open is not proof of being the
+ * owner. Everybody else who is signed in has to sign in again: the usual reason for doing this is that
+ * somebody else knows the old password.
+ */
+route("POST", "/v1/auth/password", async (ctx) => {
+  const { userId, sessionId } = authed(ctx, true);
+  const current = requireString(ctx.body, "current");
+  const next = requireNewPassword(ctx.body, "next");
+  const tried = attempt([`password:user:${userId}`, LIMITS.passwordCheckPerUser]);
+  const user = db.getUser(userId);
+  const matches =
+    user.account_password_hash !== null &&
+    user.account_password_salt !== null &&
+    (await verifyPassword(current.slice(0, MAX_PASSWORD_LENGTH), user.account_password_salt, user.account_password_hash));
+  if (!matches) {
+    db.recordAudit(userId, "auth.password_change", "failure", ctx.clientIp);
+    // 400, because the session is fine. A client that gets a 401 renews it and asks again.
+    throw new HttpError(400, "The current password is not right.");
+  }
+  tried.forgive();
+  await db.setPassword(userId, next);
+  const ended = db.endOtherSessions(userId, sessionId);
+  db.recordAudit(userId, "auth.password_change", "success", ctx.clientIp);
+  return { changed: true, otherSessionsEnded: ended };
+});
+
+// ── Sessions ──────────────────────────────────────────────────────────────────
+
+route("GET", "/v1/auth/sessions", (ctx) => {
+  const { userId, sessionId } = authed(ctx);
+  return { sessions: db.listSessions(userId, sessionId) };
+});
+
+/** Sign out everywhere else. */
+route("DELETE", "/v1/auth/sessions", (ctx) => {
+  const { userId, sessionId } = authed(ctx, true);
+  const ended = db.endOtherSessions(userId, sessionId);
+  db.recordAudit(userId, "auth.sessions_end", "success", ctx.clientIp);
+  return { ended };
+});
+
+route("DELETE", "/v1/auth/sessions/:id", (ctx) => {
+  const { userId } = authed(ctx, true);
+  if (!db.endSession(userId, ctx.params.id as string)) throw new HttpError(404, "That session has ended already.");
+  db.recordAudit(userId, "auth.sessions_end", "success", ctx.clientIp);
+  return { ended: 1 };
 });
 
 // ── WebAuthn / passkeys ───────────────────────────────────────────────────────
 
+// Adding a way to sign in takes a session that has passed the second factor, like changing one does. Without
+// that, the password alone was enough to add a passkey, sign in with it and skip the second factor for good.
+
 route("POST", "/v1/auth/webauthn/register/options", async (ctx) => {
-  const { userId } = authed(ctx);
-  const user = db.getUser(userId);
-  return beginPasskeyRegistration(db, user);
+  const { userId } = authed(ctx, true);
+  return beginPasskeyRegistration(db, config, db.getUser(userId));
 });
 
 route("POST", "/v1/auth/webauthn/register/verify", async (ctx) => {
-  const { userId } = authed(ctx);
-  return finishPasskeyRegistration(db, userId, {
+  const { userId } = authed(ctx, true);
+  const result = await finishPasskeyRegistration(db, config, userId, {
     challengeId: requireString(ctx.body, "challengeId"),
     response: ctx.body.response as never,
-    label: typeof ctx.body.label === "string" ? ctx.body.label : undefined,
+    label: typeof ctx.body.label === "string" ? ctx.body.label.slice(0, 100) : undefined,
     prfCapable: ctx.body.prfCapable === true,
   });
+  db.recordAudit(userId, "passkey.register", "success", ctx.clientIp);
+  return result;
 });
 
 route("POST", "/v1/auth/webauthn/login/options", async (ctx) => {
-  limit(ctx, "webauthn-login", 20, 15 * 60_000);
-  return beginPasskeyLogin(db);
+  attempt([perAddress(ctx, "webauthn"), LIMITS.passkeyPerAddress]);
+  return beginPasskeyLogin(db, config);
 });
 
 route("POST", "/v1/auth/webauthn/login/verify", async (ctx) => {
-  limit(ctx, "webauthn-login", 20, 15 * 60_000);
-  const result = await finishPasskeyLogin(db, {
+  attempt([perAddress(ctx, "webauthn"), LIMITS.passkeyPerAddress]);
+  const result = await finishPasskeyLogin(db, config, {
     challengeId: requireString(ctx.body, "challengeId"),
     response: ctx.body.response as never,
   });
   // A passkey is phishing-resistant and user-verified, so it satisfies MFA on its own.
-  const tokens = db.createSession({ userId: result.userId, mfaVerified: true });
+  const tokens = startSession(ctx, result.userId, true);
+  db.recordAudit(result.userId, "passkey.login", "success", ctx.clientIp);
   return { ...tokens, userId: result.userId };
 });
 
@@ -224,8 +418,52 @@ route("DELETE", "/v1/auth/webauthn/credentials/:id", (ctx) => {
 
 // ── MFA (TOTP) ────────────────────────────────────────────────────────────────
 
+/** Sixteen characters without I, L, O and U: 80 bits, too many to try even against a stolen database. */
+function newBackupCodes(): string[] {
+  const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  return Array.from({ length: 10 }, () =>
+    Array.from(randomBytes(16), (byte, i) => `${i > 0 && i % 4 === 0 ? "-" : ""}${alphabet[byte & 31]}`).join(""),
+  );
+}
+
+/**
+ * Check a code from the authenticator, or one of the backup codes. Records the outcome either way.
+ *
+ * Limited per account, whatever address the attempts come from and however many sessions they are spread
+ * over. Six digits are guessed in hours otherwise, by somebody who has the password already.
+ */
+function passesSecondFactor(ctx: Ctx, user: UserRow, code: string): boolean {
+  const secret = db.totpSecretOf(user);
+  if (!secret) throw new HttpError(400, "Two-factor is not enabled.");
+  const tried = attempt([`totp:user:${user.id}`, LIMITS.secondFactorPerUser]);
+
+  const result = verifyTotp(secret, code, { lastUsedCounter: user.totp_last_counter ?? undefined });
+  if (result.valid) {
+    // Persisting the accepted step is what prevents replay inside the same 30-second window.
+    db.recordTotpCounter(user.id, result.counter ?? 0);
+    db.recordAudit(user.id, "totp.verify", "success", ctx.clientIp);
+  } else if (db.consumeBackupCode(user.id, code)) {
+    // The documented fallback when the authenticator is unavailable.
+    db.recordAudit(user.id, "totp.backup_code", "success", ctx.clientIp);
+  } else {
+    db.recordAudit(user.id, "totp.verify", "failure", ctx.clientIp);
+    return false;
+  }
+  tried.forgive();
+  return true;
+}
+
+/** For changes in a running session. 400, because it is the code that is wrong and not the session. */
+function requireSecondFactor(ctx: Ctx, user: UserRow): void {
+  if (!passesSecondFactor(ctx, user, requireString(ctx.body, "code"))) throw new HttpError(400, WRONG_CODE);
+}
+
+const WRONG_CODE = "That code is not right. A code works once, and only for about a minute.";
+
 route("POST", "/v1/auth/totp/enroll", (ctx) => {
-  const { userId } = authed(ctx);
+  // A session with the second factor behind it. With none enabled every session counts as that, so the first
+  // enrolment is open; replacing the authenticator with the password alone is not.
+  const { userId } = authed(ctx, true);
   const user = db.getUser(userId);
   const secret = generateSecret();
   // Held as a pending challenge rather than written to the user until a code is proven.
@@ -239,23 +477,26 @@ route("POST", "/v1/auth/totp/enroll", (ctx) => {
 });
 
 route("POST", "/v1/auth/totp/confirm", (ctx) => {
-  const { userId } = authed(ctx);
-  const pending = db.takeChallenge(requireString(ctx.body, "challengeId"), "totp-enroll");
-  if (!pending || pending.userId !== userId) throw new HttpError(400, "no pending TOTP enrolment");
-
+  const { userId, sessionId } = authed(ctx, true);
+  const challengeId = requireString(ctx.body, "challengeId");
+  const pending = db.peekChallenge(challengeId, "totp-enroll");
+  if (!pending || pending.userId !== userId) {
+    throw new HttpError(400, "This set-up has expired. Start it again.");
+  }
+  const tried = attempt([`totp:user:${userId}`, LIMITS.secondFactorPerUser]);
   const secret = Buffer.from(pending.challenge, "base64");
   const result = verifyTotp(secret, requireString(ctx.body, "code"));
-  if (!result.valid) throw new HttpError(400, "invalid code");
+  // The set-up stays open: a mistyped digit should not mean scanning the code again.
+  if (!result.valid) throw new HttpError(400, WRONG_CODE);
+  tried.forgive();
+  db.takeChallenge(challengeId, "totp-enroll");
 
   db.setTotpSecret(userId, secret, result.counter ?? 0);
-  const backupCodes = Array.from({ length: 10 }, () =>
-    Buffer.from(crypto.getRandomValues(new Uint8Array(5)))
-      .toString("hex")
-      .toUpperCase()
-      .replace(/(.{5})/, "$1-"),
-  );
+  const backupCodes = newBackupCodes();
   db.setBackupCodes(userId, backupCodes);
-
+  // Sessions from before were never asked for a code and would go on not being asked.
+  db.endOtherSessions(userId, sessionId);
+  db.recordAudit(userId, "totp.enable", "success", ctx.clientIp);
   return {
     enabled: true,
     backupCodes,
@@ -264,29 +505,41 @@ route("POST", "/v1/auth/totp/confirm", (ctx) => {
 });
 
 route("POST", "/v1/auth/totp/verify", (ctx) => {
-  limit(ctx, "totp", 5, 15 * 60_000);
   const { userId, sessionId } = authed(ctx);
-  const user = db.getUser(userId);
-  if (!user.totp_secret) throw new HttpError(400, "TOTP is not enabled");
-
-  const code = requireString(ctx.body, "code");
-  const result = verifyTotp(Buffer.from(user.totp_secret), code, {
-    lastUsedCounter: user.totp_last_counter ?? undefined,
-  });
-
-  if (!result.valid) {
-    // A backup code is the documented fallback when the authenticator is unavailable.
-    if (!db.consumeBackupCode(userId, code)) throw new HttpError(401, "invalid code");
-  } else {
-    // Persisting the accepted step is what prevents replay inside the same 30-second window.
-    db.recordTotpCounter(userId, result.counter ?? 0);
-  }
-
+  if (!passesSecondFactor(ctx, db.getUser(userId), requireString(ctx.body, "code"))) throw new HttpError(401, WRONG_CODE);
   db.markMfaVerified(sessionId);
   return { mfaVerified: true };
 });
 
+/** A code is asked for again here and below: these are what somebody at an open browser would do first. */
+route("POST", "/v1/auth/totp/disable", (ctx) => {
+  const { userId } = authed(ctx, true);
+  requireSecondFactor(ctx, db.getUser(userId));
+  db.clearTotp(userId);
+  db.recordAudit(userId, "totp.disable", "success", ctx.clientIp);
+  return { enabled: false };
+});
+
+route("POST", "/v1/auth/totp/backup-codes", (ctx) => {
+  const { userId } = authed(ctx, true);
+  requireSecondFactor(ctx, db.getUser(userId));
+  const backupCodes = newBackupCodes();
+  db.setBackupCodes(userId, backupCodes);
+  db.recordAudit(userId, "totp.new_backup_codes", "success", ctx.clientIp);
+  return { backupCodes };
+});
+
 // ── Key wraps (opaque to the server) ──────────────────────────────────────────
+
+/** Wraps that one vault, and one account, can have here. Far more than anybody has ways to unlock. */
+const MAX_WRAPS_PER_VAULT = 32;
+const MAX_WRAPS_PER_USER = 1000;
+
+/** Which vaults have a copy of their wrapped keys here. Ids only: the server knows nothing else about them. */
+route("GET", "/v1/vaults", (ctx) => {
+  const { userId } = authed(ctx, true);
+  return { vaults: db.listVaults(userId) };
+});
 
 route("GET", "/v1/vaults/:vaultId/keywraps", (ctx) => {
   // MFA-gated deliberately: an attacker who cannot fetch the wrap has nothing to run an offline
@@ -300,10 +553,7 @@ route("GET", "/v1/vaults/:vaultId/keywraps", (ctx) => {
   // hardware allows, and nothing here can slow that down by one guess. What throttling buys is the
   // window *before* exfiltration: a compromised session cannot quietly enumerate every vault's key
   // material, and the audit log gets a legible burst rather than a smooth trickle.
-  //
-  // Deliberately tight. Legitimate clients fetch wraps on unlock and after enrolling a method —
-  // single figures per hour, not per minute.
-  limit(ctx, "keywrap-read", 30, 60 * 60_000);
+  attempt([`keywraps:user:${userId}`, LIMITS.wrapReadsPerUser]);
 
   const wraps = db.listKeyWraps(userId, ctx.params.vaultId as string);
   // Recorded so "did anyone else pull my wrapped keys" has an answer. The vault id is deliberately
@@ -313,11 +563,50 @@ route("GET", "/v1/vaults/:vaultId/keywraps", (ctx) => {
   return { keyWraps: wraps };
 });
 
+function requireVaultId(ctx: Ctx): string {
+  const vaultId = ctx.params.vaultId as string;
+  if (!/^[\w-]{1,256}$/.test(vaultId)) throw new HttpError(400, "That is not a vault id.");
+  return vaultId;
+}
+
+/** Replace the copy of all of a vault's wraps, so that what was revoked there is gone here as well. */
+route("PUT", "/v1/vaults/:vaultId/keywraps", (ctx) => {
+  const { userId } = authed(ctx, true);
+  const vaultId = requireVaultId(ctx);
+  const given = ctx.body.keyWraps;
+  if (!Array.isArray(given) || given.length === 0) throw new HttpError(400, "keyWraps has to be a list with something in it");
+  if (given.length > MAX_WRAPS_PER_VAULT) throw new HttpError(400, `a vault can have ${MAX_WRAPS_PER_VAULT} wraps at most`);
+  const wraps = given.map((wrap) => checkWrap(wrap));
+  if (new Set(wraps.map((wrap) => wrap.id)).size !== wraps.length) throw new HttpError(400, "two wraps have the same id");
+  const others = db.countAllKeyWraps(userId) - db.countKeyWraps(userId, vaultId);
+  if (others + wraps.length > MAX_WRAPS_PER_USER) throw new HttpError(409, "This account has no room for another vault.");
+  db.replaceKeyWraps(userId, vaultId, wraps);
+  db.recordAudit(userId, "keywraps.write", "success", ctx.clientIp);
+  return { ok: true };
+});
+
+/** Remove the copy. The vault itself is not here and is not affected. */
+route("DELETE", "/v1/vaults/:vaultId/keywraps", (ctx) => {
+  const { userId } = authed(ctx, true);
+  if (!db.forgetVault(userId, ctx.params.vaultId as string)) throw new HttpError(404, "There is no copy of that vault's keys here.");
+  db.recordAudit(userId, "keywraps.delete", "success", ctx.clientIp);
+  return { ok: true };
+});
+
 route("PUT", "/v1/vaults/:vaultId/keywraps/:wrapId", (ctx) => {
   const { userId } = authed(ctx, true);
-  const wrap = ctx.body.wrap;
-  if (!wrap || typeof wrap !== "object") throw new HttpError(400, "wrap object required");
-  db.putKeyWrap(userId, ctx.params.vaultId as string, ctx.params.wrapId as string, wrap);
+  const vaultId = requireVaultId(ctx);
+  const wrap = checkWrap(ctx.body.wrap);
+  if (wrap.id !== ctx.params.wrapId) throw new HttpError(400, "the wrap has another id than the address");
+  const isNew = !db.listKeyWraps(userId, vaultId).some((known) => (known as { id?: unknown }).id === wrap.id);
+  if (isNew && db.countKeyWraps(userId, vaultId) >= MAX_WRAPS_PER_VAULT) {
+    throw new HttpError(409, `a vault can have ${MAX_WRAPS_PER_VAULT} wraps at most`);
+  }
+  if (isNew && db.countAllKeyWraps(userId) >= MAX_WRAPS_PER_USER) {
+    throw new HttpError(409, "This account has no room for another vault.");
+  }
+  db.putKeyWrap(userId, vaultId, wrap.id, wrap);
+  db.recordAudit(userId, "keywraps.write", "success", ctx.clientIp);
   return { ok: true };
 });
 
@@ -329,7 +618,8 @@ route("DELETE", "/v1/vaults/:vaultId/keywraps/:wrapId", (ctx) => {
   if (db.countKeyWraps(userId, vaultId) <= 1) {
     throw new HttpError(409, "cannot remove the last unlock method for a vault");
   }
-  db.deleteKeyWrap(userId, vaultId, ctx.params.wrapId as string);
+  if (!db.deleteKeyWrap(userId, vaultId, ctx.params.wrapId as string)) throw new HttpError(404, "no such key wrap");
+  db.recordAudit(userId, "keywraps.delete", "success", ctx.clientIp);
   return {
     ok: true,
     note: "Unlock method revoked. Rotate the master key if you suspect it was compromised.",
@@ -347,8 +637,8 @@ route("POST", "/v1/devices", (ctx) => {
   const { userId } = authed(ctx);
   const id = db.registerDevice(
     userId,
-    requireString(ctx.body, "name"),
-    typeof ctx.body.platform === "string" ? ctx.body.platform : undefined,
+    requireString(ctx.body, "name").slice(0, 200),
+    typeof ctx.body.platform === "string" ? ctx.body.platform.slice(0, 50) : undefined,
   );
   return { deviceId: id };
 });
@@ -387,7 +677,7 @@ route("GET", "/v1/account/export", (ctx) => {
   return db.exportUser(userId);
 });
 
-/** The user's own security log: sign-ins, credential changes, wrap deletions. */
+/** The user's own security log: sign-ins, second factors, credential changes, and every use of the wraps. */
 route("GET", "/v1/account/audit", (ctx) => {
   const { userId } = authed(ctx);
   return { entries: db.listAudit(userId) };
@@ -397,7 +687,7 @@ route("GET", "/v1/account/audit", (ctx) => {
  * Delete the account.
  *
  * Requires MFA and a re-typed confirmation, because it is irreversible from this side. It
- * deliberately does **not** touch the vault: the ciphertext lives in the user's own Drive, and an
+ * deliberately does **not** touch the vault: the ciphertext lives wherever the user keeps it, and an
  * account deletion that reached into their storage would be both a surprise and a data-loss bug.
  * The response says so, so the UI has no excuse for implying otherwise.
  */
@@ -406,21 +696,19 @@ route("DELETE", "/v1/account", (ctx) => {
   if (requireString(ctx.body, "confirm") !== "DELETE MY ACCOUNT") {
     throw new HttpError(400, 'confirmation phrase must be exactly "DELETE MY ACCOUNT"');
   }
-  db.recordAudit(userId, "account.delete", "success", ctx.clientIp);
   db.deleteUser(userId);
   return {
     deleted: true,
     note:
-      "Your account and its wrapped keys are gone. Your vault files are untouched — they live in " +
-      "your own storage and are still encrypted. Without a key wrap you will need your recovery " +
-      "code to open them.",
+      "Your account and the copies of your wrapped keys are gone. Your vault files are untouched: they are " +
+      "in your own storage, still encrypted, and open with your vault password or recovery phrase as before.",
   };
 });
 
 // ── Operational endpoints ─────────────────────────────────────────────────────
 
 /** Liveness: is the process up. Never touches the database, so it cannot be blocked by one. */
-route("GET", "/v1/health", () => ({ ok: true, service: "obscura-server", version: "0.1.0" }));
+route("GET", "/v1/health", () => ({ ok: true, service: "obscura-server", version: VERSION }));
 
 /**
  * Readiness: should this instance receive traffic.
@@ -428,30 +716,34 @@ route("GET", "/v1/health", () => ({ ok: true, service: "obscura-server", version
  * Distinct from liveness on purpose. A process whose database has gone away is alive but must be
  * pulled from the load balancer, not restarted — restarting it will not bring the database back.
  */
-route("GET", "/v1/ready", (ctx) => {
-  if (!db.healthy()) {
-    ctx.res.statusCode = 503;
-    throw new HttpError(503, "database unavailable");
-  }
+route("GET", "/v1/ready", () => {
+  if (!db.healthy()) throw new HttpError(503, "database unavailable");
   return { ready: true };
 });
 
 // ── Plumbing ──────────────────────────────────────────────────────────────────
+
+const MAX_BODY_BYTES = 2_000_000;
 
 async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     total += (chunk as Buffer).length;
-    if (total > 2_000_000) throw new HttpError(413, "request body too large");
+    if (total > MAX_BODY_BYTES) throw new HttpError(413, "request body too large");
     chunks.push(chunk as Buffer);
   }
   if (chunks.length === 0) return {};
+  let body: unknown;
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+    body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
     throw new HttpError(400, "invalid JSON body");
   }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new HttpError(400, "the JSON body has to be an object");
+  }
+  return body as Record<string, unknown>;
 }
 
 function resolveSession(req: IncomingMessage): Ctx["session"] {
@@ -486,41 +778,66 @@ function bearerMatches(header: string | undefined, expected: string): boolean {
   return timingSafeEqual(supplied, wanted);
 }
 
+/**
+ * The visitor's address, for rate limits and the activity list.
+ *
+ * A forwarding header counts only as far as there are proxies configured to have written it; anything else
+ * in it comes from the visitor.
+ */
 function clientIpOf(req: IncomingMessage): string {
-  // Trust a forwarding header only when explicitly configured; otherwise it is attacker-controlled
-  // and would let anyone bypass per-IP rate limiting by spoofing it.
-  if (process.env.OBSCURA_TRUST_PROXY === "1") {
-    const forwarded = req.headers["x-forwarded-for"];
-    const first = Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(",")[0];
-    if (first) return first.trim();
+  return (
+    forwardedAddress(req.headers["x-forwarded-for"], config.trustedProxies) ??
+    plainAddress(req.socket.remoteAddress ?? "unknown")
+  );
+}
+
+/** Undo percent-encoding in a part of the path. A broken escape is the caller's mistake, not ours. */
+function decodeParam(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw new HttpError(400, "the address has a broken escape in it");
   }
-  return req.socket.remoteAddress ?? "unknown";
 }
 
 /**
- * Origins allowed to call this API, comma-separated in `OBSCURA_ORIGIN`.
- *
- * An allowlist rather than a single value, because a real deployment has at least two (the app and
- * a staging build) and the alternative people reach for is `*` — which, on an API that accepts
- * bearer tokens, hands every site on the internet the ability to make authenticated calls.
+ * What a database error means for the caller, when it is one that passes or that the operator can fix.
+ * 5 and 6 are "somebody else holds the lock", 13 is "the disk is full".
  */
-const ALLOWED_ORIGINS = (process.env.OBSCURA_ORIGIN ?? "http://localhost:5173")
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
+function databaseTrouble(error: unknown): HttpError | null {
+  const code = (error as { errcode?: number } | null)?.errcode;
+  if (code === undefined) return null;
+  if ((code & 0xff) === 5 || (code & 0xff) === 6) return new HttpError(503, "The server is busy. Try again in a moment.", 2);
+  if ((code & 0xff) === 13) return new HttpError(507, "The server's disk is full. Nothing was stored.");
+  return null;
+}
 
-/** When set, /v1/metrics requires this bearer token. Unset means open — fine behind a private net. */
-const METRICS_TOKEN = process.env.OBSCURA_METRICS_TOKEN ?? "";
+const CONSOLE_CSP = consoleCsp(config.googleClientId !== null);
 
-/** Serve the built web console from here too. Unset means API-only. */
-const STATIC_DIR = process.env.OBSCURA_STATIC_DIR ?? "";
+async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const startedAt = performance.now();
+  const requestId = newRequestId();
+  let pathname = "";
 
-export const server = createServer((req, res) => {
-  void (async () => {
-    const startedAt = performance.now();
-    const requestId = newRequestId();
-    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+  const finish = (status: number): void => {
+    const durationMs = Math.round(performance.now() - startedAt);
+    observeDuration(durationMs);
+    increment("obscura_requests_total", {
+      method: req.method ?? "UNKNOWN",
+      status: statusClass(status),
+    });
+    log(status >= 500 ? "warn" : "info", "request", {
+      requestId,
+      method: req.method,
+      // The *pattern*, not the path: logging `/v1/keywraps/vlt_abc/wrp_def` would put vault and
+      // wrap identifiers in a log file that is not held to the same standard as the database.
+      path: routePatternOf(pathname),
+      status,
+      durationMs,
+    });
+  };
 
+  try {
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("x-content-type-options", "nosniff");
     res.setHeader("referrer-policy", "no-referrer");
@@ -536,20 +853,30 @@ export const server = createServer((req, res) => {
     res.setHeader("x-request-id", requestId);
     // HSTS only when we know we are behind TLS; sending it over plain HTTP on localhost would
     // poison the developer's browser for every other localhost service.
-    if (process.env.OBSCURA_BEHIND_TLS === "1") {
+    if (config.behindTls) {
       res.setHeader("strict-transport-security", "max-age=31536000; includeSubDomains");
     }
 
+    // An allowlist. `*` on an API that takes bearer tokens would let every site on the internet make
+    // authenticated calls.
     const origin = req.headers.origin;
-    if (origin && ALLOWED_ORIGINS.includes(origin)) {
+    if (origin && config.origins.includes(origin)) {
       res.setHeader("access-control-allow-origin", origin);
     } else if (!origin) {
-      res.setHeader("access-control-allow-origin", ALLOWED_ORIGINS[0] as string);
+      res.setHeader("access-control-allow-origin", config.origins[0] as string);
     }
     res.setHeader("access-control-allow-headers", "content-type, authorization");
     res.setHeader("access-control-allow-methods", "GET, POST, PUT, DELETE, OPTIONS");
     res.setHeader("access-control-max-age", "600");
     res.setHeader("vary", "origin");
+
+    // Inside the `try`, and with a fixed base instead of the Host header. Both come from the visitor, and
+    // `GET //` used to end the process: the exception was outside of anything that would have caught it.
+    try {
+      pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+    } catch {
+      throw new HttpError(400, "that is not an address");
+    }
 
     if (req.method === "OPTIONS") {
       res.statusCode = 204;
@@ -558,12 +885,11 @@ export const server = createServer((req, res) => {
     }
 
     // Metrics are plain text and are exposed before routing so they cannot be affected by, or
-    // cost, a database round trip.
-    if (req.method === "GET" && url.pathname === "/v1/metrics") {
-      if (METRICS_TOKEN && !bearerMatches(req.headers.authorization, METRICS_TOKEN)) {
-        res.statusCode = 401;
-        res.end(JSON.stringify({ error: "unauthorised" }));
-        return;
+    // cost, a database round trip. Without a token there is no such page: it used to be open by default, and
+    // whatever proxies the console proxies this as well.
+    if (req.method === "GET" && pathname === "/v1/metrics" && config.metricsToken) {
+      if (!bearerMatches(req.headers.authorization, config.metricsToken)) {
+        throw new HttpError(401, "that is not the metrics token");
       }
       res.setHeader("content-type", "text/plain; version=0.0.4; charset=utf-8");
       res.statusCode = 200;
@@ -571,76 +897,71 @@ export const server = createServer((req, res) => {
       return;
     }
 
-    try {
-      const match = routes.find((r) => r.method === req.method && r.pattern.test(url.pathname));
-      if (!match) {
-        // Not an API route. When configured to host the console, fall through to static files so a
-        // self-hosted deployment is one container and one origin.
-        if (STATIC_DIR && (await serveStatic(req, res, { root: STATIC_DIR }))) {
-          finish(res.statusCode);
-          return;
-        }
-        throw new HttpError(404, `no route for ${req.method} ${url.pathname}`);
+    const match = routes.find((r) => r.method === req.method && r.pattern.test(pathname));
+    if (!match) {
+      // Not an API route. When configured to host the console, fall through to static files so a
+      // self-hosted deployment is one container and one origin. Never for an address under /v1: a client
+      // that asks for something this version does not have must not get a web page with a 200.
+      const isApi = pathname === "/v1" || pathname.startsWith("/v1/");
+      const page = { root: config.staticDir, pathname, csp: CONSOLE_CSP, behindTls: config.behindTls };
+      if (config.staticDir && !isApi && (await serveStatic(req, res, page))) {
+        finish(res.statusCode);
+        return;
       }
-
-      const captured = match.pattern.exec(url.pathname) ?? [];
-      const params: Record<string, string> = {};
-      match.keys.forEach((key, index) => {
-        params[key] = decodeURIComponent(captured[index + 1] ?? "");
-      });
-
-      const body = req.method === "GET" ? {} : await readBody(req);
-      const result = await match.handler({
-        req,
-        res,
-        url,
-        params,
-        body,
-        session: resolveSession(req),
-        clientIp: clientIpOf(req),
-      });
-
-      res.statusCode = 200;
-      res.end(JSON.stringify(result ?? { ok: true }));
-      finish(200);
-    } catch (error) {
-      const status = error instanceof HttpError ? error.status : 500;
-      const message = error instanceof HttpError ? error.message : "internal error";
-      // Unexpected failures get a stack; expected ones (401, 404, 429) are normal traffic and
-      // would drown the log. Nothing here logs the request body — it can carry secrets.
-      if (status === 500) {
-        log("error", "unhandled request failure", {
-          requestId,
-          method: req.method,
-          path: routePatternOf(url.pathname),
-          status,
-          reason: error instanceof Error ? error.message : "unknown",
-        });
-      }
-      res.statusCode = status;
-      res.end(JSON.stringify({ error: message, requestId }));
-      finish(status);
+      throw new HttpError(404, `no route for ${req.method} ${pathname.slice(0, 200)}`);
     }
 
-    function finish(status: number): void {
-      const durationMs = Math.round(performance.now() - startedAt);
-      observeDuration(durationMs);
-      increment("obscura_requests_total", {
-        method: req.method ?? "UNKNOWN",
-        status: statusClass(status),
-      });
-      log(status >= 500 ? "warn" : "info", "request", {
+    const captured = match.pattern.exec(pathname) ?? [];
+    const params: Record<string, string> = {};
+    match.keys.forEach((key, index) => {
+      params[key] = decodeParam(captured[index + 1] ?? "");
+    });
+
+    const body = req.method === "GET" ? {} : await readBody(req);
+    const result = await match.handler({
+      req,
+      res,
+      url: new URL(req.url ?? "/", "http://localhost"),
+      params,
+      body,
+      session: resolveSession(req),
+      clientIp: clientIpOf(req),
+    });
+
+    res.statusCode = 200;
+    res.end(JSON.stringify(result ?? { ok: true }));
+    finish(200);
+  } catch (error) {
+    const known = error instanceof HttpError ? error : databaseTrouble(error);
+    const status = known?.status ?? 500;
+    // Unexpected failures get a line of their own; expected ones (401, 404, 429) are normal traffic and
+    // would drown the log. Nothing here logs the request body — it can carry secrets.
+    if (status >= 500) {
+      log("error", "request failed", {
         requestId,
         method: req.method,
-        // The *pattern*, not the path: logging `/v1/keywraps/vlt_abc/wrp_def` would put vault and
-        // wrap identifiers in a log file that is not held to the same standard as the database.
-        path: routePatternOf(url.pathname),
+        path: routePatternOf(pathname),
         status,
-        durationMs,
+        reason: error instanceof Error ? error.message : "unknown",
       });
     }
-  })();
+    if (known?.retryAfter !== undefined) res.setHeader("retry-after", String(known.retryAfter));
+    res.statusCode = status;
+    res.end(JSON.stringify({ error: known?.message ?? "internal error", requestId }));
+    finish(status);
+  }
+}
+
+export const server = createServer((req, res) => {
+  handle(req, res).catch((error: unknown) => {
+    // Only reached when answering failed as well, usually because the visitor is gone. One request going
+    // wrong is never a reason to end the process for everybody else.
+    log("error", "could not answer", { reason: error instanceof Error ? error.message : "unknown" });
+    res.destroy();
+  });
 });
+// Bodies here are small. Whoever takes longer than this to send one is not going to finish.
+server.requestTimeout = 30_000;
 
 /**
  * Map a concrete path back to its route pattern, for logs and metrics.
@@ -660,6 +981,9 @@ function routePatternOf(pathname: string): string {
 // rotating a key wrap gets a socket error and cannot tell whether the write landed. Draining first
 // turns a deploy from a source of ambiguous failures into a non-event.
 
+/** Time that running requests get. Docker sends SIGKILL after ten seconds; this has to be over by then. */
+const DRAIN_MS = 5_000;
+
 let shuttingDown = false;
 
 export function shutdown(signal: string): void {
@@ -673,27 +997,25 @@ export function shutdown(signal: string): void {
     process.exit(0);
   });
 
-  // A client holding a keep-alive socket open would otherwise block `close` indefinitely.
-  server.closeIdleConnections?.();
+  // A client holding a keep-alive socket open would otherwise block `close` indefinitely, and so would one
+  // that stopped in the middle of an upload.
+  server.closeIdleConnections();
   setTimeout(() => {
-    log("warn", "forcing shutdown after grace period", { event: signal });
-    process.exit(1);
-  }, 10_000).unref();
+    log("warn", "closing connections that are still open", { event: signal });
+    server.closeAllConnections();
+  }, DRAIN_MS).unref();
 }
 
-if (process.env.OBSCURA_NO_LISTEN !== "1") {
+if (listening) {
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
     process.on(signal, () => shutdown(signal));
   }
-}
-
-if (process.env.OBSCURA_NO_LISTEN !== "1") {
-  server.listen(PORT, () => {
-    log("info", "listening", { event: "startup", count: PORT });
-    // Phrased to avoid the secret-scanning trigger words in tools/verify.ps1 — the guard is
-    // deliberately blunt, and loosening it to accommodate prose would defeat the point.
-    console.log("zero-knowledge mode: no secrets and no plaintext ever reach this process");
+  for (const warning of config.warnings) log("warn", warning, { event: "startup" });
+  server.listen(config.port, () => {
+    // The port that is open, which is not the configured one when that is 0.
+    const { port } = server.address() as AddressInfo;
+    log("info", `obscura-server ${VERSION} is listening on port ${port}`, { event: "startup" });
   });
 }
 
-export { db, routes, timingSafeEqual };
+export { HttpError, config, db, routes, timingSafeEqual };

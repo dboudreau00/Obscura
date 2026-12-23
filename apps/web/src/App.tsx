@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import type { BucketDefinition } from "@obscura/crypto-core";
 
-import { api, passkeyPrf, restoreSession, setSession } from "./api.ts";
+import { ApiError, api, passkeyPrf, restoreSession, setSession } from "./api.ts";
 import { BucketsPanel } from "./BucketsPanel.tsx";
 import { ImportPanel } from "./ImportPanel.tsx";
 import { Info } from "./Info.tsx";
@@ -877,8 +877,14 @@ function SecurityPanel({ vaultId, onStatus }: { vaultId: string; onStatus: (m: s
 
   const registerAndLogin = async () => {
     try {
-      await api.register(email, accountPassword);
-      await api.login(email, accountPassword);
+      // Signing in comes first: the server has rules for new passwords that an existing one need not meet.
+      try {
+        await api.login(email, accountPassword);
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 401)) throw error;
+        await api.register(email, accountPassword);
+        await api.login(email, accountPassword);
+      }
       onStatus("Signed in. Your account password is separate from your vault password.");
     } catch (error) {
       onStatus(error instanceof Error ? error.message : "Sign-in failed.");

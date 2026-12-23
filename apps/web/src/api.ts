@@ -33,35 +33,71 @@ export function restoreSession(): Session | null {
   return session;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`${BASE}${path}`, {
-    method,
-    headers: {
-      "content-type": "application/json",
-      ...(session ? { authorization: `Bearer ${session.accessToken}` } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+/** A refusal from the server. `message` is meant to be shown. */
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
 
-  // A 401 on an authenticated call means the short-lived access token expired; rotate once and
-  // retry before bothering the user.
-  if (response.status === 401 && session?.refreshToken) {
-    const refreshed = await fetch(`${BASE}/v1/auth/refresh`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ refreshToken: session.refreshToken }),
+/**
+ * Addresses where a 401 is about what was typed, not about the session.
+ *
+ * Renewing the session and asking again there would send one wrong code twice, and once did so until the
+ * server had enough of it.
+ */
+const CHECKS_WHAT_WAS_TYPED = ["/v1/auth/login", "/v1/auth/totp/verify", "/v1/auth/refresh"];
+
+async function send(method: string, path: string, body?: unknown): Promise<Response> {
+  try {
+    return await fetch(`${BASE}${path}`, {
+      method,
+      headers: {
+        "content-type": "application/json",
+        ...(session ? { authorization: `Bearer ${session.accessToken}` } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
-    if (refreshed.ok) {
-      const next = (await refreshed.json()) as Session;
-      setSession({ ...next, mfaRequired: session.mfaRequired });
-      return request<T>(method, path, body);
-    }
-    setSession(null);
+  } catch {
+    throw new ApiError(0, "The Obscura server could not be reached. Check the connection and try again.");
+  }
+}
+
+/** The renewal that is under way, if any. A refresh token works once: two at a time would end the session. */
+let renewal: Promise<void> | null = null;
+
+async function renewSession(): Promise<void> {
+  const old = session;
+  if (!old) return;
+  const response = await send("POST", "/v1/auth/refresh", { refreshToken: old.refreshToken });
+  // Only an answer ends the session. A server that is down for a moment does not.
+  if (response.ok) setSession({ ...((await response.json()) as Session), mfaRequired: old.mfaRequired });
+  else if (response.status === 401) setSession(null);
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const used = session;
+  let response = await send(method, path, body);
+
+  // The short-lived access token has expired. Once: a token that was made a moment ago and is refused as well
+  // will not get better.
+  if (response.status === 401 && used && !CHECKS_WHAT_WAS_TYPED.includes(path)) {
+    if (session === used) await (renewal ??= renewSession().finally(() => (renewal = null)));
+    if (session) response = await send(method, path, body);
   }
 
   const text = await response.text();
-  const payload = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-  if (!response.ok) throw new Error(String(payload.error ?? `request failed (${response.status})`));
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    // Not from Obscura: a proxy's error page, usually.
+  }
+  if (!response.ok) {
+    throw new ApiError(response.status, String(payload.error ?? `The server answered with an error (${response.status}).`));
+  }
   return payload as T;
 }
 
