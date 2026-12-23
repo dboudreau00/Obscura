@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -201,10 +202,10 @@ public partial class MainWindow : Window
         var exists = _session.HasVault;
         SetStatus(exists ? "Vault found. Unlock it." : "No vault in that folder yet — create one.");
 
-        var password = new TextBox { PasswordChar = '•', Watermark = "Vault password", Width = 340 };
+        var password = new TextBox { PasswordChar = '•', PlaceholderText = "Vault password", Width = 340 };
         var phrase = new TextBox
         {
-            Watermark = "Or type your 24 words here",
+            PlaceholderText = "Or type your 24 words here",
             AcceptsReturn = true,
             Height = 96,
             Width = 460,
@@ -375,7 +376,7 @@ public partial class MainWindow : Window
         var positions = RecoveryPhrase.ConfirmationPositions(3);
         var answers = positions.Select(p => new TextBox
         {
-            Watermark = $"word {p + 1}",
+            PlaceholderText = $"word {p + 1}",
             Width = 150,
             FontFamily = new FontFamily("Cascadia Mono, Consolas, monospace"),
         }).ToList();

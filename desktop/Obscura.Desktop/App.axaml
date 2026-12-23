@@ -123,6 +123,15 @@
       <Setter Property="Padding" Value="12,9" />
       <Setter Property="CaretBrush" Value="#E3B23C" />
       <Setter Property="SelectionBrush" Value="#4DE3B23C" />
+      <Setter Property="PlaceholderForeground" Value="#8F8877" />
+    </Style>
+
+    <!-- Avalonia 12 shows the placeholder at half opacity, which left ours at 2.35:1 against this
+         background. At full opacity it measures 5.7:1; under 4.5:1 is hard to read. The `:empty` is what
+         makes this win: the theme sets its value from a conditional style, and only another conditional
+         style outranks that. -->
+    <Style Selector="TextBox:empty /template/ TextBlock#PART_Placeholder">
+      <Setter Property="Opacity" Value="1" />
     </Style>
 
     <Style Selector="TextBox:focus /template/ Border#PART_BorderElement">

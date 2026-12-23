@@ -35,15 +35,18 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 dependencies {
-    implementation("org.bouncycastle:bcprov-jdk18on:1.81")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20250517")
+    testImplementation("org.json:json:20261213")
 }
 
 tasks.test {
     // Vectors live outside the module; run from the repo root so the relative lookup resolves.
     workingDir = rootProject.projectDir.parentFile
+    // Gradle only knows what it is told about. Without this line a changed vector left the task
+    // up to date, or restored from the build cache, and the release gate reported a pass that never ran.
+    inputs.dir(rootProject.file("../packages/crypto-core/vectors")).withPathSensitivity(PathSensitivity.RELATIVE)
     testLogging {
         events("passed", "failed", "skipped")
         showStandardStreams = true

@@ -17,7 +17,7 @@
 
       AES-GCM, SHA-256, HMAC and HKDF come from the BCL, which is hardware-accelerated.
     -->
-    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
   </ItemGroup>
 
 </Project>

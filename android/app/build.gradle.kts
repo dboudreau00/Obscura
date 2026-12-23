@@ -7,19 +7,20 @@ plugins {
 
 android {
     namespace = "dev.obscura.app"
-    // Forced by the AndroidX libraries: lifecycle 2.11 declares a minimum compileSdk of 37.
-    compileSdk = 37
+    // Forced by the AndroidX libraries: Compose 2026.12 declares a minimum compileSdk of 37.1. Building
+    // needs the SDK package `platforms;android-37.1`.
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
 
     defaultConfig {
         applicationId = "dev.obscura.app"
         minSdk = 26        // Keystore StrongBox + modern crypto; covers ~95% of active devices
-        // Deliberately one behind compileSdk. Raising compileSdk only lets newer APIs be *called*;
-        // raising targetSdk opts every user into new runtime behaviour — background limits,
-        // permission changes, foreground-service rules — none of which has been tested on a device
-        // yet. That is a step to take with a device in hand, not to inherit from a dependency bump.
-        targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // Raising compileSdk only lets newer APIs be *called*; raising targetSdk opts every user into
+        // new runtime behaviour. The Android 17 (API 37) list was read for this app: of its changes only
+        // certificate transparency and the local-network permission touch networking, and neither
+        // applies. Tested on API 36; Android 17 itself has not been run.
+        targetSdk = 37
+        versionCode = 2
+        versionName = "0.6.0"
     }
 
     /**
@@ -84,38 +85,28 @@ kotlin {
 dependencies {
     implementation(project(":core-crypto"))
 
-    implementation("androidx.core:core-ktx:1.19.0")
+    implementation("androidx.core:core-ktx:1.20.0")
 
-    implementation(platform("androidx.compose:compose-bom:2026.06.01"))
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
 
     // Background camera-roll backup
-    implementation("androidx.work:work-runtime-ktx:2.11.2")
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
 
     // Seekable playback of encrypted video, via EncryptedDataSource → ObscuraVault.readRange
-    implementation("androidx.media3:media3-exoplayer:1.11.0")
-    implementation("androidx.media3:media3-datasource:1.11.0")
-    implementation("androidx.media3:media3-ui:1.11.0")
+    implementation("androidx.media3:media3-exoplayer:1.11.2")
+    implementation("androidx.media3:media3-datasource:1.11.2")
+    implementation("androidx.media3:media3-ui:1.11.2")
 
-    // Local encrypted index
-    implementation("androidx.room:room-runtime:2.8.4")
-    implementation("androidx.room:room-ktx:2.8.4")
-
-    // Biometric-gated Keystore unlock
-    implementation("androidx.biometric:biometric:1.2.0-alpha05")
-
-    // Google sign-in + Drive authorisation. NOTE: request `drive.file` ONLY — it is non-restricted
-    // and avoids the annual CASA security assessment. See docs/RESEARCH.md §1.2.
+    // Drive authorisation. NOTE: request `drive.file` ONLY — it is non-restricted and avoids the annual
+    // CASA security assessment. See docs/RESEARCH.md §1.2. This library alone is enough: the app asks
+    // for access to its own Drive files and never needs to know who the user is, so there is no sign-in.
     //
     // `playImplementation`, not `implementation`: the foss variant contains none of this. On a
     // device with no Play services these libraries are dead weight at best, and their presence is
     // exactly what someone auditing the APK would object to.
-    "playImplementation"("androidx.credentials:credentials:1.6.0")
-    // Required for Credential Manager to reach Play services on Android 13 and below. Without it
-    // sign-in simply fails there, and minSdk is 26 — most of the supported range.
-    "playImplementation"("androidx.credentials:credentials-play-services-auth:1.6.0")
-    "playImplementation"("com.google.android.gms:play-services-auth:21.6.0")
+    "playImplementation"("com.google.android.gms:play-services-auth:22.0.0")
 }

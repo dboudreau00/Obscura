@@ -7,7 +7,10 @@
     every build attempt to reach nuget.org.
   -->
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <!-- .NET 10 is the long-term release (supported until November 2028). .NET 9 went out of support in
+         November 2026. -->
+    <TargetFramework>net10.0</TargetFramework>
+    <Version>0.6.0</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
