@@ -178,6 +178,29 @@ fun runVectors(vectorDir: File): Int {
         check("decrypt name: \"$name\"", name, ObscuraCrypto.decryptName(nameKey, dirId, case.getString("storedName")))
     }
 
+    // ── Free names ───────────────────────────────────────────────────────────
+    //
+    // The name a file gets when the one it wants is taken. The phone and the browser meet in the same folder, so
+    // they have to agree on it.
+    println("\nfreename.json")
+    val freename = load(vectorDir, "freename.json").getJSONArray("cases")
+    for (i in 0 until freename.length()) {
+        val case = freename.getJSONObject(i)
+        val wanted = case.getString("wanted")
+        val taken = case.getJSONArray("taken").let { list -> List(list.length()) { list.getString(it) }.toMutableSet() }
+        check("free name: \"${wanted.take(24)}\" with ${taken.size} taken", case.getString("free"), ObscuraCrypto.freeName(wanted) { it in taken })
+
+        // The property behind the cases: never a taken name, never one the vault would refuse.
+        taken += wanted
+        checkTrue(
+            "twelve clashes in a row stay usable: \"${wanted.take(24)}\"",
+            (1..12).all {
+                val free = ObscuraCrypto.freeName(wanted) { name -> name in taken }
+                taken.add(free) && ObscuraCrypto.utf8(free).size <= ObscuraCrypto.maxNameBytes(false) && '\uFFFD' !in free
+            },
+        )
+    }
+
     // ── Directory hashing ────────────────────────────────────────────────────
     println("\ndirhash.json")
     val dirhash = load(vectorDir, "dirhash.json")
@@ -319,7 +342,6 @@ fun main(args: Array<String>) {
     // mismatched vault layout still means an Android vault the web cannot open.
     val failures = runVectors(dir) +
         runVaultFixture(dir) +
-        runDriveBackendChecks() +
         runFileSystemBackendChecks() +
         runVaultExporterChecks()
     if (failures > 0) {

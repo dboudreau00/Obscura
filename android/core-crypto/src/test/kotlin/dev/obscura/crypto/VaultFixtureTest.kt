@@ -47,10 +47,10 @@ private fun expectThrows(name: String, body: () -> Unit) {
         vaultFailed++
         println("  FAIL  $name (no exception thrown)")
     } catch (error: Exception) {
-        // The type matters: an ObscuraJson or ManifestException is a rejection we chose. A
+        // The type matters: a JsonException or a DamagedManifestException is a rejection we chose. A
         // NullPointerException or IndexOutOfBounds is an unvalidated value reaching code that
         // assumed it was well-formed, which is the bug this whole suite exists to prevent.
-        if (error is ObscuraJson.JsonException || error is VaultManifest.ManifestException) {
+        if (error is ObscuraJson.JsonException || error is DamagedManifestException) {
             vaultPassed++
             println("  PASS  $name")
         } else {

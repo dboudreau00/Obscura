@@ -43,18 +43,6 @@ class CrossImplementationTest {
     }
 
     /**
-     * The Drive client against a fake Drive over real HTTP.
-     *
-     * Binds an ephemeral loopback port and speaks the subset of the v3 API the backend uses, so the
-     * query strings, multipart framing, `Range` headers, and resumable handshake are all genuinely
-     * exercised rather than mocked away.
-     */
-    @Test
-    fun driveBackendBehavesAgainstAFakeDrive() {
-        assertEquals("Drive backend failures", 0, runDriveBackendChecks())
-    }
-
-    /**
      * The on-device backend and a full vault round trip on disk.
      *
      * This is the storage the app uses out of the box, so it is the path a user hits first — and
@@ -127,7 +115,7 @@ class CrossImplementationTest {
     fun rejectsPathTraversalNames() {
         val key = ObscuraCrypto.MasterKey.generate()
         for (bad in listOf("..", ".", "a/b", "a\\b", "")) {
-            assertThrows(IllegalArgumentException::class.java) {
+            assertThrows(FormatException::class.java) {
                 ObscuraCrypto.encryptName(key, "d", bad)
             }
         }

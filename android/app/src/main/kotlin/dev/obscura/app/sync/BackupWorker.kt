@@ -10,6 +10,7 @@ import dev.obscura.app.R
 import dev.obscura.app.media.CameraRollScanner
 import dev.obscura.app.media.MediaPermissions
 import dev.obscura.app.vault.VaultRepository
+import dev.obscura.crypto.IfExists
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -86,7 +87,7 @@ class BackupWorker(
                 // The vault layer is blocking by design (see dev.obscura.crypto.StorageBackend), so
                 // every call into it is dispatched explicitly rather than inheriting whatever
                 // thread WorkManager happened to hand us.
-                withContext(Dispatchers.IO) { vault.writeFile(scanner.vaultPathFor(item), plaintext) }
+                withContext(Dispatchers.IO) { vault.writeFile(scanner.vaultPathFor(item), plaintext, IfExists.RENAME) }
                 // Advance the watermark per item, not per batch: a crash must not replay the batch.
                 repository.setLastBackedUpTimestamp(item.dateAddedSeconds)
                 uploaded++

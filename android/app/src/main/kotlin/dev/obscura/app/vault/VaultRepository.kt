@@ -150,7 +150,7 @@ class VaultRepository private constructor(private val appContext: Context) {
      * synchronously. It is never persisted — a token in SharedPreferences is a token in a backup.
      */
     suspend fun connectDrive(accessTokenProvider: () -> String) = mutex.withLock {
-        backend = DriveBackend(accessTokenProvider, driveFolderName)
+        backend = DriveBackend({ accessTokenProvider() }, driveFolderName)
         _configured.value = true
     }
 
@@ -164,7 +164,7 @@ class VaultRepository private constructor(private val appContext: Context) {
      * exists.
      */
     suspend fun useDeviceStorage() = mutex.withLock {
-        backend = FileSystemBackend(File(appContext.filesDir, "vault"))
+        backend = FileSystemBackend(File(appContext.filesDir, "vault"), create = true)
         prefs.edit { putString(KEY_STORAGE, STORAGE_DEVICE) }
         _configured.value = true
         _storageKind.value = STORAGE_DEVICE
@@ -232,7 +232,7 @@ class VaultRepository private constructor(private val appContext: Context) {
             withContext(Dispatchers.IO) { runCatching { ObscuraVault.readManifest(backend) } }
                 .getOrElse { error ->
                     return when (error) {
-                        is VaultManifest.ManifestException, is NotFoundException -> UnlockResult.NoVault
+                        is NotFoundException -> UnlockResult.NoVault
                         else -> UnlockResult.Unavailable(error.message ?: "storage unavailable")
                     }
                 }
@@ -265,7 +265,7 @@ class VaultRepository private constructor(private val appContext: Context) {
             withContext(Dispatchers.IO) { runCatching { ObscuraVault.readManifest(backend) } }
                 .getOrElse { error ->
                     return when (error) {
-                        is VaultManifest.ManifestException, is NotFoundException -> UnlockResult.NoVault
+                        is NotFoundException -> UnlockResult.NoVault
                         else -> UnlockResult.Unavailable(error.message ?: "storage unavailable")
                     }
                 }
@@ -346,12 +346,12 @@ class VaultRepository private constructor(private val appContext: Context) {
      * Sealed when a passphrase is given, and that is the option worth taking. Unsealed, the file
      * holds the same wrapped key that sits in your storage provider, and a wrapped key on somebody
      * else's disk is attacked offline at their hardware's speed — nothing can rate-limit that.
-     * Sealing puts a 512 MiB Argon2id between them and the wrap.
+     * Sealing puts an Argon2id between them and the wrap that is as costly as this phone can afford.
      */
     suspend fun keyBackupJson(passphrase: String? = null): String = withContext(Dispatchers.IO) {
         val open = unlockedVault() ?: throw IllegalStateException("the vault is locked")
         if (passphrase.isNullOrEmpty()) VaultExporter.keyBackup(open)
-        else VaultExporter.sealedKeyBackup(open, passphrase = passphrase)
+        else VaultExporter.sealedKeyBackup(open, passphrase = passphrase, profile = VaultExporter.PHONE_EXPORT_ARGON2)
     }
 
     /** Attach a master key obtained another way (biometric Keystore unlock, device handoff). */

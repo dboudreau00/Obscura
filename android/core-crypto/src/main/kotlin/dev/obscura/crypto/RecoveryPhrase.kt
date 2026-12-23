@@ -158,7 +158,7 @@ object RecoveryPhrase {
         val tokens = split(phrase)
         if (tokens.size != WORD_COUNT) {
             throw PhraseException(
-                "a recovery phrase is $WORD_COUNT words; this one has ${tokens.size}",
+                "A recovery phrase is $WORD_COUNT words, and this one has ${tokens.size}.",
                 Reason.LENGTH,
             )
         }
@@ -175,7 +175,7 @@ object RecoveryPhrase {
         }
         if (problems.isNotEmpty()) {
             val list = problems.joinToString(", ") { "#${it.index + 1} \"${it.word}\"" }
-            throw PhraseException("not a recovery word: $list", Reason.WORD, problems)
+            throw PhraseException("Not a recovery word: $list", Reason.WORD, problems)
         }
 
         val bytes = ByteArray(ENTROPY_BYTES + 1)
@@ -198,7 +198,7 @@ object RecoveryPhrase {
             // which ones or in what order.
             secret.fill(0)
             throw PhraseException(
-                "the words are all real but the phrase does not check out — one is wrong or out of order",
+                "The words are all real, but together they do not check out. One is wrong or out of order.",
                 Reason.CHECKSUM,
             )
         }
