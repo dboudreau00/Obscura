@@ -13,9 +13,12 @@ import { LockMark, type LockState } from "./LockMark.tsx";
 import { Menu } from "./Menu.tsx";
 import { PhraseField } from "./PhraseField.tsx";
 import { StrengthMeter } from "./Reactive.tsx";
+import { RestoreBackup } from "./RestoreBackup.tsx";
+import { passwordProblem } from "./Security.tsx";
 import type { Notify } from "./Toasts.tsx";
 import { codeOf, messageOf, useAction } from "./actions.ts";
-import type { NewPhrase } from "./protocol.ts";
+import { askPasskey, canUsePasskeys } from "./passkeys.ts";
+import type { NewPhrase, Unlocked } from "./protocol.ts";
 import { vaultClient, type OpenPlace } from "./vaultClient.ts";
 import {
   accessTo,
@@ -36,7 +39,7 @@ import {
 } from "./vaultList.ts";
 
 /** An unlocked vault, handed to the rest of the console. */
-export interface OpenVault {
+export interface OpenVault extends Unlocked {
   place: OpenPlace;
   /** Null for the one that is only being tried out. */
   entry: VaultEntry | null;
@@ -46,7 +49,6 @@ export interface OpenVault {
 }
 
 export const TRIAL_NAME = "Trial vault";
-const MIN_PASSWORD = 8;
 
 export function whereIs(entry: VaultEntry | null): string {
   switch (entry?.backend.kind) {
@@ -110,12 +112,14 @@ export function LockedView({ reactive, resume, notify, onOpen }: LockedViewProps
     refresh();
     select(entry.id);
   };
-  const open = (entry: VaultEntry | null, place: OpenPlace, vaultId: string, phrase?: NewPhrase) => {
+  const open = (entry: VaultEntry | null, place: OpenPlace, unlocked: Unlocked, phrase?: NewPhrase) => {
     if (entry) {
-      updateVault(entry.id, { vaultId, ...(place.found.folderId && entry.backend.kind === "drive" ? { backend: { ...entry.backend, rootFolderId: place.found.folderId } } : {}) });
+      updateVault(entry.id, { vaultId: unlocked.vaultId, ...(place.found.folderId && entry.backend.kind === "drive" ? { backend: { ...entry.backend, rootFolderId: place.found.folderId } } : {}) });
       rememberLast(entry.id);
     }
-    onOpen({ place, entry, name: entry?.name ?? TRIAL_NAME, phrase });
+    // As it is on the list now: another tab may have changed its name or its settings since this page was drawn.
+    const known = listVaults().find(({ id }) => id === entry?.id) ?? entry;
+    onOpen({ ...unlocked, place, entry: known, name: known?.name ?? TRIAL_NAME, phrase });
   };
 
   return (
@@ -158,7 +162,7 @@ export function LockedView({ reactive, resume, notify, onOpen }: LockedViewProps
                   reactive={reactive}
                   onMark={setMark}
                   onChanged={refresh}
-                  onOpen={(place, vaultId, phrase) => open(entry, place, vaultId, phrase)}
+                  onOpen={(place, unlocked, phrase) => open(entry, place, unlocked, phrase)}
                 />
               )}
             </li>
@@ -180,7 +184,7 @@ export function LockedView({ reactive, resume, notify, onOpen }: LockedViewProps
             reactive={reactive}
             onMark={setMark}
             onChanged={refresh}
-            onOpen={(place, vaultId, phrase) => open(null, place, vaultId, phrase)}
+            onOpen={(place, unlocked, phrase) => open(null, place, unlocked, phrase)}
           />
         </section>
       )}
@@ -344,7 +348,7 @@ interface DoorProps {
   reactive: boolean;
   onMark: (state: LockState) => void;
   onChanged: () => void;
-  onOpen: (place: OpenPlace, vaultId: string, phrase?: NewPhrase) => void;
+  onOpen: (place: OpenPlace, unlocked: Unlocked, phrase?: NewPhrase) => void;
 }
 
 function Door({ entry, resume, reactive, onMark, onChanged, onOpen }: DoorProps) {
@@ -486,13 +490,23 @@ function Found({
   const { state, vaultId } = place.found;
   const action = useAction();
   const [startOver, setStartOver] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const known = entry?.vaultId ?? null;
+
+  const restore = (primary: boolean) => (
+    <button type="button" className={primary ? "primary" : "link"} onClick={() => setRestoring(true)}>
+      Restore from a key backup
+    </button>
+  );
+  const dialog = restoring && <RestoreBackup place={place} onRestored={onAgain} onClose={() => setRestoring(false)} />;
 
   if (state === "vault") {
     return (
       <>
         {known && known !== vaultId && <p className="notice">This is another vault than the one that was here last time.</p>}
         <Unlock place={place} onMark={onMark} onAgain={onAgain} onOpen={onOpen} />
+        <div className="door-more">{restore(false)}</div>
+        {dialog}
       </>
     );
   }
@@ -505,7 +519,10 @@ function Found({
         bad
         text="The vault file is damaged, so the vault cannot be opened. The files in it are still there."
         action={action}
-      />
+      >
+        {restore(true)}
+        {dialog}
+      </Problem>
     );
   }
   if (state === "orphaned") {
@@ -518,6 +535,8 @@ function Found({
         <button type="button" className="ghost" onClick={onAgain}>
           Try again
         </button>
+        {restore(true)}
+        {dialog}
       </Problem>
     );
   }
@@ -535,7 +554,14 @@ function Found({
       </Problem>
     );
   }
-  return <Create place={place} reactive={reactive} onMark={onMark} onAgain={onAgain} onOpen={onOpen} />;
+  return (
+    <>
+      <Create place={place} reactive={reactive} onMark={onMark} onAgain={onAgain} onOpen={onOpen} />
+      {/* For a vault whose files are on their way here, or whose vault file was the only one that got lost. */}
+      {entry && <div className="door-more">{restore(false)}</div>}
+      {dialog}
+    </>
+  );
 }
 
 function Create({
@@ -559,16 +585,16 @@ function Create({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (password.length < MIN_PASSWORD) return setProblem(`Use at least ${MIN_PASSWORD} characters.`);
-    if (password !== repeat) return setProblem("The two passwords are not the same.");
-    setProblem(null);
+    const wrong = passwordProblem(password, repeat);
+    setProblem(wrong);
+    if (wrong) return;
     onMark("working");
     const done = await action.run(async () => {
       // Asked while the person is looking at it. A browser that says no is dealt with once the vault is open.
       if (place.found.home === "browser") await navigator.storage.persist?.().catch(() => false);
       try {
-        const { vaultId, ...phrase } = await place.call("create", { password });
-        onOpen(place, vaultId, phrase);
+        const { vaultId, ownsFiles, ...phrase } = await place.call("create", { password });
+        onOpen(place, { vaultId, ownsFiles }, phrase);
       } catch (error) {
         // Somebody has put a vault here meanwhile. Look again and offer to unlock that one.
         if (codeOf(error) === "vault-exists") onAgain();
@@ -629,11 +655,11 @@ function Unlock({
   const action = useAction();
   const id = useId();
 
-  const attempt = async (open: () => Promise<{ vaultId: string }>) => {
+  const attempt = async (open: () => Promise<Unlocked>) => {
     onMark("working");
     const done = await action.run(async () => {
       try {
-        onOpen(place, (await open()).vaultId);
+        onOpen(place, await open());
       } catch (error) {
         if (codeOf(error) === "unlock") {
           onMark("denied");
@@ -653,6 +679,10 @@ function Unlock({
       way === "password" ? place.call("unlock", { password }) : place.call("unlockWithPhrase", { phrase }),
     );
   };
+
+  const { passkeys, vaultId } = place.found;
+  const withPasskey = () =>
+    void attempt(async () => place.call("unlockWithPasskey", await askPasskey(vaultId as string, passkeys)));
 
   return (
     <form className="door" onSubmit={submit}>
@@ -687,6 +717,11 @@ function Unlock({
         >
           {way === "password" ? "Use the recovery phrase" : "Use the password"}
         </button>
+        {passkeys.length > 0 && canUsePasskeys() && (
+          <button type="button" disabled={action.busy} onClick={withPasskey}>
+            Use a passkey
+          </button>
+        )}
         <button type="submit" className="primary" disabled={action.busy || !(way === "password" ? password : phrase.trim())}>
           {action.busy ? "Unlocking…" : "Unlock"}
         </button>

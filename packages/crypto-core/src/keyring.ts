@@ -27,6 +27,7 @@ import {
   createPasswordWrap,
   createRecoveryWrap,
   unlockWithPassword,
+  unlockWithRecovery,
 } from "./masterkey.ts";
 import type { Argon2Params, KeyWrap, VaultManifest, WrapType } from "./types.ts";
 
@@ -83,6 +84,34 @@ export function changePassword(
     return withWraps(manifest, [
       replacement,
       ...manifest.keyWraps.filter((wrap) => wrap.id !== existing.id),
+    ]);
+  } finally {
+    masterKey.destroy();
+  }
+}
+
+/**
+ * Replace a password that was forgotten, with the recovery phrase as the proof instead.
+ *
+ * Whoever has forgotten the password unlocks with the phrase, and then needs a way back to a password. The
+ * phrase is as good a proof as the old password, because either of them opens the vault by itself. An unlocked
+ * session is not, for the reason given at {@link changePassword}.
+ */
+export function resetPassword(
+  manifest: VaultManifest,
+  recoverySecret: Uint8Array,
+  newPassword: string,
+  options: { params?: Argon2Params; label?: string } = {},
+): VaultManifest {
+  const recovery = manifest.keyWraps.find((wrap) => wrap.type === "recovery");
+  if (!recovery) throw new ObscuraError("This vault has no recovery phrase.");
+
+  // Throws UnlockError on the phrase of another vault.
+  const masterKey = unlockWithRecovery(recovery, manifest.vaultId, recoverySecret);
+  try {
+    return withWraps(manifest, [
+      createPasswordWrap(masterKey, manifest.vaultId, newPassword, options),
+      ...manifest.keyWraps.filter((wrap) => wrap.type !== "password"),
     ]);
   } finally {
     masterKey.destroy();

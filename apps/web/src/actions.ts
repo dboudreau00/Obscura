@@ -4,11 +4,12 @@ import { useCallback, useState } from "react";
 
 import { ApiError } from "./api.ts";
 import { NeverStarted } from "./jobs.ts";
+import { PasskeyError } from "./passkeys.ts";
 import { VaultError } from "./vaultClient.ts";
 
 /** What to show for an error. Ours are written to be shown; anything else gets a sentence around it. */
 export function messageOf(error: unknown): string {
-  if (error instanceof VaultError || error instanceof ApiError) return error.message;
+  if (error instanceof VaultError || error instanceof ApiError || error instanceof PasskeyError) return error.message;
   if (error instanceof DOMException && error.name === "QuotaExceededError") return "This browser has no room left.";
   return `That did not work${error instanceof Error && error.message ? `: ${error.message}` : "."}`;
 }

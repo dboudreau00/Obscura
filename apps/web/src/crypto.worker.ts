@@ -43,6 +43,8 @@ import {
   loadState,
   moveToTrash,
   newThrottleState,
+  openKeyBackup,
+  parseKeyBackup,
   phraseFingerprint,
   phraseToSecret,
   phraseWords,
@@ -58,11 +60,12 @@ import {
   toRecoveryCode,
   trashFolder,
   unlockWithPasskey,
+  unlockWithRecovery,
   type StorageBackend,
 } from "@obscura/crypto-core";
 
 import { HandleBackend } from "./handleBackend.ts";
-import type { CallName, Failure, Found, Home, NewPhrase, Params, Place, Progress, Reply, Request, Result } from "./protocol.ts";
+import type { CallName, Failure, Found, Home, NewPhrase, Params, Place, Progress, Reply, Request, Result, Unlocked } from "./protocol.ts";
 
 /** A refusal of this worker, as opposed to one of the vault. */
 class Refusal extends ObscuraError {
@@ -170,7 +173,7 @@ async function look(at: Open): Promise<Place> {
 }
 
 /** Keep an unlocked vault, unless the page has moved on to another place while the key was being derived. */
-function keep(at: Open, vault: Vault): { vaultId: string } {
+async function keep(at: Open, vault: Vault): Promise<Unlocked> {
   if (place !== at) {
     vault.lock();
     throw otherVault();
@@ -178,7 +181,7 @@ function keep(at: Open, vault: Vault): { vaultId: string } {
   at.vault?.lock();
   at.vault = vault;
   if (at.backend instanceof HandleBackend && at.home === "browser") void sweep(at.backend, vault.vaultId);
-  return { vaultId: vault.vaultId };
+  return { vaultId: vault.vaultId, ownsFiles: await vault.ownsStoredFiles() };
 }
 
 /** Clear up after tabs that were closed in the middle of a write, if nobody is writing at the moment. */
@@ -199,6 +202,8 @@ function lock(at: Open): void {
   at.index = null;
 }
 
+const OTHER_PHRASE = "That is a valid phrase, but not the one of this vault.";
+
 const otherVault = () => new Refusal("other-vault", "That vault is no longer open in this tab.");
 
 // ── wrong passwords ───────────────────────────────────────────────────────────
@@ -218,13 +223,13 @@ const throttle = newThrottleState();
  * Only {@link UnlockError} means that it was wrong. A folder that is unplugged or a sign-in that has expired
  * is reported as what it is, and does not count against anybody.
  */
-async function attempt(wrong: string, open: () => Promise<Vault>): Promise<Vault> {
+async function attempt<T>(wrong: string, open: () => Promise<T>): Promise<T> {
   const wait = throttleDelayRemaining(throttle);
   if (wait > 0) throw new Refusal("throttled", `Too many attempts. Wait ${describeDelay(wait)} and try again.`);
   try {
-    const vault = await open();
+    const opened = await open();
     recordSuccess(throttle);
-    return vault;
+    return opened;
   } catch (error) {
     if (!(error instanceof UnlockError)) throw error;
     const next = recordFailure(throttle);
@@ -307,7 +312,7 @@ async function allEntries(vault: Vault): Promise<Found[]> {
 type Handlers = { [K in CallName]: (params: Params<K>, at: Open, job: Job) => Promise<Result<K>> };
 
 /** Calls that make sense without an open place. */
-const PLACELESS: ReadonlySet<CallName> = new Set(["open", "shut", "phraseCheck"]);
+const PLACELESS: ReadonlySet<CallName> = new Set(["open", "shut", "phraseCheck", "readBackup"]);
 /** Calls that run for long and can be stopped. No other vault can be opened meanwhile. */
 const JOBS: ReadonlySet<CallName> = new Set(["upload", "download", "check", "export", "importTakeout"]);
 
@@ -335,10 +340,9 @@ const handlers: Handlers = {
 
   async create({ password }, at) {
     const created = await Vault.create(at.backend, password);
-    const { vaultId } = keep(at, created.vault);
     // The recovery secret crosses to the UI exactly once, to be shown. It is not retained here and
     // cannot be re-derived — docs/AUTH.md §1.2.
-    return { vaultId, ...newPhrase(created.recoveryCode) };
+    return { ...(await keep(at, created.vault)), ...newPhrase(created.recoveryCode) };
   },
 
   async unlock({ password }, at) {
@@ -350,8 +354,7 @@ const handlers: Handlers = {
     // ordinary recovery path — no separate key type, no second format.
     const secret = phraseToSecret(phrase);
     try {
-      const wrong = "That is a valid phrase, but not the one of this vault.";
-      return keep(at, await attempt(wrong, () => Vault.unlockWithRecovery(at.backend, secret)));
+      return await keep(at, await attempt(OTHER_PHRASE, () => Vault.unlockWithRecovery(at.backend, secret)));
     } finally {
       secret.fill(0);
     }
@@ -360,7 +363,7 @@ const handlers: Handlers = {
   async unlockWithPasskey({ credentialId, prfOutput }, at) {
     const prf = new Uint8Array(prfOutput);
     try {
-      return keep(
+      return await keep(
         at,
         await attempt("This passkey does not open this vault.", async () => {
           const manifest = await Vault.readManifest(at.backend);
@@ -371,6 +374,24 @@ const handlers: Handlers = {
       );
     } finally {
       prf.fill(0);
+    }
+  },
+
+  async readBackup({ text }) {
+    const { vaultId, exportedAt, sealed } = parseKeyBackup(text);
+    return { vaultId, made: exportedAt, sealed: sealed?.protection ?? null };
+  },
+
+  async restoreBackup({ text, passphrase, phrase, replace }, at) {
+    const secret = phrase === undefined ? undefined : phraseToSecret(phrase);
+    try {
+      const manifest = openKeyBackup(parseKeyBackup(text), { passphrase, recoverySecret: secret });
+      await navigator.locks.request(`obscura:vault:${manifest.vaultId}`, () =>
+        Vault.restoreManifest(at.backend, manifest, { replaceExisting: replace }),
+      );
+      return null;
+    } finally {
+      secret?.fill(0);
     }
   },
 
@@ -539,10 +560,33 @@ const handlers: Handlers = {
     return { keys: summariseWraps(await need(at).refreshManifest()) };
   },
 
-  async changePassword({ current, next }, at) {
+  async changePassword({ proof, next }, at) {
     // Asks for the current password again; an unlocked handle is not proof of knowing it, and this
     // session may have been opened by a passkey.
-    return { oldVersionsRemain: await change(at, "exclusive", (vault) => vault.changePassword(current, next)) };
+    if ("password" in proof) {
+      const { password } = proof;
+      return {
+        oldVersionsRemain: await attempt("That is not the current password.", () =>
+          change(at, "exclusive", (vault) => vault.changePassword(password, next)),
+        ),
+      };
+    }
+    const secret = phraseToSecret(proof.phrase);
+    try {
+      return { oldVersionsRemain: await attempt(OTHER_PHRASE, () => change(at, "exclusive", (vault) => vault.resetPassword(secret, next))) };
+    } finally {
+      secret.fill(0);
+    }
+  },
+
+  async addPasskey({ credentialId, prfOutput, label }, at) {
+    const prf = new Uint8Array(prfOutput);
+    try {
+      await change(at, "exclusive", (vault) => vault.addPasskey(prf, credentialId, label));
+    } finally {
+      prf.fill(0);
+    }
+    return null;
   },
 
   async replacePhrase(_, at) {
@@ -565,6 +609,10 @@ const handlers: Handlers = {
     if (protection.kind === "password") return { text: createKeyBackup(manifest, { passphrase: protection.passphrase }) };
     const secret = phraseToSecret(protection.phrase);
     try {
+      // A backup sealed with some other phrase opens with nothing anybody has. Better to hear about it today.
+      const recovery = manifest.keyWraps.find((wrap) => wrap.type === "recovery");
+      if (!recovery) throw new Refusal("unlock", "This vault has no recovery phrase.");
+      await attempt(OTHER_PHRASE, async () => unlockWithRecovery(recovery, manifest.vaultId, secret).destroy());
       return { text: createKeyBackup(manifest, { recoverySecret: secret }) };
     } finally {
       secret.fill(0);

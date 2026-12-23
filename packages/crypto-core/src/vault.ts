@@ -28,7 +28,7 @@ import {
 } from "./errors.ts";
 import { concat, fromUtf8, timingSafeEqual, toB64u, utf8 } from "./encoding.ts";
 import { randomBytes } from "./kdf.ts";
-import { addPasskeyWrap, changePassword, removeWrap, rotateRecoveryCode } from "./keyring.ts";
+import { addPasskeyWrap, changePassword, removeWrap, resetPassword, rotateRecoveryCode } from "./keyring.ts";
 import {
   MasterKey,
   createPasswordWrap,
@@ -413,7 +413,16 @@ export class Vault {
    * vault file from before, which whatever was just revoked still opens.
    */
   async changePassword(current: string, next: string, options: { params?: Argon2Params } = {}): Promise<boolean> {
-    const stored = await this.updateManifest((manifest) => changePassword(manifest, current, next, options));
+    return this.replacePassword(next, (manifest) => changePassword(manifest, current, next, options));
+  }
+
+  /** The same for a password that was forgotten; see `resetPassword`. */
+  async resetPassword(recoverySecret: Uint8Array, next: string, options: { params?: Argon2Params } = {}): Promise<boolean> {
+    return this.replacePassword(next, (manifest) => resetPassword(manifest, recoverySecret, next, options));
+  }
+
+  private async replacePassword(next: string, change: (manifest: VaultManifest) => VaultManifest): Promise<boolean> {
+    const stored = await this.updateManifest(change);
     const wrap = stored.keyWraps.find((candidate) => candidate.type === "password") as KeyWrap;
     unlockWithPassword(wrap, this.vaultId, next).destroy();
     return this.forgetOldManifests();

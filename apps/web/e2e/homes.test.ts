@@ -433,20 +433,17 @@ describe("two tabs", () => {
     const { context, page } = await withVault("the first one");
     const other = await openConsole(context);
     await unlock(other, "the first one");
-    const keys = async (tab: Page) => {
-      await button(tab, "Menu").click();
-      await tab.getByRole("menuitem", { name: /keys/i }).click();
-    };
-    await keys(other);
-    await other.getByPlaceholder("Current password").fill("the first one");
-    await other.getByPlaceholder("New password", { exact: true }).fill("the second one");
-    await other.getByPlaceholder("Repeat new password").fill("the second one");
-    await button(other, "Change").click();
-    await other.getByText(/^Password changed/).first().waitFor();
+    await goTo(other, "Security");
+    await other.getByLabel("Current password").fill("the first one");
+    await other.getByLabel("New password", { exact: true }).fill("the second one");
+    await other.getByLabel("New password again").fill("the second one");
+    await button(other, "Change password").click();
+    await other.getByText(/^Password changed/).waitFor();
 
     // This tab was unlocked before that, and now changes something else about the keys.
-    await keys(page);
-    await button(page, "Issue a new recovery phrase").click();
+    await goTo(page, "Security");
+    await button(page, "Make a new phrase").click();
+    await page.getByRole("dialog").getByRole("button", { name: "Make a new phrase" }).click();
     await page.getByRole("heading", { name: "Your new recovery phrase" }).waitFor();
     page.on("dialog", (dialog) => void dialog.accept());
     await page.reload();

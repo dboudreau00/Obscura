@@ -456,6 +456,11 @@ li:has(.menu-list) {
   margin-top: 16px;
 }
 
+/* On a page they follow the text they belong to. On the right they would be a hand's width away from it. */
+.panel > .actions {
+  justify-content: flex-start;
+}
+
 label {
   display: block;
   margin: 14px 0 6px;
@@ -625,6 +630,28 @@ button.wide {
   outline-offset: 2px;
 }
 
+/* A form does not get wider than somebody can read. */
+.fields {
+  max-width: 460px;
+}
+
+.fields label:first-child {
+  margin-top: 0;
+}
+
+fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+legend {
+  padding: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
 .check {
   display: flex;
   align-items: flex-start;
@@ -711,7 +738,19 @@ button.vault-name:hover:not(:disabled) {
   animation: fade var(--t) var(--ease-out) both;
 }
 
-.vaults .hint,
+/* What else can be done with a vault that is not open. Below the form, so that it is not in the way of it. */
+.door-more {
+  padding: 0 12px 10px;
+  margin-top: -6px;
+}
+
+.door-more .link {
+  margin-left: -8px;
+  color: var(--text-faint);
+  font-size: 14px;
+}
+
+.vaults > li > .hint,
 .locked .panel.selected > .hint {
   padding: 4px 12px 14px;
 }
@@ -773,6 +812,11 @@ button.vault-name:hover:not(:disabled) {
 .menu-list.up {
   top: auto;
   bottom: calc(100% + 6px);
+}
+
+.menu-list .r-toggle {
+  width: 100%;
+  margin-top: 6px;
 }
 
 .menu-list [role="menuitem"] {

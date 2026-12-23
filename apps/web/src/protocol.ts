@@ -40,6 +40,15 @@ export interface Place {
   folderId?: string;
 }
 
+export interface Unlocked {
+  vaultId: string;
+  /**
+   * False when the files in this place are not this vault's. A key backup restored into the wrong folder
+   * unlocks just as well, and shows nothing to somebody who is looking for their files.
+   */
+  ownsFiles: boolean;
+}
+
 export interface NewPhrase {
   phrase: string;
   /** The same secret as one string, for a password manager. */
@@ -82,10 +91,18 @@ export interface Calls {
   /** Forget the keys of whatever is open. For a page that is going away or has broken. */
   shut: [object, null];
 
-  create: [{ password: string }, NewPhrase & { vaultId: string }];
-  unlock: [{ password: string }, { vaultId: string }];
-  unlockWithPhrase: [{ phrase: string }, { vaultId: string }];
-  unlockWithPasskey: [{ credentialId: string; prfOutput: ArrayBuffer }, { vaultId: string }];
+  create: [{ password: string }, NewPhrase & Unlocked];
+  unlock: [{ password: string }, Unlocked];
+  unlockWithPhrase: [{ phrase: string }, Unlocked];
+  unlockWithPasskey: [{ credentialId: string; prfOutput: ArrayBuffer }, Unlocked];
+
+  /** What a key backup says about itself before it is opened. */
+  readBackup: [{ text: string }, { vaultId: string; made: string; sealed: "password" | "phrase" | null }];
+  /**
+   * Put the vault file from a key backup in place. Refused with "vault-exists" while there is one, unless
+   * `replace`: an older backup brings back passwords that were changed since.
+   */
+  restoreBackup: [{ text: string; passphrase?: string; phrase?: string; replace: boolean }, null];
   /** Forgets the keys at once, whatever is running. */
   lock: [object, null];
   phraseCheck: [
@@ -110,7 +127,9 @@ export interface Calls {
   trashEmpty: [object, { purged: number; reclaimedBytes: number; failed: number }];
 
   keys: [object, { keys: KeyWrapSummary[] }];
-  changePassword: [{ current: string; next: string }, { oldVersionsRemain: boolean }];
+  /** `proof` is the current password, or the phrase when it was forgotten. */
+  changePassword: [{ proof: { password: string } | { phrase: string }; next: string }, { oldVersionsRemain: boolean }];
+  addPasskey: [{ credentialId: string; prfOutput: ArrayBuffer; label: string }, null];
   replacePhrase: [object, NewPhrase & { oldVersionsRemain: boolean }];
   revokeKey: [{ id: string }, { oldVersionsRemain: boolean }];
   keyBackup: [{ protection: BackupProtection }, { text: string }];

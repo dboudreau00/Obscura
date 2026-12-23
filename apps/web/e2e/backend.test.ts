@@ -406,7 +406,7 @@ describe("the crypto worker", () => {
       const storing = navigator.locks.request(`obscura:vault:${vaultId}`, { mode: "shared" }, () => new Promise<void>((resolve) => (finish = resolve)));
       await new Promise((resolve) => setTimeout(resolve, 50));
       await place.call("mkdir", { path: "side by side" }).then(() => order.push("folder"));
-      const change = place.call("changePassword", { current: "a password", next: "another password" }).then(() => order.push("password"));
+      const change = place.call("changePassword", { proof: { password: "a password" }, next: "another password" }).then(() => order.push("password"));
       await new Promise((resolve) => setTimeout(resolve, 2500));
       order.push("file done");
       finish();

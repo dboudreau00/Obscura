@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 
+import { CheckExport } from "./CheckExport.tsx";
 import { Dialog } from "./Dialog.tsx";
 import { Files } from "./Files.tsx";
 import { ImportPanel } from "./ImportPanel.tsx";
@@ -9,35 +10,47 @@ import { JobBar } from "./JobBar.tsx";
 import { KeepNotice } from "./KeepNotice.tsx";
 import { LockMark } from "./LockMark.tsx";
 import { whereIs, type OpenVault } from "./LockedView.tsx";
-import { MaintenancePanel } from "./MaintenancePanel.tsx";
 import { Menu } from "./Menu.tsx";
+import { ReactiveToggle } from "./Reactive.tsx";
+import { Security } from "./Security.tsx";
 import type { Notify } from "./Toasts.tsx";
 import { Trash } from "./Trash.tsx";
 import { useAction } from "./actions.ts";
+import { useAutoLock } from "./autoLock.ts";
 import { useJobs, useLeaveWarning } from "./jobs.ts";
 import type { NewPhrase } from "./protocol.ts";
+import { updateVault } from "./vaultList.ts";
 
-type Page = "files" | "trash" | "import" | "maintenance";
+type Page = "files" | "trash" | "import" | "security" | "check";
 
 const PAGES: { id: Page; label: string }[] = [
   { id: "files", label: "Files" },
   { id: "trash", label: "Trash" },
   { id: "import", label: "Import" },
-  { id: "maintenance", label: "Keys and check" },
+  { id: "security", label: "Security" },
+  { id: "check", label: "Check and export" },
 ];
+
+/** For a vault that is on no list, and so has no settings. */
+const DEFAULT_AUTO_LOCK = 15;
 
 export function OpenView({
   vault,
+  reactive,
+  onReactive,
   notify,
   onLocked,
   onPhrase,
 }: {
   vault: OpenVault;
+  reactive: boolean;
+  onReactive: (on: boolean) => void;
   notify: Notify;
   onLocked: () => void;
   onPhrase: (phrase: NewPhrase) => void;
 }) {
-  const { place, entry, name } = vault;
+  const { place, entry, name, vaultId, ownsFiles } = vault;
+  const [autoLock, setAutoLock] = useState(entry?.policy.autoLockMinutes ?? DEFAULT_AUTO_LOCK);
   const [page, setPage] = useState<Page>("files");
   const jobs = useJobs();
   const [confirming, setConfirming] = useState(false);
@@ -48,6 +61,18 @@ export function OpenView({
     jobs.stopAll();
     await place.call("lock", {});
     onLocked();
+  };
+
+  useAutoLock(autoLock, jobs.current !== null, () => {
+    void locking.run(async () => {
+      await lock();
+      notify("Locked, because it was not used for a while.");
+    });
+  });
+
+  const changeAutoLock = (minutes: number) => {
+    setAutoLock(minutes);
+    if (entry) updateVault(entry.id, { policy: { ...entry.policy, autoLockMinutes: minutes } });
   };
 
   return (
@@ -70,19 +95,35 @@ export function OpenView({
           label="Menu"
           className="ghost"
           items={PAGES.map(({ id, label }) => ({ label, current: id === page, run: () => setPage(id) }))}
+          footer={<ReactiveToggle on={reactive} onChange={onReactive} />}
         >
           Menu
         </Menu>
       </header>
 
       <main>
+        {!ownsFiles && (
+          <p className="notice bad" role="alert">
+            The files in this place belong to another vault than the one that is open, or there are none. If a key
+            backup was restored here, it was probably the wrong place.
+          </p>
+        )}
         {page === "files" && place.found.home === "browser" && <KeepNotice />}
-        {page === "files" && <Files place={place} jobs={jobs} notify={notify} onCheck={() => setPage("maintenance")} />}
+        {page === "files" && <Files place={place} jobs={jobs} notify={notify} onCheck={() => setPage("check")} />}
         {page === "trash" && <Trash place={place} notify={notify} />}
         {page === "import" && <ImportPanel place={place} jobs={jobs} notify={notify} />}
-        {page === "maintenance" && (
-          <MaintenancePanel place={place} jobs={jobs} onRecoveryPhrase={onPhrase} notify={notify} />
+        {page === "security" && (
+          <Security
+            place={place}
+            vaultId={vaultId}
+            reactive={reactive}
+            notify={notify}
+            onPhrase={onPhrase}
+            autoLock={autoLock}
+            onAutoLock={changeAutoLock}
+          />
         )}
+        {page === "check" && <CheckExport place={place} jobs={jobs} notify={notify} />}
       </main>
 
       <JobBar jobs={jobs} />

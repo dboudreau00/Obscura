@@ -65,6 +65,8 @@ export function App() {
           <OpenView
             key={vault.place.found.session}
             vault={vault}
+            reactive={reactive}
+            onReactive={setReactive}
             notify={notify}
             onLocked={onLocked}
             onPhrase={(next) => setPhrase({ ...next, replaces: true })}

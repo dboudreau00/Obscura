@@ -332,6 +332,32 @@ describe("changing keys more than once", () => {
   });
 });
 
+describe("a forgotten password", () => {
+  it("is replaced with the phrase as proof, and everything else goes on working", async () => {
+    const backend = new MemoryBackend();
+    const { vault, recoveryCode } = await Vault.create(backend, PASSWORD, { argon2: FAST_ARGON2 });
+    const prf = new Uint8Array(32).fill(7);
+    await vault.addPasskey(prf, "credential");
+    vault.lock();
+
+    const opened = await Vault.unlockWithRecovery(backend, recoveryCode);
+    await opened.resetPassword(recoveryCode, "a new one", { params: FAST_ARGON2 });
+    assert.deepEqual([await opens(backend, PASSWORD), await opens(backend, "a new one")], [false, true]);
+    await Vault.unlockWithRecovery(backend, recoveryCode);
+    const manifest = await Vault.readManifest(backend);
+    assert.equal(manifest.keyWraps.filter((wrap) => wrap.type === "password").length, 1);
+    unlockWithPasskey(manifest.keyWraps.find((wrap) => wrap.type === "passkey")!, manifest.vaultId, prf);
+  });
+
+  it("is not replaced for the phrase of another vault, whoever has this one open", async () => {
+    const backend = new MemoryBackend();
+    const { vault } = await Vault.create(backend, PASSWORD, { argon2: FAST_ARGON2 });
+    const other = await Vault.create(new MemoryBackend(), PASSWORD, { argon2: FAST_ARGON2 });
+    await assert.rejects(() => vault.resetPassword(other.recoveryCode, "a new one", { params: FAST_ARGON2 }), UnlockError);
+    assert.equal(await opens(backend, PASSWORD), true);
+  });
+});
+
 describe("restoring a key backup", () => {
   it("brings a vault back whose vault file is gone or damaged", async () => {
     for (const spoil of [
