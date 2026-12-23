@@ -12,67 +12,12 @@ using Obscura.Vectors;
 // specification rather than by porting either, is the closest available check that the specification
 // is what both of them actually implement.
 
-// `--emit-interop <dir>` writes a real vault to disk and exits.
-//
-// The vectors below prove this implementation reproduces the reference's output. They cannot prove
-// the reverse direction — that something *this* implementation wrote is readable elsewhere — because
-// the fixtures were all produced by the reference. So the interop check runs the other way: emit a
-// vault here, open it with the TypeScript implementation, and read the files back.
-if (args.Length >= 2 && args[0] == "--emit-interop")
-{
-    var target = args[1];
-    Directory.CreateDirectory(target);
-    var emitted = Vault.Create(new FileSystemBackend(target), "correct horse battery staple", new Argon2Profile(1024, 1, 1));
-    emitted.Vault.WriteFile("notes.txt", Enc.Utf8("written by the C# desktop implementation"));
-    emitted.Vault.MkdirP("Photos/2026");
-    emitted.Vault.WriteFile("Photos/2026/pattern.bin", Enumerable.Range(0, 5000).Select(i => (byte)((i * 37 + 11) & 0xff)).ToArray());
-    emitted.Vault.WriteFile("Photos/2026/写真.heic", Enc.Utf8("unicode filename, unicode content — 日本語"));
-
-    // The phrase is deliberately not printed. It would be the one line in this repository that
-    // writes recovery material to stdout, and the secret-scanner in tools/verify.ps1 is right to
-    // refuse it — a guard with an exception carved out of it for "just the test tool" is how the
-    // real one gets added later.
-    //
-    // Nothing is lost: the other implementations open this vault with the password, and that the
-    // phrase agrees across all three is already pinned by vectors/mnemonic.json.
-    // The fingerprint is derived here rather than inside the WriteLine. It is a non-secret check
-    // value either way, but a logging call with a recovery secret syntactically inside it is the
-    // shape the scanner looks for — and it is right to, so the call is written so that what it
-    // prints is plainly a fingerprint and nothing else.
-    var emittedFingerprint = RecoveryPhrase.Fingerprint(emitted.RecoverySecret);
-    // A sealed key backup alongside it, at test cost. The interop check then proves the seal is a
-    // cross-implementation format and not three separate ones that happen to share a name.
-    File.WriteAllText(
-        Path.Combine(target, "sealed-key-backup.json"),
-        VaultExporter.SealedKeyBackup(emitted.Vault, passphrase: "seal me", profile: new Argon2Profile(1024, 1, 1)));
-
-    Console.WriteLine($"emitted {emitted.Vault.VaultId} (check value {emittedFingerprint})");
-    return 0;
-}
-
-// `--read-interop <dir>` closes the loop: open a folder another implementation has written into and
-// read what it left. Together with `--emit-interop` this exercises both directions with a real vault
-// on a real disk rather than with a fixture either side generated.
-if (args.Length >= 2 && args[0] == "--read-interop")
-{
-    var vault = Vault.UnlockWithPassword(new FileSystemBackend(args[1]), "correct horse battery staple")
-        ?? throw new ObscuraException("could not unlock the interop vault");
-    Console.WriteLine($"unlocked        : {vault.VaultId}");
-    Console.WriteLine($"Photos/2026     : {string.Join(", ", vault.List("Photos/2026").Select(e => e.Name))}");
-    Console.WriteLine($"from TypeScript : {Enc.FromUtf8(vault.ReadFile("Photos/2026/from-typescript.txt"))}");
-    Console.WriteLine($"from Kotlin     : {(vault.Exists("Photos/2026/from-kotlin.txt") ? Enc.FromUtf8(vault.ReadFile("Photos/2026/from-kotlin.txt")) : "(not written)")}");
-
-    // The sealed backup, opened here. Whoever wrote it last — this implementation on the way out,
-    // or another on the way through — the manifest must come back byte-identical.
-    var sealedPath = Path.Combine(args[1], "sealed-key-backup.json");
-    if (File.Exists(sealedPath))
-    {
-        var recovered = VaultExporter.OpenKeyBackup(File.ReadAllText(sealedPath), passphrase: "seal me");
-        var manifest = VaultManifest.Parse(recovered);
-        Console.WriteLine($"sealed backup   : opened, vault {manifest.VaultId}");
-    }
-    return 0;
-}
+// `--emit-interop <dir>` and `--read-interop <dir>` are the first and the last leg of the live interop check
+// (tools/interop.mjs): one vault folder that all three implementations write into and read from in turn. The
+// vectors prove that this implementation reproduces what the reference wrote. They cannot prove that something
+// written here is readable elsewhere, because the reference wrote all of them.
+if (args.Length >= 2 && args[0] == "--emit-interop") return Interop.Emit(args[1]);
+if (args.Length >= 2 && args[0] == "--read-interop") return Interop.Read(args[1]);
 
 var vectorDir = args.Length > 0
     ? args[0]
