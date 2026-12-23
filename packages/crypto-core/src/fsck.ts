@@ -15,11 +15,15 @@
  * whether it decrypts at all, and `deep` answers that at the cost of downloading everything.
  */
 
-import { IntegrityError } from "./errors.ts";
+import { ciphertextSizeOf } from "./content.ts";
+import { FormatError, IntegrityError, LockedError, NotFoundError, ObscuraError } from "./errors.ts";
 import { directoryPath, isOrphanedShortName, kindOf, ROOT_DIR_ID } from "./names.ts";
-import { MANIFEST_PATH as MANIFEST_OBJECT, type Vault } from "./vault.ts";
+import type { StoredObject } from "./types.ts";
+import { MANIFEST_PATH, OBJECTS_PREFIX, Vault } from "./vault.ts";
 
 export type FindingKind =
+  /** The vault file is missing or damaged in storage, while this session still has it in memory. */
+  | "missing-manifest"
   /** An object under a directory prefix whose name will not decrypt with this vault's key. */
   | "undecryptable-name"
   /** A directory pointer whose target directory has no marker — the subtree is unreachable. */
@@ -71,6 +75,24 @@ export interface FsckOptions {
    */
   deep?: boolean;
   onProgress?: (checked: number, path: string) => void;
+  /** Stop between files. A deep check of a large vault takes hours. */
+  signal?: { aborted: boolean };
+}
+
+/** Files that operating systems drop into any folder they show. Not ours, and not a problem. */
+const SYSTEM_FILES = new Set([".ds_store", "desktop.ini", "thumbs.db"]);
+
+function isSystemFile(objectPath: string): boolean {
+  return SYSTEM_FILES.has(objectPath.slice(objectPath.lastIndexOf("/") + 1).toLowerCase());
+}
+
+/**
+ * True for errors that say something about the object. Anything else says that the storage did not answer,
+ * and reporting that as a damaged file would be a false alarm about someone's photos.
+ */
+function isAboutTheObject(error: unknown): boolean {
+  if (error instanceof LockedError) return false;
+  return error instanceof IntegrityError || error instanceof FormatError || error instanceof NotFoundError;
 }
 
 /**
@@ -85,6 +107,18 @@ export async function fsck(vault: Vault, options: FsckOptions = {}): Promise<Fsc
   let checkedFiles = 0;
   let totalCiphertextBytes = 0;
 
+  const stored = await Vault.inspect(vault.backend);
+  if (stored.state !== "vault") {
+    findings.push({
+      kind: "missing-manifest",
+      objectPath: MANIFEST_PATH,
+      detail:
+        "The vault file is missing or damaged. Without it the vault cannot be unlocked again. " +
+        "It is still open here, so it can be written back now.",
+      repairable: stored.state !== "newer",
+    });
+  }
+
   // Directory ids reachable from the root, and the virtual path each was reached by.
   const reachable = new Map<string, string>([[ROOT_DIR_ID, ""]]);
   const queue: string[] = [ROOT_DIR_ID];
@@ -93,61 +127,55 @@ export async function fsck(vault: Vault, options: FsckOptions = {}): Promise<Fsc
     const dirId = queue.shift() as string;
     const virtualDir = reachable.get(dirId) ?? "";
     const prefix = `${directoryPath(vault.masterKey.macKey, dirId)}/`;
-
     const marker = `${prefix}.dir`;
-    accountedFor.add(marker);
-    if (!(await vault.backend.stat(marker))) {
+    const objects: StoredObject[] = vault.backend.listObjects
+      ? await vault.backend.listObjects(prefix)
+      : (await vault.backend.list(prefix)).map((path) => ({ path }));
+
+    if (!objects.some((object) => object.path === marker)) {
       findings.push({
         kind: "dangling-directory",
         objectPath: marker,
         vaultPath: virtualDir || "/",
-        detail:
-          "directory marker is missing; the folder still lists but an empty one is " +
-          "indistinguishable from a deleted one",
+        detail: "The folder has lost its marker. The files in it are fine.",
         repairable: true,
       });
     }
 
-    for (const objectPath of await vault.backend.list(prefix)) {
+    for (const { path: objectPath, size: listedSize } of objects) {
+      if (options.signal?.aborted) throw new ObscuraError("The check was stopped.");
       accountedFor.add(objectPath);
+      if (objectPath === marker || isSystemFile(objectPath)) continue;
       const storedName = objectPath.slice(prefix.length);
-      if (storedName === ".dir") continue;
 
       const kind = kindOf(storedName);
       if (kind === null) {
-        if (isOrphanedShortName(storedName)) {
-          findings.push({
-            kind: "unreachable-long-name",
-            objectPath,
-            detail:
-              "a file whose name was too long for the backend, written by a build that aliased it " +
-              "to a hash and never recorded the real name. The contents are intact and decrypt " +
-              "normally, but no listing can find it and an export will silently leave it out. " +
-              "Recover it by reading this object directly; names are now capped at write time so " +
-              "nothing new lands here.",
-            repairable: false,
-          });
-          continue;
-        }
-        findings.push({
-          kind: "stray-object",
-          objectPath,
-          detail: `unrecognised object name "${storedName}" — neither .obs nor .obsd nor a marker`,
-          repairable: false,
-        });
+        findings.push(
+          isOrphanedShortName(storedName)
+            ? {
+                kind: "unreachable-long-name",
+                objectPath,
+                detail:
+                  "A file whose name was too long, written by an early version that did not keep the real name. " +
+                  "The contents are intact, but no listing can find it and an export will silently leave it out.",
+                repairable: false,
+              }
+            : { kind: "stray-object", objectPath, detail: "Not a vault file.", repairable: false },
+        );
         continue;
       }
 
       let name: string;
       try {
         name = vault.decryptStoredName(dirId, storedName);
-      } catch {
+      } catch (error) {
+        if (!isAboutTheObject(error)) throw error;
         findings.push({
           kind: "undecryptable-name",
           objectPath,
           detail:
-            "the name will not decrypt with this vault's key — it belongs to a different vault, " +
-            "or the object was written into the wrong folder",
+            "The name does not decrypt. This is usually a conflict copy made by a sync tool, with the original " +
+            "still in its place. It can also belong to another vault.",
           repairable: false,
         });
         continue;
@@ -157,17 +185,20 @@ export async function fsck(vault: Vault, options: FsckOptions = {}): Promise<Fsc
 
       if (kind === "directory") {
         try {
-          const childId = await vault.readDirectoryPointer(dirId, name);
+          const childId = await vault.readPointerAt(objectPath);
           if (!reachable.has(childId)) {
             reachable.set(childId, vaultPath);
             queue.push(childId);
           }
-        } catch {
+        } catch (error) {
+          if (!isAboutTheObject(error)) throw error;
           findings.push({
             kind: "dangling-directory",
             objectPath,
             vaultPath,
-            detail: "directory pointer will not decrypt, so the subtree beneath it is unreachable",
+            detail:
+              "The folder cannot be opened, because the record that says where its files are is damaged. " +
+              "The files are still stored.",
             repairable: false,
           });
         }
@@ -177,34 +208,29 @@ export async function fsck(vault: Vault, options: FsckOptions = {}): Promise<Fsc
       checkedFiles++;
       options.onProgress?.(checkedFiles, vaultPath);
 
-      const stat = await vault.backend.stat(objectPath);
-      if (stat) totalCiphertextBytes += stat.size;
-
       try {
-        const header = await vault.headerOf(vaultPath);
-        const expected = vault.ciphertextSizeFor(header.plaintextSize, header.chunkSize);
-        if (stat && stat.size !== expected) {
+        const header = await vault.headerAt(objectPath);
+        const size = listedSize ?? (await vault.backend.stat(objectPath))?.size;
+        const expected = ciphertextSizeOf(header.plaintextSize, header.chunkSize);
+        totalCiphertextBytes += size ?? 0;
+        if (size !== undefined && size !== expected) {
           findings.push({
             kind: "size-mismatch",
             objectPath,
             vaultPath,
-            detail: `stored ${stat.size} bytes, header says it should be ${expected} — truncated or partially written`,
+            detail: `The file was cut short or only partly written: ${size} bytes are stored and ${expected} are expected.`,
             repairable: false,
           });
           continue;
         }
-        if (options.deep) await vault.readFile(vaultPath);
+        if (options.deep) await vault.verifyAt(objectPath);
       } catch (error) {
+        if (!isAboutTheObject(error)) throw error;
         findings.push({
           kind: "unreadable-file",
           objectPath,
           vaultPath,
-          detail:
-            error instanceof IntegrityError
-              ? "content failed authentication — corrupted, truncated, or from another vault"
-              : error instanceof Error
-                ? error.message
-                : "unreadable",
+          detail: "The contents do not decrypt: the file is damaged, cut short, or from another vault.",
           repairable: false,
         });
       }
@@ -212,22 +238,23 @@ export async function fsck(vault: Vault, options: FsckOptions = {}): Promise<Fsc
   }
 
   // Anything the walk never touched is unreferenced. It may be recoverable data — the residue of an
-  // interrupted move — or dead weight paying for storage. Reported, never deleted.
-  const everything = await vault.backend.list("");
+  // interrupted move — or dead weight paying for storage. Reported, never deleted. Only the vault's own
+  // corner of the folder counts: people keep other things beside a vault.
+  const everything = await vault.backend.list(OBJECTS_PREFIX);
   for (const objectPath of everything) {
-    if (accountedFor.has(objectPath) || objectPath === MANIFEST_OBJECT) continue;
+    if (accountedFor.has(objectPath) || isSystemFile(objectPath)) continue;
     findings.push({
       kind: "orphaned-directory",
       objectPath,
       detail:
-        "object is not referenced from any directory reachable from the root — possibly the " +
-        "residue of an interrupted upload or move",
+        "No folder leads to this object. It may be left over from an interrupted upload or move, or belong to " +
+        "a folder whose record was lost.",
       repairable: false,
     });
   }
 
   return {
-    checkedObjects: everything.length,
+    checkedObjects: everything.length + (stored.state === "vault" ? 1 : 0),
     checkedFiles,
     directories: reachable.size,
     totalCiphertextBytes,
@@ -239,9 +266,9 @@ export async function fsck(vault: Vault, options: FsckOptions = {}): Promise<Fsc
 /**
  * Apply the repairs that are unambiguously safe.
  *
- * Only one class qualifies today: recreating a missing directory marker, which adds an object and
- * destroys nothing. Everything else in a `FsckReport` needs a human to decide, and pretending
- * otherwise is how a repair tool eats a vault.
+ * Two qualify: recreating a missing directory marker, and writing the vault file back while the vault is
+ * still open. Both add an object and destroy nothing. Everything else in a `FsckReport` needs a human to
+ * decide, and pretending otherwise is how a repair tool eats a vault.
  */
 export async function repair(
   vault: Vault,
@@ -251,14 +278,16 @@ export async function repair(
   const skipped: Finding[] = [];
 
   for (const finding of report.findings) {
-    if (!finding.repairable || finding.kind !== "dangling-directory") {
+    if (!finding.repairable) {
       skipped.push(finding);
       continue;
     }
     try {
-      await vault.ensureDirectoryMarker(finding.vaultPath === "/" ? "" : (finding.vaultPath ?? ""));
+      if (finding.kind === "missing-manifest") await Vault.restoreManifest(vault.backend, vault.manifest);
+      else await vault.ensureDirectoryMarker(finding.vaultPath ?? "");
       repaired.push(finding);
-    } catch {
+    } catch (error) {
+      if (error instanceof LockedError) throw error;
       skipped.push(finding);
     }
   }
@@ -267,13 +296,12 @@ export async function repair(
 
 /** Human-readable summary, for a CLI or a status panel. */
 export function describeReport(report: FsckReport): string {
-  if (report.healthy) {
-    return `Vault is healthy — ${report.checkedFiles} file(s) across ${report.directories} folder(s), ${report.totalCiphertextBytes} ciphertext bytes.`;
-  }
+  const scope = `${report.checkedFiles} file(s) in ${report.directories} folder(s) checked`;
+  if (report.healthy) return `No problems found. ${scope}.`;
   const byKind = new Map<FindingKind, number>();
   for (const finding of report.findings) {
     byKind.set(finding.kind, (byKind.get(finding.kind) ?? 0) + 1);
   }
   const parts = [...byKind.entries()].map(([kind, count]) => `${count} ${kind}`);
-  return `Vault has ${report.findings.length} issue(s): ${parts.join(", ")}.`;
+  return `${report.findings.length} problem(s) found: ${parts.join(", ")}. ${scope}.`;
 }

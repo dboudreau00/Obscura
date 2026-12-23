@@ -156,7 +156,7 @@ export function assertArgon2Params(params: Argon2Params, label: string): Argon2P
   const check = (value: unknown, name: string, min: number, max: number): void => {
     if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
       throw new RangeError(
-        `${label} declares an out-of-range Argon2 ${name}: ${String(value)} (allowed ${min}–${max})`,
+        `${label} declares an out-of-range Argon2 ${name}: ${String(value)} (allowed ${min} to ${max})`,
       );
     }
   };
@@ -183,17 +183,50 @@ export interface DirEntry {
   /** Name as stored in the backend, including the `.obs` suffix. */
   storedName: string;
   kind: "file" | "directory";
+  /** Plaintext size in bytes. Absent for folders, and when the backend does not list sizes. */
+  size?: number;
+  /** When the storage last changed the object, in epoch milliseconds. The format itself keeps no dates. */
+  modifiedAt?: number;
 }
 
-/** A storage target. Anything that can do these five operations can back a bucket. */
+/** One stored object as a backend lists it. */
+export interface StoredObject {
+  path: string;
+  /** Stored size in bytes, which is the ciphertext size. */
+  size?: number;
+  /** Epoch milliseconds. */
+  modifiedAt?: number;
+}
+
+/**
+ * A storage target. Anything that can do these five operations can back a vault.
+ *
+ * What every implementation owes its callers, checked by one conformance suite in `test/backends.test.ts`:
+ *
+ *  - **Absent and failed are different answers.** `stat` gives `null` and `get` throws `NotFoundError` only
+ *    when the object is known not to be there. Anything else that goes wrong throws something else. A vault
+ *    is created when its manifest is absent, so "could not tell" read as "absent" destroys a vault.
+ *  - **`put` is all or nothing.** The old object or the new one, never half of either, and on disk rather
+ *    than in a cache by the time the promise resolves.
+ *  - **A storage root that is gone is an error** (`StorageUnavailableError`), never an empty listing, and it
+ *    is never created again on the side.
+ */
 export interface StorageBackend {
   readonly kind: string;
   put(path: string, data: Uint8Array): Promise<void>;
   /** `range` is an inclusive byte range over the stored object. */
   get(path: string, range?: { start: number; end: number }): Promise<Uint8Array>;
+  /**
+   * Every object below `prefix`, at any depth, as full paths. `prefix` is `""` for the whole store or ends
+   * in a slash. Leftovers of an interrupted `put` are not listed.
+   */
   list(prefix: string): Promise<string[]>;
+  /** Succeeds when the object was not there in the first place. */
   delete(path: string): Promise<void>;
   stat(path: string): Promise<{ size: number } | null>;
+
+  /** Optional: the same as `list` with sizes and dates, where the store has them at no extra cost. */
+  listObjects?(prefix: string): Promise<StoredObject[]>;
 
   /**
    * Optional: relocate an object without moving its bytes.

@@ -55,9 +55,10 @@ export interface ExportSummary {
 
 export interface TrashEntry {
   id: string;
-  originalPath: string;
+  /** Null when the record of where it was is lost. The file itself is intact. */
+  originalPath: string | null;
   size: number;
-  deletedAt: string;
+  deletedAt: string | null;
 }
 
 export interface KeyWrapSummary {

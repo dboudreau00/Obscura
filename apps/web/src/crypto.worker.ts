@@ -275,19 +275,21 @@ async function handle(request: Request): Promise<{ result: unknown; transfer?: T
       // the user's because it has a real cost: a phrase-sealed backup is unrecoverable without the
       // phrase, which is exactly the situation the backup exists for.
       const active = requireVault();
+      // The keys as they are stored now. A copy from when the vault was unlocked would seal an old password.
+      const manifest = await active.refreshManifest();
       if (request.protection === "phrase") {
         const secret = phraseToSecret(request.phrase ?? "");
         try {
-          return { result: { text: createKeyBackup(active.manifest, { recoverySecret: secret }) } };
+          return { result: { text: createKeyBackup(manifest, { recoverySecret: secret }) } };
         } finally {
           secret.fill(0);
         }
       }
       if (request.protection === "password") {
         if (!request.passphrase) throw new Error("a passphrase is required to seal the backup");
-        return { result: { text: createKeyBackup(active.manifest, { passphrase: request.passphrase }) } };
+        return { result: { text: createKeyBackup(manifest, { passphrase: request.passphrase }) } };
       }
-      return { result: { text: createKeyBackup(active.manifest) } };
+      return { result: { text: createKeyBackup(manifest) } };
     }
 
     case "unlockWithPasskey": {
@@ -329,8 +331,8 @@ async function handle(request: Request): Promise<{ result: unknown; transfer?: T
     }
 
     case "upload": {
-      await requireVault().writeFile(request.path, new Uint8Array(request.data));
-      return { result: { path: request.path } };
+      const path = await requireVault().writeFile(request.path, new Uint8Array(request.data), "rename");
+      return { result: { path } };
     }
 
     case "download": {
@@ -361,33 +363,34 @@ async function handle(request: Request): Promise<{ result: unknown; transfer?: T
       return { result: await emptyTrash(requireVault()) };
 
     case "listWraps":
-      return { result: { wraps: summariseWraps(requireVault().manifest) } };
+      return { result: { wraps: summariseWraps(await requireVault().refreshManifest()) } };
 
     case "changePassword": {
-      const active = requireVault();
       // changePassword re-verifies the current password itself; an unlocked handle is not proof of
       // knowing it, and this session may have been opened by a passkey.
-      const updated = changePassword(active.manifest, request.current, request.next);
-      await active.writeManifest(updated);
+      await requireVault().updateManifest((stored) => changePassword(stored, request.current, request.next));
       return { result: { ok: true } };
     }
 
     case "rotateRecovery": {
       const active = requireVault();
-      const rotated = rotateRecoveryCode(active.manifest, active.masterKey);
-      await active.writeManifest(rotated.manifest);
+      let secret = new Uint8Array(0) as Uint8Array;
+      await active.updateManifest((stored) => {
+        const rotated = rotateRecoveryCode(stored, active.masterKey);
+        secret = rotated.recoverySecret;
+        return rotated.manifest;
+      });
       return {
         result: {
-          recoveryPhrase: secretToPhrase(rotated.recoverySecret),
-          recoveryCode: toRecoveryCode(rotated.recoverySecret),
-          fingerprint: phraseFingerprint(rotated.recoverySecret),
+          recoveryPhrase: secretToPhrase(secret),
+          recoveryCode: toRecoveryCode(secret),
+          fingerprint: phraseFingerprint(secret),
         },
       };
     }
 
     case "revokeWrap": {
-      const active = requireVault();
-      await active.writeManifest(removeWrap(active.manifest, request.wrapId));
+      await requireVault().updateManifest((stored) => removeWrap(stored, request.wrapId));
       return { result: { ok: true } };
     }
 
@@ -478,8 +481,7 @@ async function handle(request: Request): Promise<{ result: unknown; transfer?: T
 
         try {
           const bytes = await client.downloadItem(item);
-          const path = pickedItemPath(item);
-          await active.writeFile(path, bytes);
+          const path = await active.writeFile(pickedItemPath(item), bytes, "rename");
           const record: ImportedItem = {
             vaultPath: path,
             archivePath: `picker/${item.id}`,

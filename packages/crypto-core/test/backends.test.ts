@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { join, parse } from "node:path";
+import { after, describe, it, mock } from "node:test";
 
 import {
   GoogleDriveBackend,
   MemoryBackend,
+  NotFoundError,
+  StorageUnavailableError,
   Vault,
+  maxNameBytes,
   randomBytes,
   type StorageBackend,
 } from "../src/index.ts";
@@ -73,6 +76,30 @@ function conformanceSuite(name: string, create: () => Promise<StorageBackend>) {
       );
     });
 
+    it("lists the whole store from the top, at any depth", async () => {
+      // One folder deep was enough for browsing, so a backend that stopped there looked fine, and the
+      // integrity check that starts from here called a vault with lost files healthy.
+      const backend = await create();
+      const paths = ["d/AA/one/a.obs", "d/AA/one/b.obs", "d/BB/two/c.obs", "vault.obscura.json"];
+      for (const path of paths) await backend.put(path, randomBytes(10));
+      assert.deepEqual((await backend.list("")).sort(), paths);
+      assert.deepEqual((await backend.list("d/")).sort(), paths.slice(0, 3));
+      assert.deepEqual(await backend.list("d/ZZ/none/"), []);
+    });
+
+    it("lists sizes that match what is stored, where it lists them at all", async () => {
+      const backend = await create();
+      if (!backend.listObjects) return;
+      await backend.put("d/AA/one/a.obs", randomBytes(10));
+      await backend.put("d/AA/one/b.obs", randomBytes(2000));
+      const listed = await backend.listObjects("d/AA/one/");
+      assert.deepEqual(
+        listed.map(({ path, size }) => ({ path, size })).sort((a, b) => (a.path < b.path ? -1 : 1)),
+        [{ path: "d/AA/one/a.obs", size: 10 }, { path: "d/AA/one/b.obs", size: 2000 }],
+      );
+      for (const { modifiedAt } of listed) assert.ok(Math.abs(Date.now() - (modifiedAt as number)) < 60_000);
+    });
+
     it("deletes, and tolerates deleting what is not there", async () => {
       const backend = await create();
       await backend.put("gone.obs", randomBytes(10));
@@ -132,6 +159,112 @@ describe("LocalFsBackend hardening", () => {
     // Decrypted names are attacker-influenced in a hostile vault; traversal must fail loudly.
     await assert.rejects(() => backend.put("../escaped.obs", new Uint8Array([1])), /escapes/);
     await assert.rejects(() => backend.get("../../etc/passwd"), /escapes/);
+  });
+
+  async function folder() {
+    const dir = await mkdtemp(join(tmpdir(), "obscura-fs-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    return { dir, backend: new LocalFsBackend(dir) };
+  }
+
+  it("works at the root of a drive", async () => {
+    // Only looks. A USB stick is the usual case, and every path on it used to count as an escape.
+    const root = new LocalFsBackend(parse(process.cwd()).root);
+    assert.equal(await root.stat("obscura-test-no-such-object.obs"), null);
+    await assert.rejects(() => root.get("obscura-test-no-such-object.obs"), NotFoundError);
+  });
+
+  it("says that the folder is gone, and does not bring it back", async () => {
+    const { dir, backend } = await folder();
+    const { vault } = await Vault.create(backend, "pw", { argon2: FAST_ARGON2 });
+    await vault.writeFile("a.txt", randomBytes(5));
+    await rm(dir, { recursive: true });
+    for (const [name, call] of [
+      ["put", () => backend.put("d/AA/x.obs", randomBytes(1))],
+      ["get", () => backend.get("vault.obscura.json")],
+      ["stat", () => backend.stat("vault.obscura.json")],
+      ["list", () => backend.list("")],
+      ["delete", () => backend.delete("d/AA/x.obs")],
+      ["move", () => backend.move("a", "b")],
+      ["inspect", () => Vault.inspect(backend)],
+      ["create", () => Vault.create(backend, "pw", { argon2: FAST_ARGON2 })],
+      ["vault list", () => vault.list("")],
+      ["vault write", () => vault.writeFile("b.txt", randomBytes(5))],
+    ] as Array<[string, () => Promise<unknown>]>) {
+      await assert.rejects(call, StorageUnavailableError, name);
+    }
+    await assert.rejects(() => readdir(dir), { code: "ENOENT" });
+  });
+
+  it("does not answer 'absent' for something it could not look at", async () => {
+    const { dir } = await folder();
+    // A path with a NUL cannot be looked up at all, which stands in for any failure that is not "missing".
+    await assert.rejects(() => new LocalFsBackend(dir).stat("bad\0name.obs"), (error: unknown) => !(error instanceof NotFoundError));
+  });
+
+  it("flushes the bytes to disk before the rename makes them visible", async () => {
+    const { dir, backend } = await folder();
+    const probe = await open(join(dir, "probe"), "w");
+    const handles = Object.getPrototypeOf(probe) as { sync: () => Promise<void> };
+    await probe.close();
+    const visibleAtSync: string[][] = [];
+    const original = handles.sync;
+    const spy = mock.method(handles, "sync", async function (this: unknown) {
+      visibleAtSync.push((await readdir(dir)).filter((name) => name.endsWith(".obs")));
+      return original.call(this);
+    });
+    try {
+      await backend.put("a.obs", randomBytes(10));
+    } finally {
+      spy.mock.restore();
+    }
+    assert.deepEqual(visibleAtSync, [[]], "one flush, while the object was not there yet");
+    assert.ok(await backend.stat("a.obs"));
+  });
+
+  it("stores the longest name the format allows", async () => {
+    const { dir, backend } = await folder();
+    const { vault } = await Vault.create(backend, "pw", { argon2: FAST_ARGON2 });
+    const name = "n".repeat(maxNameBytes("file"));
+    await vault.writeFile(name, randomBytes(5));
+    assert.deepEqual((await vault.list("")).map((entry) => entry.name), [name]);
+    assert.ok(dir);
+  });
+
+  it("does not list what an interrupted write left behind, in any implementation's spelling", async () => {
+    const { dir, backend } = await folder();
+    await mkdir(join(dir, "d", "AA"), { recursive: true });
+    for (const name of [".tmp-abc.tmp", "xyz.obs.tmp"]) await writeFile(join(dir, "d", "AA", name), "half");
+    await backend.put("d/AA/whole.obs", randomBytes(3));
+    assert.deepEqual(await backend.list(""), ["d/AA/whole.obs"]);
+    assert.deepEqual((await readdir(join(dir, "d", "AA"))).sort(), [".tmp-abc.tmp", "whole.obs", "xyz.obs.tmp"]);
+  });
+
+  it("leaves nothing behind when a write fails", async () => {
+    const { dir, backend } = await folder();
+    await mkdir(join(dir, "taken.obs")); // a folder in the way makes the final rename fail
+    await writeFile(join(dir, "taken.obs", "inside"), "x");
+    await assert.rejects(() => backend.put("taken.obs", randomBytes(3)));
+    assert.deepEqual(await readdir(dir), ["taken.obs"]);
+  });
+
+  it("survives many writes to one object at the same moment", async () => {
+    const { dir, backend } = await folder();
+    await Promise.all(Array.from({ length: 40 }, (_, i) => backend.put("same.obs", new Uint8Array(1000).fill(i))));
+    const stored = await backend.get("same.obs");
+    assert.equal(stored.length, 1000);
+    assert.ok(stored.every((byte) => byte === stored[0]), "bytes of two writes mixed");
+    assert.deepEqual(await readdir(dir), ["same.obs"]);
+  });
+
+  it("opens a vault someone moved to another folder", async () => {
+    const { dir, backend } = await folder();
+    const { vault } = await Vault.create(backend, "pw", { argon2: FAST_ARGON2 });
+    await vault.writeFile("Trip/a.txt", new TextEncoder().encode("a"));
+    await rename(dir, `${dir}-moved`);
+    cleanups.push(() => rm(`${dir}-moved`, { recursive: true, force: true }));
+    const moved = await Vault.unlockWithPassword(new LocalFsBackend(`${dir}-moved`), "pw");
+    assert.deepEqual((await moved.list("Trip")).map((entry) => entry.name), ["a.txt"]);
   });
 });
 

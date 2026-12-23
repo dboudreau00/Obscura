@@ -134,11 +134,12 @@ export function MaintenancePanel({ onStatus, onRecoveryPhrase, notify }: Mainten
                 <li key={entry.id}>
                   <span className="name">
                     <span className="glyph">◆</span>
-                    {entry.originalPath}
+                    {entry.originalPath ?? "Name lost"}
                   </span>
                   <span className="row" style={{ margin: 0, gap: 6 }}>
                     <span className="meta">
-                      {formatBytes(entry.size)} · {new Date(entry.deletedAt).toLocaleDateString()}
+                      {formatBytes(entry.size)}
+                      {entry.deletedAt && ` · ${new Date(entry.deletedAt).toLocaleDateString()}`}
                     </span>
                     <button
                       className="ghost"

@@ -157,8 +157,8 @@ export class BucketRegistry {
       if (location !== null) {
         if (locations.has(location)) {
           throw new ObscuraError(
-            `two buckets both store into ${location}. Separate buckets need separate locations — ` +
-              "sharing one would interleave objects that neither key can read in full.",
+            `Two buckets both store into ${location}. Separate buckets need separate locations: ` +
+              "sharing one would mix objects that neither key can read in full.",
           );
         }
         locations.add(location);

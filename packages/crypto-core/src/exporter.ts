@@ -17,11 +17,11 @@
  */
 
 import { gcm } from "@noble/ciphers/aes.js";
-import { ObscuraError } from "./errors.ts";
+import { ObscuraError, stopsTheBatch } from "./errors.ts";
 import { crc32 } from "./zip.ts";
 import { fromB64u, toB64u, utf8 } from "./encoding.ts";
 import { deriveKekFromPassword, hkdfSha256, randomBytes } from "./kdf.ts";
-import { parseManifest } from "./vault.ts";
+import { INTERNAL_DIR, parseManifest } from "./vault.ts";
 import {
   ARGON2_EXPORT,
   GCM_NONCE_LEN,
@@ -314,7 +314,10 @@ export function sanitiseEntryName(name: string): string {
 
 /** The subset of {@link Vault} an export needs. Kept structural so tests can drive it directly. */
 export interface ExportableVault {
-  list(path?: string): Promise<{ name: string; kind: "file" | "directory" }[]>;
+  listDetailed(path?: string): Promise<{
+    entries: { name: string; kind: "file" | "directory" }[];
+    unreadable: string[];
+  }>;
   readFile(path: string): Promise<Uint8Array>;
 }
 
@@ -346,24 +349,26 @@ export interface ExportSummary {
   directories: number;
   bytes: number;
   archiveBytes: number;
-  /** Files that could not be decrypted, with the reason. An export must not stop at the first one. */
+  /**
+   * What did not make it, with the reason: files that do not decrypt, folders that do not open, and stored
+   * names that cannot be read. An export must not stop at the first one.
+   */
   failures: { path: string; reason: string }[];
 }
 
-/**
- * Vault internals, which are bookkeeping rather than user data.
- *
- * Exporting `.obscura` would put the *trash* — files the user deliberately deleted — into an
- * archive they are likely to hand to someone else. That is a privacy bug, not a completeness win.
- */
-const INTERNAL_DIR = ".obscura";
+/** What the person reading an export summary needs to know about a name that does not decrypt. */
+const UNREADABLE_NAME = "the name does not decrypt; usually a conflict copy made by a sync tool";
 
 /**
  * Decrypt a whole vault into a ZIP.
  *
  * Failures are collected rather than thrown: an export is most often reached for when something is
  * already wrong, and one unreadable file must not cost the user the other nine hundred. The summary
- * says exactly which ones did not make it.
+ * says exactly which ones did not make it. The export does stop when the vault is locked or its storage
+ * goes away, because then nothing after that point would make it either.
+ *
+ * The vault's own `.obscura` folder is left out. It holds the trash, and files the user deliberately
+ * deleted do not belong in an archive they are likely to hand to someone else.
  */
 export async function exportVault(
   vault: ExportableVault,
@@ -380,9 +385,23 @@ export async function exportVault(
   };
   const prefix = options.archivePrefix ? `${sanitiseEntryName(options.archivePrefix)}/` : "";
 
+  const fail = (path: string, error: unknown): void => {
+    if (stopsTheBatch(error)) throw error;
+    summary.failures.push({ path, reason: error instanceof Error ? error.message : "could not be read" });
+  };
+
   const walk = async (vaultPath: string): Promise<void> => {
-    const entries = await vault.list(vaultPath);
-    for (const entry of entries) {
+    let listing: Awaited<ReturnType<ExportableVault["listDetailed"]>>;
+    try {
+      listing = await vault.listDetailed(vaultPath);
+    } catch (error) {
+      fail(vaultPath || "/", error);
+      return;
+    }
+    for (const storedName of listing.unreadable) {
+      fail(vaultPath ? `${vaultPath}/${storedName}` : storedName, new ObscuraError(UNREADABLE_NAME));
+    }
+    for (const entry of listing.entries) {
       if (options.signal?.aborted) throw new ObscuraError("export cancelled");
       if (vaultPath === "" && entry.name === INTERNAL_DIR) continue;
 
@@ -398,10 +417,7 @@ export async function exportVault(
       try {
         data = await vault.readFile(childPath);
       } catch (error) {
-        summary.failures.push({
-          path: childPath,
-          reason: error instanceof Error ? error.message : "could not be decrypted",
-        });
+        fail(childPath, error);
         continue;
       }
       await writer.add(prefix + childPath, data);
@@ -467,10 +483,17 @@ export interface KeyBackupOptions {
 }
 
 const README_COMMON = [
-  "This file restores access to an Obscura vault whose manifest has been lost. It is useless " +
-    "without the encrypted files themselves, which live in your storage provider.",
+  "This file restores access to an Obscura vault whose vault file (vault.obscura.json) has been lost or " +
+    "damaged. It is useless without the encrypted files themselves, which stay where you keep the vault.",
   "It does NOT contain your files, your password, or your key in readable form.",
 ];
+
+/** What the file says about its own use. The restore screens of all three apps do exactly this. */
+const README_USE =
+  "To use it: on the unlock screen of Obscura choose \"Restore from a key backup\" and open this file. " +
+  "Obscura checks that it belongs to the vault in that place, or that the vault file there is missing, and " +
+  "puts the vault file back. Then unlock with the password or recovery phrase that was valid when this " +
+  "backup was made.";
 
 /**
  * Serialise the vault manifest for offline storage, optionally sealed.
@@ -517,8 +540,7 @@ export function createKeyBackup(manifest: VaultManifest, options: KeyBackupOptio
           "hardware allows, with nothing rate-limiting them. Store it the way you would store the " +
           "vault itself.",
         "Exporting it again with a passphrase or with your recovery phrase removes that exposure.",
-        "To use it: put this file back as the vault manifest in your storage folder, then unlock " +
-          "normally.",
+        README_USE,
       ],
     };
     return `${JSON.stringify(backup, null, 2)}\n`;
@@ -554,12 +576,12 @@ export function createKeyBackup(manifest: VaultManifest, options: KeyBackupOptio
         ...README_COMMON,
         protection === "phrase"
           ? "This copy is sealed with your 24-word recovery phrase. There is no password to guess, " +
-            "so it cannot be brute-forced — but it is only as recoverable as that phrase."
+            "so it cannot be brute-forced. It is only as recoverable as that phrase."
           : "This copy is sealed with a passphrase, deliberately expensive to test: roughly half a " +
             "gigabyte of memory and several seconds per attempt, which is what makes guessing it " +
             "impractical rather than merely slow.",
-        "To use it: open it in Obscura with the same passphrase or recovery phrase, and it will " +
-          "restore the vault manifest to your storage folder.",
+        "Obscura asks for that passphrase or phrase before it can read the file.",
+        README_USE,
       ],
     };
     return `${JSON.stringify(backup, null, 2)}\n`;
@@ -574,14 +596,14 @@ export function parseKeyBackup(text: string): KeyBackupFile {
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new ObscuraError("that file is not a key backup — it is not valid JSON");
+    throw new ObscuraError("That file is not a key backup: it is not valid JSON.");
   }
   if (typeof parsed !== "object" || parsed === null) {
-    throw new ObscuraError("that file is not a key backup");
+    throw new ObscuraError("That file is not a key backup.");
   }
   const candidate = parsed as Partial<KeyBackupFile>;
   if (candidate.format !== KEY_BACKUP_FORMAT) {
-    throw new ObscuraError("that file is not an Obscura key backup");
+    throw new ObscuraError("That file is not an Obscura key backup.");
   }
   // v1 files are unsealed and still readable: someone's disaster backup must not stop working
   // because the format learned to protect itself.
@@ -615,7 +637,7 @@ export function parseKeyBackup(text: string): KeyBackupFile {
     throw new ObscuraError("this key backup does not contain a usable vault manifest");
   }
   if (manifest.keyWraps.length === 0) {
-    throw new ObscuraError("this key backup contains no unlock methods — it cannot open anything");
+    throw new ObscuraError("This key backup contains no unlock methods, so it cannot open anything.");
   }
   // The unsealed path used to hand this manifest straight back while the sealed path validated
   // what it decrypted — the weaker file getting the weaker checking, which is backwards. An
@@ -685,7 +707,7 @@ export function openKeyBackup(
     return parseManifest(plaintext);
   } catch (error) {
     if (error instanceof ObscuraError) throw error;
-    throw new ObscuraError("could not open this key backup — wrong credential, or the file is damaged");
+    throw new ObscuraError("That did not open the key backup. The passphrase or phrase is wrong, or the file is damaged.");
   } finally {
     key.fill(0);
   }

@@ -71,7 +71,7 @@ export function changePassword(
   options: { params?: Argon2Params; label?: string } = {},
 ): VaultManifest {
   const existing = manifest.keyWraps.find((wrap) => wrap.type === "password");
-  if (!existing) throw new ObscuraError("this vault has no password to change");
+  if (!existing) throw new ObscuraError("This vault has no password to change.");
 
   // Throws UnlockError on a wrong current password.
   const masterKey = unlockWithPassword(existing, manifest.vaultId, currentPassword);
@@ -97,7 +97,7 @@ export function addPasswordWrap(
   options: { params?: Argon2Params; label?: string } = {},
 ): VaultManifest {
   if (manifest.keyWraps.some((wrap) => wrap.type === "password")) {
-    throw new ObscuraError("this vault already has a password — change it instead of adding one");
+    throw new ObscuraError("This vault already has a password. Change it instead of adding one.");
   }
   return withWraps(manifest, [
     ...manifest.keyWraps,
@@ -163,21 +163,21 @@ export function rotateRecoveryCode(
  */
 export function removeWrap(manifest: VaultManifest, wrapId: string): VaultManifest {
   const target = manifest.keyWraps.find((wrap) => wrap.id === wrapId);
-  if (!target) throw new ObscuraError(`no such key wrap: ${wrapId}`);
+  if (!target) throw new ObscuraError("That way of unlocking is not in this vault any more.");
 
   const remaining = manifest.keyWraps.filter((wrap) => wrap.id !== wrapId);
   if (remaining.length === 0) {
     throw new ObscuraError(
-      "refusing to remove the only way into this vault — add another unlock method first",
+      "This is the only way into this vault. Add another way to unlock it first.",
     );
   }
   // A passkey counts as a human credential: it is portable, backed up by the platform, and not
   // tied to one handset the way a Keystore-bound device key is. Only an all-device set is refused.
   if (remaining.every((wrap) => wrap.type === "device")) {
     throw new ObscuraError(
-      "refusing to leave this vault reachable only from device keys. A device key lives in one " +
-        "phone's secure hardware — set a password, a passkey, or a recovery code first, or losing " +
-        "that device loses the vault.",
+      "That would leave this vault reachable only from device keys. A device key lives in one phone's " +
+        "secure hardware, and losing that phone would lose the vault. Set a password, a passkey or a " +
+        "recovery phrase first.",
     );
   }
   return withWraps(manifest, remaining);

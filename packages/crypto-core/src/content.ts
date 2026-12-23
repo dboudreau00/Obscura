@@ -54,7 +54,7 @@ export function chunkCountFor(plaintextSize: number, chunkSize: number): number 
   if (count > MAX_CHUNK_COUNT) {
     throw new FormatError(
       `a ${plaintextSize}-byte file in ${chunkSize}-byte chunks needs ${count} chunks, over the ` +
-        `${MAX_CHUNK_COUNT} the nonce counter can address — use a larger chunk size`,
+        `${MAX_CHUNK_COUNT} the nonce counter can address; use a larger chunk size`,
     );
   }
   return count;
@@ -132,6 +132,10 @@ export function parseHeader(encKey: Uint8Array, vaultId: string, bytes: Uint8Arr
 
   const version = readUint16BE(bytes, 8);
   if (version !== 1) throw new FormatError(`unsupported format version ${version}`);
+  // The flags are not covered by the header's authentication, so a set bit is either damage or a feature
+  // this version does not know. Ignoring it would make the field useless to whoever needs it next.
+  const flags = readUint16BE(bytes, 10);
+  if (flags !== FLAGS) throw new FormatError(`unsupported format flags 0x${flags.toString(16)}`);
 
   const headerNonce = bytes.slice(12, 12 + GCM_NONCE_LEN);
   const hdrCipher = bytes.slice(24, HEADER_LEN);
@@ -140,7 +144,7 @@ export function parseHeader(encKey: Uint8Array, vaultId: string, bytes: Uint8Arr
   try {
     payload = gcm(encKey, headerNonce, headerAad(vaultId)).decrypt(hdrCipher);
   } catch {
-    throw new IntegrityError("file header failed authentication — wrong key, wrong vault, or tampered");
+    throw new IntegrityError("the file is damaged or belongs to another vault");
   }
 
   // payload layout: fileKey[0..32) nonceSeed[32..40) plaintextSize[40..48) chunkSize[48..52)
@@ -182,7 +186,7 @@ export function decryptChunk(header: ContentHeader, index: number, ciphertext: U
   } catch {
     // Binding index and chunkCount into the AAD means reordering, truncation, extension, and
     // cross-file transplantation all land here rather than silently producing wrong plaintext.
-    throw new IntegrityError(`chunk ${index} failed authentication`);
+    throw new IntegrityError(`the file is damaged: part ${index + 1} of ${header.chunkCount} failed its check`);
   }
 }
 
@@ -272,6 +276,9 @@ export function encryptStream(
  * This is what makes seeking work: to play from 2 minutes into a video, ask the backend for exactly
  * the covering ciphertext bytes rather than downloading the file. `skip` is how many plaintext bytes
  * to discard from the front of the decrypted result to land on the requested offset.
+ *
+ * A range that starts at or past the end of the file is empty: `end` is one before `start` and there is no
+ * chunk to read. The other two implementations answer the same way.
  */
 export function contentRange(
   plaintextStart: number,
@@ -279,6 +286,9 @@ export function contentRange(
   header: Pick<ContentHeader, "chunkSize" | "plaintextSize" | "chunkCount">,
 ): { start: number; end: number; firstChunk: number; lastChunk: number; skip: number } {
   if (plaintextStart < 0 || plaintextLength < 0) throw new FormatError("negative range");
+  if (plaintextLength === 0 || plaintextStart >= header.plaintextSize) {
+    return { start: HEADER_LEN, end: HEADER_LEN - 1, firstChunk: 0, lastChunk: -1, skip: 0 };
+  }
   const clampedEnd = Math.min(plaintextStart + plaintextLength, header.plaintextSize);
   const firstChunk = Math.floor(plaintextStart / header.chunkSize);
   const lastChunk = Math.min(

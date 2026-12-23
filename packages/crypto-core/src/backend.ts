@@ -7,15 +7,17 @@
  */
 
 import { NotFoundError } from "./errors.ts";
-import type { StorageBackend } from "./types.ts";
+import type { StorageBackend, StoredObject } from "./types.ts";
 
-/** In-memory backend. Used by the test suite and by the web console's dry-run mode. */
+/** In-memory backend. Used by the test suite and by the web console's trial mode. */
 export class MemoryBackend implements StorageBackend {
   readonly kind = "memory";
   readonly objects = new Map<string, Uint8Array>();
+  readonly #changed = new Map<string, number>();
 
   async put(path: string, data: Uint8Array): Promise<void> {
     this.objects.set(path, data.slice());
+    this.#changed.set(path, Date.now());
   }
 
   async get(path: string, range?: { start: number; end: number }): Promise<Uint8Array> {
@@ -26,13 +28,20 @@ export class MemoryBackend implements StorageBackend {
   }
 
   async list(prefix: string): Promise<string[]> {
-    const out: string[] = [];
-    for (const key of this.objects.keys()) if (key.startsWith(prefix)) out.push(key);
-    return out.sort();
+    return (await this.listObjects(prefix)).map((object) => object.path);
+  }
+
+  async listObjects(prefix: string): Promise<StoredObject[]> {
+    const out: StoredObject[] = [];
+    for (const [path, data] of this.objects) {
+      if (path.startsWith(prefix)) out.push({ path, size: data.length, modifiedAt: this.#changed.get(path) });
+    }
+    return out.sort((a, b) => (a.path < b.path ? -1 : 1));
   }
 
   async delete(path: string): Promise<void> {
     this.objects.delete(path);
+    this.#changed.delete(path);
   }
 
   async stat(path: string): Promise<{ size: number } | null> {
@@ -43,8 +52,8 @@ export class MemoryBackend implements StorageBackend {
   async move(from: string, to: string): Promise<void> {
     const object = this.objects.get(from);
     if (!object) throw new NotFoundError(`no such object: ${from}`);
-    this.objects.set(to, object);
-    this.objects.delete(from);
+    await this.put(to, object);
+    await this.delete(from);
   }
 }
 
@@ -69,7 +78,7 @@ export async function moveObject(
   const landed = await backend.stat(to);
   if (!landed || landed.size !== data.length) {
     throw new NotFoundError(
-      `move of ${from} did not land at ${to} — the original has been left in place`,
+      `move of ${from} did not land at ${to}; the original has been left in place`,
     );
   }
   await backend.delete(from);

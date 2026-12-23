@@ -209,8 +209,8 @@ export class ZipReader {
       const flags = u16(central, cursor + 8);
       if (flags & FLAG_ENCRYPTED) {
         throw new FormatError(
-          "this archive is encrypted. Obscura cannot import password-protected zip files — " +
-            "extract it first, or re-download the Takeout archive without a password.",
+          "This archive is encrypted. Obscura cannot import password-protected zip files. " +
+            "Extract it first, or download the Takeout archive again without a password.",
         );
       }
 
@@ -332,8 +332,8 @@ export class ZipReader {
     }
     if (crc32(plaintext) !== entry.crc32) {
       throw new FormatError(
-        `zip entry ${entry.name} failed its CRC check — the archive is corrupt. ` +
-          "Re-download it rather than importing damaged files.",
+        `${entry.name} failed its CRC check: the archive is damaged. ` +
+          "Download it again rather than importing damaged files.",
       );
     }
     return plaintext;

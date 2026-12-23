@@ -87,11 +87,10 @@ describe("whole-vault fixture", () => {
     assert.equal(await vault.exists("No/Such/Folder/file.txt"), false);
   });
 
-  it("maps plaintext ranges onto the same ciphertext bytes the fixture records", async () => {
+  it("reads the ranges the fixture records without fetching the whole file", async () => {
     const vault = await Vault.unlockWithPassword(loadedBackend(), fixture.password);
     for (const range of fixture.expected.ranges) {
-      const full = await vault.readFile(range.path);
-      const slice = full.subarray(range.start, range.start + range.length);
+      const slice = await vault.readRange(range.path, range.start, range.length);
       assert.equal(
         toHex(slice),
         range.hex,

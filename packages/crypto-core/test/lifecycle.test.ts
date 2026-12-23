@@ -12,7 +12,6 @@ import {
   fsck,
   listTrash,
   moveToTrash,
-  orphans,
   purgeFromTrash,
   removeWrap,
   repair,
@@ -42,10 +41,9 @@ describe("changePassword", () => {
   it("keeps the same master key, so existing files still decrypt", async () => {
     const { backend, vault } = await vaultWithFiles();
 
-    const updated = changePassword(vault.manifest, "old-password", "new-password", {
-      params: FAST_ARGON2,
-    });
-    await vault.writeManifest(updated);
+    await vault.updateManifest((stored) =>
+      changePassword(stored, "old-password", "new-password", { params: FAST_ARGON2 }),
+    );
 
     // The crucial property: a password change re-wraps, it does not re-key. If the master key
     // changed, every file in the vault would become permanently unreadable.
@@ -67,8 +65,8 @@ describe("changePassword", () => {
 
   it("stops the old password working once the new manifest is written", async () => {
     const { backend, vault } = await vaultWithFiles();
-    await vault.writeManifest(
-      changePassword(vault.manifest, "old-password", "new-password", { params: FAST_ARGON2 }),
+    await vault.updateManifest((stored) =>
+      changePassword(stored, "old-password", "new-password", { params: FAST_ARGON2 }),
     );
     await assert.rejects(() => Vault.unlockWithPassword(backend, "old-password"), UnlockError);
   });
@@ -79,8 +77,8 @@ describe("changePassword", () => {
       argon2: FAST_ARGON2,
     });
     await vault.writeFile("notes.txt", text("hello"));
-    await vault.writeManifest(
-      changePassword(vault.manifest, "old-password", "new-password", { params: FAST_ARGON2 }),
+    await vault.updateManifest((stored) =>
+      changePassword(stored, "old-password", "new-password", { params: FAST_ARGON2 }),
     );
 
     const viaRecovery = await Vault.unlockWithRecovery(backend, recoveryCode);
@@ -105,7 +103,7 @@ describe("key wrap management", () => {
     await vault.writeFile("notes.txt", text("hello"));
 
     const rotated = rotateRecoveryCode(vault.manifest, vault.masterKey);
-    await vault.writeManifest(rotated.manifest);
+    await vault.updateManifest(() => rotated.manifest);
 
     const withNew = await Vault.unlockWithRecovery(backend, rotated.recoverySecret);
     assert.equal(decoder.decode(await withNew.readFile("notes.txt")), "hello");
@@ -150,7 +148,7 @@ describe("key wrap management", () => {
   it("refuses a manifest belonging to another vault", async () => {
     const { vault } = await vaultWithFiles();
     const foreign = { ...vault.manifest, vaultId: "vlt_someone_else" };
-    await assert.rejects(() => vault.writeManifest(foreign), /different vault/);
+    await assert.rejects(() => vault.updateManifest(() => foreign), /different vault/);
   });
 });
 
@@ -175,12 +173,12 @@ describe("trash", () => {
     const entry = await moveToTrash(vault, "notes.txt");
     await vault.writeFile("notes.txt", text("something newer"));
 
-    // The suffix goes before the extension, so the restored copy still opens in the right app.
+    // The number goes before the extension, so the restored copy still opens in the right app.
     const restored = await restoreFromTrash(vault, entry.id);
-    assert.equal(restored, "notes (restored).txt");
+    assert.equal(restored, "notes (2).txt");
     // The newer file survives untouched — an undo must never eat a subsequent write.
     assert.equal(decoder.decode(await vault.readFile("notes.txt")), "something newer");
-    assert.equal(decoder.decode(await vault.readFile("notes (restored).txt")), "hello");
+    assert.equal(decoder.decode(await vault.readFile("notes (2).txt")), "hello");
   });
 
   it("lists newest first", async () => {
@@ -200,7 +198,7 @@ describe("trash", () => {
     await purgeFromTrash(vault, entry.id);
 
     assert.equal((await listTrash(vault)).length, 0);
-    await assert.rejects(() => restoreFromTrash(vault, entry.id), /no such trash entry/);
+    await assert.rejects(() => restoreFromTrash(vault, entry.id), /not in the trash/);
   });
 
   it("empties only what is older than the cutoff", async () => {
@@ -221,15 +219,6 @@ describe("trash", () => {
     assert.equal(swept.purged, 2);
     assert.equal(swept.reclaimedBytes, 5 + 7);
     assert.equal((await listTrash(vault)).length, 0);
-  });
-
-  it("finds objects orphaned by a crash between the move and the index write", async () => {
-    const { vault } = await vaultWithFiles();
-    // Simulate the crash: the object is in the trash directory but the index never learned of it.
-    await vault.moveFile("notes.txt", ".obscura/trash/trs_orphan");
-
-    const found = await orphans(vault);
-    assert.deepEqual(found, ["trs_orphan"]);
   });
 });
 

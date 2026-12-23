@@ -216,7 +216,7 @@ export function phraseToSecret(phrase: string): Uint8Array {
     // fact: the words are all real, so the mistake is which ones or in what order.
     secret.fill(0);
     throw new PhraseError(
-      "the words are all real but the phrase does not check out — one is wrong or out of order",
+      "The words are all real, but the phrase does not check out. One is wrong or out of order.",
       "checksum",
     );
   }

@@ -204,7 +204,7 @@ describe("vault export", () => {
     // would mean the one thing that is broken also costs the user everything that is not.
     const { vault } = await seededVault();
     const broken: ExportableVault = {
-      list: (path) => vault.list(path),
+      listDetailed: (path) => vault.listDetailed(path),
       readFile: async (path) => {
         if (path === "holiday/readme.md") throw new Error("chunk 0 failed authentication");
         return vault.readFile(path);
@@ -345,13 +345,13 @@ describe("key backup", () => {
     const parsed = parseKeyBackup(text);
 
     const wrongPassphrase = () => openKeyBackup(parsed, { passphrase: "not it" });
-    assert.throws(wrongPassphrase, /could not open this key backup/);
+    assert.throws(wrongPassphrase, /did not open the key backup/);
 
     const damaged = parseKeyBackup(text);
     const bytes = fromB64u(damaged.sealed!.ciphertext);
     bytes[10] ^= 0xff;
     damaged.sealed!.ciphertext = toB64u(bytes);
-    assert.throws(() => openKeyBackup(damaged, { passphrase: "seal me" }), /could not open this key backup/);
+    assert.throws(() => openKeyBackup(damaged, { passphrase: "seal me" }), /did not open the key backup/);
   });
 
   it("refuses a backup re-labelled as another vault", async () => {
@@ -363,7 +363,7 @@ describe("key backup", () => {
       createKeyBackup(created.manifest, { passphrase: "seal me", argon2: { m: 1024, t: 1, p: 1 } }),
     );
     parsed.vaultId = "vlt_somebody_elses";
-    assert.throws(() => openKeyBackup(parsed, { passphrase: "seal me" }), /could not open/);
+    assert.throws(() => openKeyBackup(parsed, { passphrase: "seal me" }), /did not open/);
   });
 
   it("still reads an unsealed v1 backup", () => {

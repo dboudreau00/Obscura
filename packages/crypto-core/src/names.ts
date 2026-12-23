@@ -86,12 +86,13 @@ export function maxNameBytes(kind: EntryKind): number {
   return Math.floor((b64uBudget * 3) / 4) - GCM_TAG_LEN;
 }
 
-export function encryptName(
-  key: MasterKeyLike,
-  dirId: string,
-  name: string,
-  kind: EntryKind = "file",
-): string {
+/**
+ * Refuse a name the vault could not store, before anything is written on its behalf.
+ *
+ * Separate from {@link encryptName} so that a path can be checked as a whole first: finding out about the
+ * last segment after the folders above it were created leaves empty folders behind.
+ */
+export function assertStorableName(name: string, kind: EntryKind = "file"): Uint8Array {
   assertUsableName(name);
 
   // Bounded here rather than shortened. Spec §7.3 describes a `.c9s`-style alias with the full name
@@ -104,12 +105,19 @@ export function encryptName(
   const nameBytes = utf8(name);
   if (nameBytes.length > limit) {
     throw new FormatError(
-      `name is too long: ${nameBytes.length} bytes, limit is ${limit}. ` +
-        "Shorten it and try again — the vault stores names encrypted, which makes them longer than " +
-        "you typed.",
+      `name is too long: ${nameBytes.length} bytes, limit is ${limit}. Shorten it and try again.`,
     );
   }
+  return nameBytes;
+}
 
+export function encryptName(
+  key: MasterKeyLike,
+  dirId: string,
+  name: string,
+  kind: EntryKind = "file",
+): string {
+  const nameBytes = assertStorableName(name, kind);
   const sealed = gcmsiv(key.filenameKey, filenameNonce(key.macKey, dirId), utf8(dirId)).encrypt(
     nameBytes,
   );
@@ -121,13 +129,13 @@ export function decryptName(key: MasterKeyLike, dirId: string, storedName: strin
   if (kind === null) throw new FormatError(`not an encrypted name: ${storedName}`);
   const body = storedName.slice(0, -suffixFor(kind).length);
 
+  // Outside the `try`: a vault that was locked in the meantime is not a damaged name.
+  const cipher = gcmsiv(key.filenameKey, filenameNonce(key.macKey, dirId), utf8(dirId));
   let name: string;
   try {
-    name = fromUtf8(
-      gcmsiv(key.filenameKey, filenameNonce(key.macKey, dirId), utf8(dirId)).decrypt(fromB64u(body)),
-    );
+    name = fromUtf8(cipher.decrypt(fromB64u(body)));
   } catch {
-    throw new IntegrityError("filename failed authentication — wrong key or tampered entry");
+    throw new IntegrityError("the name does not decrypt with this vault's key");
   }
 
   // Authenticated is not the same as safe. The tag proves the name was written by someone holding
@@ -172,6 +180,7 @@ export function freeName(wanted: string, taken: (name: string) => boolean): stri
   }
   throw new FormatError(`no free name left for ${wanted}`);
 }
+
 /** True when the encrypted name would exceed the backend's filename limit. */
 export function tooLongForBackend(storedName: string): boolean {
   return utf8(storedName).length > MAX_STORED_NAME_BYTES;
@@ -201,7 +210,7 @@ export function filePath(macKey: Uint8Array, dirId: string, storedName: string):
   if (tooLongForBackend(storedName)) {
     throw new FormatError(
       `encrypted name is ${utf8(storedName).length} bytes, over the ${MAX_STORED_NAME_BYTES}-byte ` +
-        "backend limit — this should have been rejected when the name was encrypted",
+        "backend limit; it should have been rejected when the name was encrypted",
     );
   }
   return `${directoryPath(macKey, dirId)}/${storedName}`;

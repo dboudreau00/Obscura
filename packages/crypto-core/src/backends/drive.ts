@@ -322,7 +322,10 @@ export class GoogleDriveBackend implements StorageBackend, RevisionCapableBacken
     const folderPath = prefix.replace(/\/$/, "");
     const parentId = await this.resolveFolderPath(folderPath);
     if (!parentId) return [];
+    return (await this.listFolder(parentId, folderPath)).sort();
+  }
 
+  private async listFolder(parentId: string, folderPath: string): Promise<string[]> {
     const out: string[] = [];
     let pageToken: string | undefined;
     do {
@@ -339,14 +342,19 @@ export class GoogleDriveBackend implements StorageBackend, RevisionCapableBacken
         `${DRIVE_FILES}?${params}`,
       );
       for (const file of page.files) {
-        if (file.mimeType === FOLDER_MIME) continue;
-        out.push(folderPath ? `${folderPath}/${file.name}` : file.name);
-        this.pathCache.set(`file:${folderPath}/${file.name}`, file.id);
+        const path = folderPath ? `${folderPath}/${file.name}` : file.name;
+        if (file.mimeType === FOLDER_MIME) {
+          this.pathCache.set(path, file.id);
+          out.push(...(await this.listFolder(file.id, path)));
+          continue;
+        }
+        out.push(path);
+        this.pathCache.set(`file:${path}`, file.id);
       }
       pageToken = page.nextPageToken;
     } while (pageToken);
 
-    return out.sort();
+    return out;
   }
 
   private async resolveFolderPath(path: string): Promise<string | null> {
