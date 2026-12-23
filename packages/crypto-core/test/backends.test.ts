@@ -100,6 +100,31 @@ function conformanceSuite(name: string, create: () => Promise<StorageBackend>) {
       for (const { modifiedAt } of listed) assert.ok(Math.abs(Date.now() - (modifiedAt as number)) < 60_000);
     });
 
+    it("stores a stream whole or not at all, where it takes streams", async () => {
+      const backend = await create();
+      if (!backend.putStream) return;
+      const data = randomBytes(700_000);
+      const parts = function* (upTo = data.length) {
+        for (let at = 0; at < upTo; at += 100_000) yield data.subarray(at, Math.min(at + 100_000, upTo));
+      };
+      await backend.putStream("d/AA/one/s.obs", data.length, parts());
+      assert.deepEqual(await backend.get("d/AA/one/s.obs"), data);
+
+      const broken = async function* () {
+        yield* parts(300_000);
+        throw new Error("source failed");
+      };
+      for (const [path, source, error] of [
+        ["d/AA/one/new.obs", broken(), /source failed/],
+        ["d/AA/one/s.obs", broken(), /source failed/],
+        ["d/AA/one/new.obs", parts(300_000), /bytes/],
+      ] as const) {
+        await assert.rejects(() => backend.putStream!(path, data.length, source), error);
+      }
+      assert.deepEqual(await backend.list(""), ["d/AA/one/s.obs"]);
+      assert.deepEqual(await backend.get("d/AA/one/s.obs"), data, "the old object is untouched");
+    });
+
     it("deletes, and tolerates deleting what is not there", async () => {
       const backend = await create();
       await backend.put("gone.obs", randomBytes(10));

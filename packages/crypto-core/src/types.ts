@@ -189,6 +189,12 @@ export interface DirEntry {
   modifiedAt?: number;
 }
 
+/** Bytes that arrive piece by piece, in whatever sizes suit the source. */
+export type ByteStream = AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
+
+/** Where bytes go. Returning a promise lets the receiver slow the sender down. */
+export type ByteSink = (chunk: Uint8Array) => void | Promise<void>;
+
 /** One stored object as a backend lists it. */
 export interface StoredObject {
   path: string;
@@ -227,6 +233,16 @@ export interface StorageBackend {
 
   /** Optional: the same as `list` with sizes and dates, where the store has them at no extra cost. */
   listObjects?(prefix: string): Promise<StoredObject[]>;
+
+  /**
+   * Optional: `put` from a source of known length, without holding the object in memory. `size` is exact.
+   *
+   * All or nothing, like `put`, and that includes the source: when it throws, nothing is stored and the error
+   * is passed on. The object becomes visible only after the source has finished, because a vault that was
+   * locked half way through says so at the very end. Use `putStream` in `backend.ts`, which falls back to
+   * `put` for a store without this.
+   */
+  putStream?(path: string, size: number, source: ByteStream): Promise<void>;
 
   /**
    * Optional: relocate an object without moving its bytes.

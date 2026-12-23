@@ -16,6 +16,7 @@
  */
 
 import { FormatError } from "./errors.ts";
+import type { ByteStream } from "./types.ts";
 
 const EOCD_SIG = 0x06054b50;
 const EOCD64_SIG = 0x06064b50;
@@ -31,6 +32,9 @@ const LOCAL_HEADER_SIZE = 30;
 
 const METHOD_STORE = 0;
 const METHOD_DEFLATE = 8;
+
+/** How much of an archive is read at a time. */
+const SLICE_BYTES = 4 * 1024 * 1024;
 
 /** Flag bit 0. Any form of ZIP encryption — traditional PKWARE or AES. */
 const FLAG_ENCRYPTED = 0x0001;
@@ -280,11 +284,10 @@ export class ZipReader {
   }
 
   /**
-   * Read and decompress one entry.
+   * Read and decompress one entry into memory.
    *
-   * Returns the full plaintext, so the caller decides what "too big" means — see `maxBytes`.
-   * Everything Takeout produces is a single photo or video, which is bounded; a caller importing
-   * something else should set a limit rather than discover the ceiling as an out-of-memory crash.
+   * Returns the full plaintext, so the caller decides what "too big" means — see `maxBytes`. For anything
+   * that may be a long video, {@link streamEntry}.
    */
   async readEntry(entry: ZipEntry, options: { maxBytes?: number } = {}): Promise<Uint8Array> {
     const limit = options.maxBytes ?? Number.POSITIVE_INFINITY;
@@ -293,7 +296,32 @@ export class ZipReader {
         `${entry.name} is ${entry.uncompressedSize} bytes, above the ${limit}-byte limit`,
       );
     }
-    if (entry.isDirectory) return new Uint8Array(0);
+    // Collected first and joined afterwards. The size in the archive is a claim, and allocating what it says
+    // would let a few bytes ask for all the memory there is.
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    for await (const part of this.streamEntry(entry)) {
+      parts.push(part);
+      size += part.length;
+    }
+    if (parts.length === 1) return parts[0] as Uint8Array;
+    const out = new Uint8Array(size);
+    let at = 0;
+    for (const part of parts) {
+      out.set(part, at);
+      at += part.length;
+    }
+    return out;
+  }
+
+  /**
+   * Read and decompress one entry piece by piece.
+   *
+   * Size and checksum are verified at the end, so what was handed out counts only once this has finished
+   * without throwing.
+   */
+  async *streamEntry(entry: ZipEntry): AsyncGenerator<Uint8Array, void, undefined> {
+    if (entry.isDirectory) return;
 
     // The local header repeats the name and extra fields, and its extra field length routinely
     // differs from the central one — so the data offset must be computed from the local header, not
@@ -309,34 +337,47 @@ export class ZipReader {
     const dataOffset =
       entry.localHeaderOffset + LOCAL_HEADER_SIZE + u16(header, 26) + u16(header, 28);
 
-    const compressed = await this.source.read(dataOffset, dataOffset + entry.compressedSize);
-    if (compressed.length !== entry.compressedSize) {
-      throw new FormatError(`zip entry ${entry.name} is truncated`);
-    }
-
-    let plaintext: Uint8Array;
+    const stored = this.slices(entry, dataOffset);
+    let plaintext: ByteStream;
     if (entry.method === METHOD_STORE) {
-      plaintext = compressed;
+      plaintext = stored;
     } else if (entry.method === METHOD_DEFLATE) {
-      plaintext = await inflateRaw(compressed);
+      plaintext = inflateRaw(entry, stored);
     } else {
       throw new FormatError(
         `zip entry ${entry.name} uses compression method ${entry.method}, which is not supported`,
       );
     }
 
-    if (plaintext.length !== entry.uncompressedSize) {
+    let size = 0;
+    let crc = 0;
+    for await (const part of plaintext) {
+      size += part.length;
+      if (size > entry.uncompressedSize) break; // more than announced: stop before it fills the disk
+      crc = crc32(part, crc);
+      yield part;
+    }
+    if (size !== entry.uncompressedSize) {
       throw new FormatError(
-        `zip entry ${entry.name} decompressed to ${plaintext.length} bytes, expected ${entry.uncompressedSize}`,
+        `${entry.name} does not have the ${entry.uncompressedSize} bytes the archive says: the archive is damaged.`,
       );
     }
-    if (crc32(plaintext) !== entry.crc32) {
+    if (crc !== entry.crc32) {
       throw new FormatError(
         `${entry.name} failed its CRC check: the archive is damaged. ` +
           "Download it again rather than importing damaged files.",
       );
     }
-    return plaintext;
+  }
+
+  /** The stored bytes of an entry, a slice at a time. */
+  private async *slices(entry: ZipEntry, dataOffset: number): AsyncGenerator<Uint8Array, void, undefined> {
+    for (let at = 0; at < entry.compressedSize; at += SLICE_BYTES) {
+      const wanted = Math.min(SLICE_BYTES, entry.compressedSize - at);
+      const slice = await this.source.read(dataOffset + at, dataOffset + at + wanted);
+      if (slice.length !== wanted) throw new FormatError(`zip entry ${entry.name} is truncated`);
+      yield slice;
+    }
   }
 }
 
@@ -344,29 +385,38 @@ export class ZipReader {
  * Raw DEFLATE via the platform. Present in Node 22+ and every current browser, which is why this
  * package carries no compression dependency at all.
  */
-async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
-  const stream = new DecompressionStream("deflate-raw");
-  const writer = stream.writable.getWriter();
-  // Same variance workaround as `asBody` in backends/drive.ts: the stream accepts a Uint8Array at
-  // runtime, but TypeScript cannot prove the backing buffer is not shared. Copying to satisfy the
-  // type would double peak memory on a large video.
-  void writer.write(compressed as Uint8Array<ArrayBuffer>).then(() => writer.close());
-
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  const reader = stream.readable.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value as Uint8Array);
-    total += (value as Uint8Array).length;
+async function* inflateRaw(
+  entry: ZipEntry,
+  compressed: AsyncGenerator<Uint8Array, void, undefined>,
+): AsyncGenerator<Uint8Array, void, undefined> {
+  // Fed on demand, so that a slow receiver does not leave a whole video waiting in memory.
+  let readFailure: unknown = null;
+  const input = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    async pull(controller) {
+      try {
+        const { done, value } = await compressed.next();
+        if (done) controller.close();
+        else controller.enqueue(value as Uint8Array<ArrayBuffer>);
+      } catch (error) {
+        readFailure = error;
+        throw error;
+      }
+    },
+    async cancel() {
+      await compressed.return();
+    },
+  });
+  const reader = input.pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      yield value;
+    }
+  } catch (error) {
+    if (error === readFailure) throw error; // the archive could not be read, which says nothing about it
+    throw new FormatError(`${entry.name} does not decompress: the archive is damaged.`);
+  } finally {
+    await reader.cancel().catch(() => {});
   }
-
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return out;
 }

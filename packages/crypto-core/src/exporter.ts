@@ -28,11 +28,9 @@ import {
   VAULT_FORMAT,
   assertArgon2Params,
   type Argon2Params,
+  type ByteSink,
   type VaultManifest,
 } from "./types.ts";
-
-/** Where archive bytes go. Returning a promise lets a caller apply backpressure. */
-export type ByteSink = (chunk: Uint8Array) => void | Promise<void>;
 
 const LOCAL_HEADER_SIG = 0x04034b50;
 const CENTRAL_HEADER_SIG = 0x02014b50;
@@ -125,9 +123,9 @@ function dosTimestamp(date: Date): { dosTime: number; dosDate: number } {
 /**
  * A store-only ZIP writer with ZIP64 where it is needed.
  *
- * Sizes and CRC are known before each entry is written, so no data descriptors are used. That
- * costs holding one file in memory at a time — the same cost every other path in this codebase
- * already pays — and buys an archive that older extractors accept without argument.
+ * Sizes and CRC are known before each entry is written, so no data descriptors are used. That costs
+ * reading a large file twice — once for its checksum, once for its bytes — and buys an archive that
+ * older extractors accept without argument.
  */
 export class ZipWriter {
   readonly #sink: ByteSink;
@@ -165,6 +163,37 @@ export class ZipWriter {
    * directory the user chose, and this writer must never be the thing that produces one.
    */
   async add(name: string, data: Uint8Array, modifiedAt: Date = new Date()): Promise<void> {
+    await this.#begin(name, data.length, crc32(data), modifiedAt);
+    await this.#write(data);
+  }
+
+  /**
+   * Add one file whose bytes come from elsewhere, without holding it.
+   *
+   * `write` has to deliver exactly the bytes that `size` and `crc` were taken from. Anything else ends the
+   * archive with an error: the entry is half written by then, and what follows it could not be read.
+   */
+  async addStream(
+    name: string,
+    known: { size: number; crc: number },
+    write: (sink: ByteSink) => Promise<void>,
+    modifiedAt: Date = new Date(),
+  ): Promise<void> {
+    await this.#begin(name, known.size, known.crc, modifiedAt);
+    let size = 0;
+    let crc = 0;
+    await write((part) => {
+      size += part.length;
+      crc = crc32(part, crc);
+      return this.#write(part);
+    });
+    if (size !== known.size || crc !== known.crc) {
+      throw new ObscuraError(`${name} changed while it was being exported. Start the export again.`);
+    }
+  }
+
+  /** Register an entry and write its header. Its bytes have to follow. */
+  async #begin(name: string, size: number, crc: number, modifiedAt: Date): Promise<void> {
     if (this.#finished) throw new ObscuraError("this archive has already been finished");
 
     const safe = sanitiseEntryName(name);
@@ -173,17 +202,16 @@ export class ZipWriter {
 
     const nameBytes = utf8(safe);
     const { dosTime, dosDate } = dosTimestamp(modifiedAt);
-    const crc = crc32(data);
     // ZIP64 is per-entry: an archive holding one 5 GB video and a hundred thumbnails should not
     // force every entry into the 64-bit form.
-    const zip64 = data.length > ZIP64_THRESHOLD || this.#offset > ZIP64_THRESHOLD;
+    const zip64 = size > ZIP64_THRESHOLD || this.#offset > ZIP64_THRESHOLD;
 
     const extraLength = zip64 ? 20 : 0;
 
     this.#entries.push({
       name: nameBytes,
       crc,
-      size: data.length,
+      size,
       offset: this.#offset,
       dosTime,
       dosDate,
@@ -198,15 +226,14 @@ export class ZipWriter {
       .u16(dosTime)
       .u16(dosDate)
       .u32(crc)
-      .u32(zip64 ? ZIP64_THRESHOLD : data.length)
-      .u32(zip64 ? ZIP64_THRESHOLD : data.length)
+      .u32(zip64 ? ZIP64_THRESHOLD : size)
+      .u32(zip64 ? ZIP64_THRESHOLD : size)
       .u16(nameBytes.length)
       .u16(extraLength)
       .bytes(nameBytes);
-    if (zip64) header.u16(0x0001).u16(16).u64(data.length).u64(data.length);
+    if (zip64) header.u16(0x0001).u16(16).u64(size).u64(size);
 
     await this.#write(header.done());
-    await this.#write(data);
   }
 
   /** Add an explicit directory entry, so empty folders survive the round trip. */
@@ -315,11 +342,15 @@ export function sanitiseEntryName(name: string): string {
 /** The subset of {@link Vault} an export needs. Kept structural so tests can drive it directly. */
 export interface ExportableVault {
   listDetailed(path?: string): Promise<{
-    entries: { name: string; kind: "file" | "directory" }[];
+    entries: { name: string; kind: "file" | "directory"; size?: number }[];
     unreadable: string[];
   }>;
   readFile(path: string): Promise<Uint8Array>;
+  readStream(path: string, sink: ByteSink): Promise<void>;
 }
+
+/** Files up to this size are held in memory for a moment. Larger ones are read twice instead. */
+const HOLD_BYTES = 16 * 1024 * 1024;
 
 export interface ExportProgress {
   /** Vault-relative path currently being written. */
@@ -355,6 +386,8 @@ export interface ExportSummary {
    */
   failures: { path: string; reason: string }[];
 }
+
+const CANCELLED = "The export was cancelled.";
 
 /** What the person reading an export summary needs to know about a name that does not decrypt. */
 const UNREADABLE_NAME = "the name does not decrypt; usually a conflict copy made by a sync tool";
@@ -402,7 +435,7 @@ export async function exportVault(
       fail(vaultPath ? `${vaultPath}/${storedName}` : storedName, new ObscuraError(UNREADABLE_NAME));
     }
     for (const entry of listing.entries) {
-      if (options.signal?.aborted) throw new ObscuraError("export cancelled");
+      if (options.signal?.aborted) throw new ObscuraError(CANCELLED);
       if (vaultPath === "" && entry.name === INTERNAL_DIR) continue;
 
       const childPath = vaultPath ? `${vaultPath}/${entry.name}` : entry.name;
@@ -413,17 +446,44 @@ export async function exportVault(
         continue;
       }
 
-      let data: Uint8Array;
+      // Read the file before anything about it goes into the archive. One that does not open is a line in the
+      // summary; half of one in the middle of an archive would be the end of it.
+      let data: Uint8Array | null = null;
+      const known = { size: 0, crc: 0 };
       try {
-        data = await vault.readFile(childPath);
+        if (entry.size !== undefined && entry.size > HOLD_BYTES) {
+          await vault.readStream(childPath, (part) => {
+            if (options.signal?.aborted) throw new ObscuraError(CANCELLED);
+            known.size += part.length;
+            known.crc = crc32(part, known.crc);
+          });
+        } else {
+          data = await vault.readFile(childPath);
+          known.size = data.length;
+        }
       } catch (error) {
+        if (options.signal?.aborted) throw error;
         fail(childPath, error);
         continue;
       }
-      await writer.add(prefix + childPath, data);
+
+      const report = (bytes: number): void =>
+        options.onProgress?.({ path: childPath, filesDone: summary.files, bytesDone: summary.bytes + bytes });
+      if (data) {
+        await writer.add(prefix + childPath, data);
+      } else {
+        let done = 0;
+        await writer.addStream(prefix + childPath, known, (sink) =>
+          vault.readStream(childPath, async (part) => {
+            if (options.signal?.aborted) throw new ObscuraError(CANCELLED);
+            await sink(part);
+            report((done += part.length));
+          }),
+        );
+      }
       summary.files += 1;
-      summary.bytes += data.length;
-      options.onProgress?.({ path: childPath, filesDone: summary.files, bytesDone: summary.bytes });
+      summary.bytes += known.size;
+      report(0);
     }
   };
 

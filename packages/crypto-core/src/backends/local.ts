@@ -5,13 +5,13 @@
  * rest of the product testable in CI without Google credentials.
  */
 
-import { mkdir, open, readdir, readFile, rename, rm, stat, unlink } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, rm, stat, unlink, type FileHandle } from "node:fs/promises";
 import { dirname, join, posix, resolve, sep } from "node:path";
 
 import { toB64u } from "../encoding.ts";
 import { NotFoundError, ObscuraError, StorageUnavailableError } from "../errors.ts";
 import { randomBytes } from "../kdf.ts";
-import type { StorageBackend, StoredObject } from "../types.ts";
+import type { ByteStream, StorageBackend, StoredObject } from "../types.ts";
 
 /** Every implementation names its half-written files this way and skips them when listing. */
 const TEMP_SUFFIX = ".tmp";
@@ -85,6 +85,21 @@ export class LocalFsBackend implements StorageBackend {
   }
 
   async put(path: string, data: Uint8Array): Promise<void> {
+    await this.replace(path, (file) => file.writeFile(data));
+  }
+
+  async putStream(path: string, size: number, source: ByteStream): Promise<void> {
+    await this.replace(path, async (file) => {
+      let written = 0;
+      for await (const part of source) {
+        await file.writeFile(part); // carries on where the last one stopped
+        written += part.length;
+      }
+      if (written !== size) throw new ObscuraError(`${path}: ${written} bytes instead of the ${size} announced`);
+    });
+  }
+
+  private async replace(path: string, write: (file: FileHandle) => Promise<void>): Promise<void> {
     const target = this.resolvePath(path);
     await this.requireRoot();
     await mkdir(dirname(target), { recursive: true });
@@ -95,7 +110,7 @@ export class LocalFsBackend implements StorageBackend {
     try {
       const handle = await open(temp, "wx");
       try {
-        await handle.writeFile(data);
+        await write(handle);
         await handle.sync();
       } finally {
         await handle.close();

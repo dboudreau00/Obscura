@@ -25,6 +25,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { fromUtf8, toHex, utf8 } from "./encoding.ts";
 import { FormatError, IntegrityError, stopsTheBatch } from "./errors.ts";
+import type { ByteStream } from "./types.ts";
 import { INTERNAL_DIR, type Vault } from "./vault.ts";
 import { ZipReader, type ByteSource, type ZipEntry } from "./zip.ts";
 
@@ -408,7 +409,7 @@ function checkpointFrom(root: Record<string, unknown> | null): TakeoutCheckpoint
 // ── import driver ───────────────────────────────────────────────────────────────────────────────
 
 export interface ImportOptions {
-  /** Refuse entries above this size rather than exhausting memory. Default 4 GiB. */
+  /** Refuse entries above this size. No limit by default: long videos are streamed, not held in memory. */
   maxItemBytes?: number;
   /** Flush the checkpoint and index every N items. Default 25. */
   flushEvery?: number;
@@ -416,6 +417,15 @@ export interface ImportOptions {
   onSkip?: (entry: string, reason: SkipReason) => void;
   /** Stop between items. Everything imported so far is kept and a later run carries on from there. */
   signal?: { aborted: boolean };
+}
+
+/** Items up to this size are held in memory for a moment. Larger ones are read twice instead. */
+const HOLD_BYTES = 16 * 1024 * 1024;
+
+async function hashOf(source: ByteStream): Promise<string> {
+  const hash = sha256.create();
+  for await (const part of source) hash.update(part);
+  return toHex(hash.digest());
 }
 
 /** Vault path for an item: `Photos/YYYY/MM/name`, or `Photos/undated/name`. */
@@ -446,7 +456,7 @@ export async function importArchive(
   index: ImportedItem[],
   options: ImportOptions = {},
 ): Promise<ImportSummary> {
-  const maxItemBytes = options.maxItemBytes ?? 4 * 1024 * 1024 * 1024;
+  const maxItemBytes = options.maxItemBytes ?? Number.POSITIVE_INFINITY;
   const flushEvery = options.flushEvery ?? 25;
 
   const zip = await ZipReader.open(source);
@@ -513,8 +523,9 @@ export async function importArchive(
     }
 
     try {
-      const bytes = await zip.readEntry(entry, { maxBytes: maxItemBytes });
-      const hash = toHex(sha256(bytes));
+      const size = entry.uncompressedSize;
+      const bytes = size <= HOLD_BYTES ? await zip.readEntry(entry) : null;
+      const hash = await hashOf(bytes ? [bytes] : zip.streamEntry(entry));
       const album = albumOf(entry.name, albumTitles);
 
       // Album folders repeat the same bytes. Record the membership, skip the upload.
@@ -535,14 +546,16 @@ export async function importArchive(
       const wanted = vaultPathFor(fileName, metadata, entry.modifiedAt);
       // Progress is saved every few items, so a run that was cut off has stored more than it remembers. The
       // file is already there then, and storing it again would leave the photo in the vault twice.
-      const vaultPath = (await holdsSameBytes(vault, wanted, bytes))
+      const vaultPath = (await holdsSameFile(vault, wanted, size, hash))
         ? wanted
-        : await vault.writeFile(wanted, bytes, "rename");
+        : bytes
+          ? await vault.writeFile(wanted, bytes, "rename")
+          : await vault.writeStream(wanted, size, zip.streamEntry(entry), "rename");
 
       const record: ImportedItem = {
         vaultPath,
         archivePath: entry.name,
-        size: bytes.length,
+        size,
         sha256: hash,
         metadata,
         albums: album ? [album] : [],
@@ -576,11 +589,13 @@ export async function importArchive(
 }
 
 /** Whether the vault already has exactly this file at this path. Reads it only when the size matches. */
-async function holdsSameBytes(vault: Vault, path: string, bytes: Uint8Array): Promise<boolean> {
+async function holdsSameFile(vault: Vault, path: string, size: number, hash: string): Promise<boolean> {
   if (!(await vault.exists(path))) return false;
   try {
-    if ((await vault.sizeOf(path)) !== bytes.length) return false;
-    return toHex(sha256(await vault.readFile(path))) === toHex(sha256(bytes));
+    if ((await vault.sizeOf(path)) !== size) return false;
+    const stored = sha256.create();
+    await vault.readStream(path, (part) => void stored.update(part));
+    return toHex(stored.digest()) === hash;
   } catch (error) {
     if (isDamaged(error)) return false; // the one that is there is broken, so this copy is wanted
     throw error;

@@ -5,8 +5,18 @@
  * detail; everything above it is UI.
  */
 
-import { moveObject } from "./backend.ts";
-import { contentRange, decryptChunk, decryptContent, encryptContent, parseHeader, plaintextSizeOf } from "./content.ts";
+import { moveObject, putStream } from "./backend.ts";
+import {
+  ciphertextSizeOf,
+  contentRange,
+  decryptChunk,
+  openContent,
+  openStream,
+  parseHeader,
+  plaintextSizeOf,
+  sealContent,
+  sealStream,
+} from "./content.ts";
 import {
   FormatError,
   LockedError,
@@ -44,6 +54,8 @@ import {
   VAULT_FORMAT,
   assertArgon2Params,
   type Argon2Params,
+  type ByteSink,
+  type ByteStream,
   type ContentHeader,
   type DirEntry,
   type StorageBackend,
@@ -452,7 +464,7 @@ export class Vault {
       if (error instanceof NotFoundError) return null;
       throw error;
     }
-    return fromUtf8(decryptContent(this.masterKey.encKey, this.vaultId, raw));
+    return fromUtf8(await this.orLocked(openContent(this.masterKey.encKey, this.vaultId, raw)));
   }
 
   /** Store a folder pointer and answer with the id that is in storage afterwards, whoever put it there. */
@@ -571,9 +583,24 @@ export class Vault {
    * accessors only protect the moments a key is read.
    */
   private async store(objectPath: string, plaintext: Uint8Array): Promise<void> {
-    const sealed = encryptContent(this.masterKey.encKey, this.vaultId, plaintext, this.chunkSize);
+    const sealed = await sealContent(this.masterKey.encKey, this.vaultId, plaintext, this.chunkSize);
     this.masterKey.assertLive();
     await this.backend.put(objectPath, sealed);
+  }
+
+  /**
+   * The stored form of a file that is still being read.
+   *
+   * The key is fetched when the first bytes are asked for, not when this is called: a backend may do a lot
+   * before that, and a header sealed after the lock would be sealed with zeros. The check after the last
+   * chunk is what keeps the object from becoming visible; the one before each chunk only saves the work.
+   */
+  private async *sealed(size: number, source: ByteStream): AsyncGenerator<Uint8Array, void, undefined> {
+    for await (const part of sealStream(this.masterKey.encKey, this.vaultId, size, source, this.chunkSize)) {
+      this.masterKey.assertLive();
+      yield part;
+    }
+    this.masterKey.assertLive();
   }
 
   private async locate(path: string): Promise<string> {
@@ -636,9 +663,67 @@ export class Vault {
     return [...parent, claimed.name].join("/");
   }
 
+  /**
+   * Store a file from a source of known length, so that its size does not matter for memory.
+   *
+   * A source that ends early or runs long stores nothing. The size is in the file's header, which is written
+   * first and authenticated, so there is no repairing it afterwards.
+   */
+  async writeStream(path: string, size: number, source: ByteStream, ifExists: IfExists = "fail"): Promise<string> {
+    const { parent, name } = splitLast(path);
+    assertStorableName(name);
+    const claimed = await this.claim(await this.openPath(parent, true), name, ifExists);
+    try {
+      const storedSize = ciphertextSizeOf(size, this.chunkSize);
+      await putStream(this.backend, claimed.objectPath, storedSize, this.sealed(size, source));
+    } finally {
+      claimed.release();
+    }
+    return [...parent, claimed.name].join("/");
+  }
+
   async readFile(path: string): Promise<Uint8Array> {
     const raw = await this.fetch(path);
-    return decryptContent(this.masterKey.encKey, this.vaultId, raw);
+    return this.orLocked(openContent(this.masterKey.encKey, this.vaultId, raw));
+  }
+
+  /**
+   * Decrypt a file into `sink`, piece by piece.
+   *
+   * Every piece is authentic when it arrives. Whether the file is complete only shows at the end, so when
+   * this throws the receiver must not keep what it has.
+   */
+  async readStream(path: string, sink: ByteSink): Promise<void> {
+    try {
+      await this.openAt(await this.locate(path), sink);
+    } catch (error) {
+      if (error instanceof NotFoundError) throw new NotFoundError(`no such file: ${path}`);
+      throw error;
+    }
+  }
+
+  private async openAt(objectPath: string, sink: ByteSink): Promise<void> {
+    const range = (start: number, end: number) => this.backend.get(objectPath, { start, end });
+    const read = async (): Promise<void> => {
+      for await (const part of openStream(this.masterKey.encKey, this.vaultId, range)) {
+        this.masterKey.assertLive();
+        await sink(part);
+      }
+    };
+    await this.orLocked(read());
+  }
+
+  /**
+   * A file that does not open because the vault was locked half way through is not a damaged file, and must
+   * not be reported as one.
+   */
+  private async orLocked<T>(work: Promise<T>): Promise<T> {
+    try {
+      return await work;
+    } catch (error) {
+      this.masterKey.assertLive();
+      throw error;
+    }
   }
 
   /**
@@ -811,6 +896,6 @@ export class Vault {
 
   /** Fetch and authenticate every byte of the object at a physical path. */
   async verifyAt(objectPath: string): Promise<void> {
-    decryptContent(this.masterKey.encKey, this.vaultId, await this.backend.get(objectPath));
+    await this.openAt(objectPath, () => {});
   }
 }

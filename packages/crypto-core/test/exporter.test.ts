@@ -205,6 +205,7 @@ describe("vault export", () => {
     const { vault } = await seededVault();
     const broken: ExportableVault = {
       listDetailed: (path) => vault.listDetailed(path),
+      readStream: (path, sink) => vault.readStream(path, sink),
       readFile: async (path) => {
         if (path === "holiday/readme.md") throw new Error("chunk 0 failed authentication");
         return vault.readFile(path);

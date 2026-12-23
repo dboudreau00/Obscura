@@ -6,8 +6,8 @@
  * research (docs/RESEARCH.md §5) is precisely why that matters.
  */
 
-import { NotFoundError } from "./errors.ts";
-import type { StorageBackend, StoredObject } from "./types.ts";
+import { NotFoundError, ObscuraError } from "./errors.ts";
+import type { ByteStream, StorageBackend, StoredObject } from "./types.ts";
 
 /** In-memory backend. Used by the test suite and by the web console's trial mode. */
 export class MemoryBackend implements StorageBackend {
@@ -57,6 +57,37 @@ export class MemoryBackend implements StorageBackend {
   }
 }
 
+/** Store an object from a source of known length. A backend that cannot stream gets it in one piece. */
+export async function putStream(
+  backend: StorageBackend,
+  path: string,
+  size: number,
+  source: ByteStream,
+): Promise<void> {
+  if (backend.putStream) {
+    await backend.putStream(path, size, source);
+    return;
+  }
+  const whole = new Uint8Array(size);
+  let at = 0;
+  for await (const part of source) {
+    if (at + part.length > size) throw new ObscuraError(`${path}: more than the ${size} bytes that were announced`);
+    whole.set(part, at);
+    at += part.length;
+  }
+  if (at !== size) throw new ObscuraError(`${path}: ${at} of the ${size} bytes that were announced`);
+  await backend.put(path, whole);
+}
+
+/** How much of an object is copied at a time when a backend cannot move it by itself. */
+const COPY_WINDOW = 4 * 1024 * 1024;
+
+async function* readObject(backend: StorageBackend, path: string, size: number): AsyncGenerator<Uint8Array> {
+  for (let at = 0; at < size; at += COPY_WINDOW) {
+    yield await backend.get(path, { start: at, end: Math.min(at + COPY_WINDOW, size) - 1 });
+  }
+}
+
 /**
  * Relocate an object, using the backend's native move when it has one.
  *
@@ -73,10 +104,11 @@ export async function moveObject(
     await backend.move(from, to);
     return;
   }
-  const data = await backend.get(from);
-  await backend.put(to, data);
+  const source = await backend.stat(from);
+  if (!source) throw new NotFoundError(`no such object: ${from}`);
+  await putStream(backend, to, source.size, readObject(backend, from, source.size));
   const landed = await backend.stat(to);
-  if (!landed || landed.size !== data.length) {
+  if (!landed || landed.size !== source.size) {
     throw new NotFoundError(
       `move of ${from} did not land at ${to}; the original has been left in place`,
     );

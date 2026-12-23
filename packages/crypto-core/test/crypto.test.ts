@@ -25,7 +25,7 @@ import {
   directoryPath,
   encryptContent,
   encryptName,
-  encryptStream,
+  sealStream,
   fromRecoveryCode,
   parseHeader,
   plaintextSizeOf,
@@ -236,15 +236,14 @@ describe("content encryption", () => {
     assert.equal(contentRange(2900, 5000, header).lastChunk, 2);
   });
 
-  it("streams to the same bytes as the one-shot encoder", () => {
+  it("streams to something the one-shot decoder opens", async () => {
     const mk = key();
     const pt = randomBytes(DEFAULT_CHUNK_SIZE * 2 + 777);
-    const stream = encryptStream(mk.encKey, VAULT_ID, pt.length);
-    const parts: Uint8Array[] = [stream.header];
-    for (let i = 0; i < pt.length; i += 7777) {
-      parts.push(...stream.update(pt.subarray(i, Math.min(i + 7777, pt.length))));
-    }
-    parts.push(...stream.finish());
+    const source = function* () {
+      for (let i = 0; i < pt.length; i += 7777) yield pt.subarray(i, i + 7777);
+    };
+    const parts: Uint8Array[] = [];
+    for await (const part of sealStream(mk.encKey, VAULT_ID, pt.length, source())) parts.push(part);
     const joined = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
     let offset = 0;
     for (const p of parts) {
