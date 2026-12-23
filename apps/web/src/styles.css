@@ -750,6 +750,16 @@ button.vault-name:hover:not(:disabled) {
   font-size: 14px;
 }
 
+.sign-in .cancel {
+  margin: 6px 0 0 -8px;
+}
+
+.sign-in h2 {
+  margin: 14px 0 4px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line-soft);
+}
+
 .vaults > li > .hint,
 .locked .panel.selected > .hint {
   padding: 4px 12px 14px;
@@ -1255,6 +1265,22 @@ button.vault-name:hover:not(:disabled) {
 .notice.bad {
   background: var(--danger-veil);
   border-color: rgb(229 107 115 / 30%);
+}
+
+.codes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--font-mono);
+  color: var(--gold-bright);
+}
+
+.failed {
+  color: var(--danger);
+  font-weight: 550;
 }
 
 .failures {
@@ -1929,6 +1955,11 @@ button.quiet.bad:hover:not(:disabled) {
   .entries .details span + span {
     min-width: 0;
     text-align: left;
+  }
+
+  /* Without a symbol in front of the name there is nothing to line up with. */
+  .entries.plain .details {
+    padding-left: 4px;
   }
 
   .entries .menu {

@@ -189,6 +189,7 @@ export async function unlock(page: Page, password = PASSWORD): Promise<void> {
   await page.getByLabel("Password", { exact: true }).fill(password);
   await button(page, "Unlock").click();
   await button(page, "Lock").waitFor();
+  await page.locator("[aria-busy=false]").waitFor(); // the files are on the screen
 }
 
 export async function lock(page: Page): Promise<void> {
@@ -207,6 +208,17 @@ export async function upload(page: Page, paths: string | string[], expected = /^
 
 /** Names in the folder that is showing. */
 export const names = (page: Page) => page.locator(".entries .label").allInnerTexts();
+
+/** The names that should be there, once the page has caught up. */
+export async function expectNames(page: Page, wanted: string[]): Promise<void> {
+  await page
+    .waitForFunction(
+      (wanted) => JSON.stringify([...document.querySelectorAll(".entries .label")].map((label) => label.textContent)) === JSON.stringify(wanted),
+      wanted,
+    )
+    .catch(() => {});
+  assert.deepEqual(await names(page), wanted);
+}
 
 export async function dismissToasts(page: Page): Promise<void> {
   for (const toast of await page.getByRole("button", { name: "Dismiss" }).all()) await toast.click().catch(() => {});

@@ -41,6 +41,7 @@ import {
   importArchive,
   listTrash,
   loadState,
+  manifestFromWraps,
   moveToTrash,
   newThrottleState,
   openKeyBackup,
@@ -61,7 +62,9 @@ import {
   trashFolder,
   unlockWithPasskey,
   unlockWithRecovery,
+  verifyPassword,
   type StorageBackend,
+  type VaultManifest,
 } from "@obscura/crypto-core";
 
 import { HandleBackend } from "./handleBackend.ts";
@@ -193,6 +196,13 @@ async function sweep(backend: HandleBackend, vaultId: string): Promise<void> {
     .catch(() => {
       // Only a clean-up. It gets its next chance at the next unlock.
     });
+}
+
+/** Put a manifest in place, while no tab is changing the vault that it belongs to. */
+async function putBack(at: Open, manifest: VaultManifest, replace: boolean): Promise<void> {
+  await navigator.locks.request(`obscura:vault:${manifest.vaultId}`, () =>
+    Vault.restoreManifest(at.backend, manifest, { replaceExisting: replace }),
+  );
 }
 
 function lock(at: Open): void {
@@ -385,14 +395,24 @@ const handlers: Handlers = {
   async restoreBackup({ text, passphrase, phrase, replace }, at) {
     const secret = phrase === undefined ? undefined : phraseToSecret(phrase);
     try {
-      const manifest = openKeyBackup(parseKeyBackup(text), { passphrase, recoverySecret: secret });
-      await navigator.locks.request(`obscura:vault:${manifest.vaultId}`, () =>
-        Vault.restoreManifest(at.backend, manifest, { replaceExisting: replace }),
-      );
+      await putBack(at, openKeyBackup(parseKeyBackup(text), { passphrase, recoverySecret: secret }), replace);
       return null;
     } finally {
       secret?.fill(0);
     }
+  },
+
+  async wraps(_, at) {
+    return { keyWraps: (await need(at).refreshManifest()).keyWraps };
+  },
+
+  async restoreWraps({ vaultId, keyWraps, replace }, at) {
+    await putBack(at, manifestFromWraps(vaultId, keyWraps), replace);
+    return null;
+  },
+
+  async isVaultPassword({ password }, at) {
+    return { same: verifyPassword(need(at).manifest, password) };
   },
 
   async lock(_, at) {

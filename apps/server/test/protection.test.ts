@@ -317,7 +317,7 @@ describe("sessions", () => {
     assert.equal(before.length, 2);
     const other = before.find((session) => !session.current)!;
     assert.equal(other.agent, "Chrome on Windows");
-    assert.equal(other.clientHint, "127.0.0.0/24");
+    assert.equal(other.clientHint, "localhost");
 
     let { refreshToken } = signedIn.json;
     for (let i = 0; i < 3; i++) {

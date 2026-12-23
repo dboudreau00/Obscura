@@ -10,6 +10,7 @@ import type {
   ExportSummary,
   FsckReport,
   ImportSummary,
+  KeyWrap,
   KeyWrapSummary,
   TrashEntry,
 } from "@obscura/crypto-core";
@@ -105,6 +106,14 @@ export interface Calls {
   restoreBackup: [{ text: string; passphrase?: string; phrase?: string; replace: boolean }, null];
   /** Forgets the keys at once, whatever is running. */
   lock: [object, null];
+
+  /** The wrapped keys as they are stored now, for the copy in an account. They open nothing by themselves. */
+  wraps: [object, { keyWraps: KeyWrap[] }];
+  /** Build the vault file again from such a copy. `replace` as in restoreBackup. */
+  restoreWraps: [{ vaultId: string; keyWraps: KeyWrap[]; replace: boolean }, null];
+  /** Whether this is the password of the open vault, which no server should ever be given. */
+  isVaultPassword: [{ password: string }, { same: boolean }];
+
   phraseCheck: [
     { phrase: string },
     { words: number; expected: number; valid: boolean; fingerprint?: string; error?: string },

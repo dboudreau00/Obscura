@@ -37,14 +37,20 @@ export interface SecurityProps {
   /** Minutes until the vault locks itself. 0 is never. */
   autoLock: number;
   onAutoLock: (minutes: number) => void;
+  /** After any change of who gets in. A copy of the keys that is somewhere else has to follow. */
+  onKeysChanged: () => void;
 }
 
-export function Security({ place, vaultId, reactive, notify, onPhrase, autoLock, onAutoLock }: SecurityProps) {
+export function Security({ place, vaultId, reactive, notify, onPhrase, autoLock, onAutoLock, onKeysChanged }: SecurityProps) {
   const [keys, setKeys] = useState<KeyWrapSummary[]>([]);
   const loading = useAction();
   const { run } = loading;
   const refresh = useCallback(async () => setKeys((await place.call("keys", {})).keys), [place]);
   useEffect(() => void run(refresh), [run, refresh]);
+  const changed = async () => {
+    onKeysChanged();
+    await refresh();
+  };
 
   return (
     <>
@@ -53,16 +59,34 @@ export function Security({ place, vaultId, reactive, notify, onPhrase, autoLock,
           {loading.error}
         </p>
       )}
-      <ChangePassword place={place} reactive={reactive} notify={notify} />
-      <Phrase place={place} notify={notify} onPhrase={onPhrase} made={keys.find((key) => key.type === "recovery")?.createdAt} />
-      <Passkeys place={place} vaultId={vaultId} keys={keys} notify={notify} onChanged={refresh} />
+      <ChangePassword place={place} reactive={reactive} notify={notify} onChanged={changed} />
+      <Phrase
+        place={place}
+        notify={notify}
+        onPhrase={(phrase) => {
+          onKeysChanged();
+          onPhrase(phrase);
+        }}
+        made={keys.find((key) => key.type === "recovery")?.createdAt}
+      />
+      <Passkeys place={place} vaultId={vaultId} keys={keys} notify={notify} onChanged={changed} />
       <KeyBackup place={place} notify={notify} />
       <AutoLock minutes={autoLock} onChange={onAutoLock} />
     </>
   );
 }
 
-function ChangePassword({ place, reactive, notify }: { place: OpenPlace; reactive: boolean; notify: Notify }) {
+function ChangePassword({
+  place,
+  reactive,
+  notify,
+  onChanged,
+}: {
+  place: OpenPlace;
+  reactive: boolean;
+  notify: Notify;
+  onChanged: () => Promise<void>;
+}) {
   const [forgotten, setForgotten] = useState(false);
   const [current, setCurrent] = useState("");
   const [phrase, setPhrase] = useState("");
@@ -85,6 +109,7 @@ function ChangePassword({ place, reactive, notify }: { place: OpenPlace; reactiv
       for (const clear of [setCurrent, setPhrase, setNext, setRepeat]) clear("");
       setForgotten(false);
       notify(`Password changed.${oldVersionsRemain ? OLD_VERSIONS : ""}`, oldVersionsRemain ? "bad" : "good");
+      await onChanged();
     });
   };
 
@@ -224,7 +249,7 @@ function Passkeys({
         the password goes on working next to it.
       </p>
       {others.length > 0 && (
-        <ul className="entries">
+        <ul className="entries plain">
           {others.map((key) => (
             <li key={key.id}>
               <span className="name">

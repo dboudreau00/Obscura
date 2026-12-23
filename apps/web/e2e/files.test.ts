@@ -14,6 +14,7 @@ import {
   button,
   complaints,
   createVault,
+  expectNames,
   fileIn,
   goTo,
   names,
@@ -52,13 +53,6 @@ const toTop = async (page: Page) => {
   await page.locator(".crumbs [aria-current=page]", { hasText: "All files" }).waitFor();
   await page.locator("[aria-busy=false]").waitFor();
 };
-const waitForNames = async (page: Page, wanted: string[]) => {
-  await page
-    .waitForFunction((wanted) => JSON.stringify([...document.querySelectorAll(".entries .label")].map((label) => label.textContent)) === JSON.stringify(wanted), wanted)
-    .catch(() => {});
-  assert.deepEqual(await names(page), wanted);
-};
-
 /** A real picture of one colour, so that the browser has something to decode. */
 function png(red: number): Buffer {
   const crc = (data: Buffer): number => {
@@ -92,11 +86,11 @@ describe("uploading", () => {
       await page.getByLabel("Upload folder").setInputFiles(join(dir, "Trip"));
       await page.getByText("Stored 4 files.").nth(i).waitFor();
     }
-    await waitForNames(page, ["Trip"]);
+    await expectNames(page, ["Trip"]);
     await openFolder(page, "Trip");
-    await waitForNames(page, ["day 1", "day 2", "my.photos"]);
+    await expectNames(page, ["day 1", "day 2", "my.photos"]);
     await openFolder(page, "my.photos");
-    await waitForNames(page, ["IMG_1 (2).jpg", "IMG_1.jpg", "README", "README (2)"]);
+    await expectNames(page, ["IMG_1 (2).jpg", "IMG_1.jpg", "README", "README (2)"]);
   });
 
   it("takes a dropped folder as it is, the empty ones in it included", async () => {
@@ -112,12 +106,12 @@ describe("uploading", () => {
       await session.send("Input.dispatchDragEvent", { type, x: x + width / 2, y: y + height / 2, data: { items: [], files: [join(dir, "Dropped"), fileIn(dir, "loose.txt", "y")], dragOperationsMask: 1 } });
     }
     await page.getByText("Stored 2 files.").waitFor();
-    await waitForNames(page, ["Dropped", "loose.txt"]);
+    await expectNames(page, ["Dropped", "loose.txt"]);
     await openFolder(page, "Dropped");
-    await waitForNames(page, ["also empty", "deep", "empty"]);
+    await expectNames(page, ["also empty", "deep", "empty"]);
     await openFolder(page, "deep");
     await openFolder(page, "er");
-    await waitForNames(page, ["note.txt"]);
+    await expectNames(page, ["note.txt"]);
   });
 
   it("stores what it can, and lists what it could not with the reason", async () => {
@@ -128,7 +122,7 @@ describe("uploading", () => {
     const report = page.getByRole("alert");
     await report.getByText("2 files stored, 1 not stored.").waitFor();
     assert.match(await report.innerText(), /long name long name[^]*The name is too long/);
-    await waitForNames(page, ["a.txt", "b.txt"]);
+    await expectNames(page, ["a.txt", "b.txt"]);
     await report.getByRole("button", { name: "Close" }).click();
     await report.waitFor({ state: "detached" });
   });
@@ -154,7 +148,7 @@ describe("uploading", () => {
     await page.getByLabel("Upload files").setInputFiles(note);
     await page.getByLabel("Upload files").setInputFiles(note);
     await page.getByText("Stored 1 file.").nth(2).waitFor();
-    await waitForNames(page, ["big.bin", "twice (2).txt", "twice.txt"]);
+    await expectNames(page, ["big.bin", "twice (2).txt", "twice.txt"]);
   });
 });
 
@@ -165,7 +159,7 @@ describe("folders and names", () => {
     await button(page, "New folder").click();
     await page.getByLabel("Name", { exact: true }).fill("Papers");
     await page.keyboard.press("Enter");
-    await waitForNames(page, ["Papers", "one.txt", "two.txt"]);
+    await expectNames(page, ["Papers", "one.txt", "two.txt"]);
 
     await rowAction(page, "one.txt", "Rename");
     for (const [name, words] of [
@@ -179,7 +173,7 @@ describe("folders and names", () => {
     }
     await page.getByLabel("Name", { exact: true }).fill("first.txt");
     await button(page, "Rename").click();
-    await waitForNames(page, ["Papers", "first.txt", "two.txt"]);
+    await expectNames(page, ["Papers", "first.txt", "two.txt"]);
 
     await rowAction(page, "first.txt", "Move");
     const dialog = page.getByRole("dialog");
@@ -187,14 +181,14 @@ describe("folders and names", () => {
     await dialog.getByRole("button", { name: "Papers" }).click();
     await dialog.getByText("No folders in here.").waitFor();
     await dialog.getByRole("button", { name: "Move here" }).click();
-    await waitForNames(page, ["Papers", "two.txt"]);
+    await expectNames(page, ["Papers", "two.txt"]);
 
     await rowAction(page, "Papers", "Rename");
     await page.getByLabel("Name", { exact: true }).fill("Documents");
     await button(page, "Rename").click();
-    await waitForNames(page, ["Documents", "two.txt"]);
+    await expectNames(page, ["Documents", "two.txt"]);
     await openFolder(page, "Documents");
-    await waitForNames(page, ["first.txt"]);
+    await expectNames(page, ["first.txt"]);
     await toTop(page);
 
     await rowAction(page, "Documents", "Move");
@@ -203,10 +197,10 @@ describe("folders and names", () => {
 
     await rowAction(page, "Documents", "Delete");
     await button(page, "Move to trash").click();
-    await waitForNames(page, ["two.txt"]);
+    await expectNames(page, ["two.txt"]);
     await button(page, "Undo").click();
     await page.getByText("Restored Documents/first.txt.").waitFor();
-    await waitForNames(page, ["Documents", "two.txt"]);
+    await expectNames(page, ["Documents", "two.txt"]);
   });
 
   it("show how large and how old things are", async () => {
@@ -223,10 +217,10 @@ describe("deleting", () => {
     const { page } = await withVault();
     await upload(page, [fileIn(dir, "keep.txt", "k"), fileIn(dir, "drop.txt", "d")]);
     await rowAction(page, "drop.txt", "Delete");
-    await waitForNames(page, ["keep.txt"]);
+    await expectNames(page, ["keep.txt"]);
     assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), "BODY");
     await button(page, "Undo").click();
-    await waitForNames(page, ["drop.txt", "keep.txt"]);
+    await expectNames(page, ["drop.txt", "keep.txt"]);
   });
 
   it("goes to a trash that gives back, and forgets only after asking", async () => {
@@ -248,7 +242,7 @@ describe("deleting", () => {
     await page.getByRole("dialog").getByRole("button", { name: "Empty the trash" }).click();
     await page.getByText("The trash is empty.").waitFor();
     await goTo(page, "Files");
-    await waitForNames(page, ["2.txt"]);
+    await expectNames(page, ["2.txt"]);
   });
 
   it("loses nothing when a folder is deleted in one tab while another one stores into it", async () => {
@@ -258,7 +252,7 @@ describe("deleting", () => {
     await button(page, "New folder").click();
     await page.getByLabel("Name", { exact: true }).fill("Shared");
     await page.keyboard.press("Enter");
-    await waitForNames(page, ["Shared"]);
+    await expectNames(page, ["Shared"]);
     await other.reload();
     await unlock(other);
     await openFolder(other, "Shared");
@@ -289,9 +283,9 @@ describe("deleting", () => {
     await page.getByRole("button", { name: "Restore" }).nth(2).waitFor();
     assert.equal(await page.getByRole("button", { name: "Restore" }).count(), 3);
     await goTo(page, "Files");
-    await waitForNames(page, ["Shared"]);
+    await expectNames(page, ["Shared"]);
     await openFolder(page, "Shared");
-    await waitForNames(page, Array.from({ length: 5 }, (_, i) => `after-${i}.bin`));
+    await expectNames(page, Array.from({ length: 5 }, (_, i) => `after-${i}.bin`));
   });
 });
 
@@ -305,13 +299,13 @@ describe("searching", () => {
     await page.getByText("Stored 3 files.").waitFor();
     const field = page.getByLabel("Search the vault");
     await field.fill("été".normalize("NFD"));
-    await waitForNames(page, ["Été à la mer.jpg"]);
+    await expectNames(page, ["Été à la mer.jpg"]);
     assert.match(await row(page, "Été à la mer.jpg").innerText(), /Find\/2025/);
     await field.fill("MER");
-    await waitForNames(page, ["Été à la mer.jpg", "mer.txt"]);
+    await expectNames(page, ["Été à la mer.jpg", "mer.txt"]);
     await field.fill("2025");
     await button(page, "2025").click();
-    await waitForNames(page, ["Été à la mer.jpg", "other.txt"]);
+    await expectNames(page, ["Été à la mer.jpg", "other.txt"]);
     assert.equal(await field.inputValue(), "");
     await field.fill("nothing like this");
     await page.getByText("Nothing in the vault has “nothing like this” in its name.").waitFor();
@@ -392,13 +386,13 @@ describe("without a mouse", () => {
     await press("Enter");
     await page.keyboard.type("Letters");
     await press("Enter");
-    await waitForNames(page, ["Letters"]);
+    await expectNames(page, ["Letters"]);
     await tabTo(/Actions for Letters/);
     await press("Enter", "Enter"); // the first item is Rename
     await page.getByLabel("Name", { exact: true }).waitFor();
     await page.keyboard.type("Post");
     await press("Enter");
-    await waitForNames(page, ["Post"]);
+    await expectNames(page, ["Post"]);
     await tabTo(/^ {2}Lock/);
     await press("Enter");
     await page.getByLabel("Password", { exact: true }).waitFor();

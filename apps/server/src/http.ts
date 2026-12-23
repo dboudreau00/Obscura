@@ -60,6 +60,8 @@ export function addressBucket(address: string): string {
 export function coarseAddress(address: string | undefined): string | null {
   if (!address) return null;
   const plain = plainAddress(address);
+  // The same machine, or a proxy on it that nobody has told this server about.
+  if (plain === "::1" || /^127\./.test(plain)) return "localhost";
   if (isIP(plain) === 4) return `${plain.split(".").slice(0, 3).join(".")}.0/24`;
   if (isIP(plain) === 6) return `${groupsOf(plain).slice(0, 3).join(":")}::/48`;
   return null;

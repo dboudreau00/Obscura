@@ -186,6 +186,30 @@ export function parseManifest(raw: Uint8Array): VaultManifest {
   return root as unknown as VaultManifest;
 }
 
+/**
+ * Build a manifest again from the wrapped keys alone, for a vault whose manifest is lost while a server still has
+ * a copy of its wraps.
+ *
+ * Nothing here is taken on trust. The wraps are checked like any other manifest, and each is bound to this vault
+ * id, so wraps of another vault do not open anything. The chunk size only matters for files that are stored from
+ * now on: every existing file says its own.
+ */
+export function manifestFromWraps(vaultId: string, keyWraps: KeyWrap[]): VaultManifest {
+  const dates = keyWraps.map((wrap) => wrap?.createdAt).filter((date) => typeof date === "string");
+  return parseManifest(
+    utf8(
+      JSON.stringify({
+        format: VAULT_FORMAT,
+        version: FORMAT_VERSION,
+        vaultId,
+        createdAt: dates.sort()[0] ?? new Date().toISOString(),
+        content: { chunkSize: DEFAULT_CHUNK_SIZE },
+        keyWraps,
+      }),
+    ),
+  );
+}
+
 export interface CreateVaultResult {
   vault: Vault;
   manifest: VaultManifest;

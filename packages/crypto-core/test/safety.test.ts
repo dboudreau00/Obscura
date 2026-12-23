@@ -29,6 +29,7 @@ import {
   importArchive,
   listTrash,
   loadState,
+  manifestFromWraps,
   moveToTrash,
   openKeyBackup,
   parseKeyBackup,
@@ -355,6 +356,29 @@ describe("a forgotten password", () => {
     const other = await Vault.create(new MemoryBackend(), PASSWORD, { argon2: FAST_ARGON2 });
     await assert.rejects(() => vault.resetPassword(other.recoveryCode, "a new one", { params: FAST_ARGON2 }), UnlockError);
     assert.equal(await opens(backend, PASSWORD), true);
+  });
+});
+
+describe("a manifest built from the wraps alone", () => {
+  it("opens the vault with every way in, and its files", async () => {
+    const { backend, vault, recoveryCode } = await slowVault();
+    await vault.writeFile("Trip/a.txt", text("a"));
+    const { vaultId, keyWraps } = vault.manifest;
+    await backend.delete("vault.obscura.json");
+    assert.equal((await Vault.inspect(backend)).state, "orphaned");
+
+    await Vault.restoreManifest(backend, manifestFromWraps(vaultId, JSON.parse(JSON.stringify(keyWraps))));
+    const again = await Vault.unlockWithPassword(backend, PASSWORD);
+    assert.equal(read(await again.readFile("Trip/a.txt")), "a");
+    await Vault.unlockWithRecovery(backend, recoveryCode);
+  });
+
+  it("is refused for wraps that make no sense, and opens nothing with another vault's", async () => {
+    const { vault } = await slowVault();
+    for (const wraps of [[], [null], [{ id: "x" }]]) assert.throws(() => manifestFromWraps("vlt_x", wraps as never), FormatError);
+    const backend = new MemoryBackend();
+    await Vault.restoreManifest(backend, manifestFromWraps("vlt_another", [...vault.manifest.keyWraps]));
+    assert.equal(await opens(backend, PASSWORD), false);
   });
 });
 

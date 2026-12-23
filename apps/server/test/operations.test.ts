@@ -13,7 +13,7 @@ import { beforeEach, describe, it } from "node:test";
 import { renderMetrics, resetMetrics } from "../src/observability.ts";
 import { PASSWORD, nextCode, sampleWrap, startServer } from "./helpers.ts";
 
-const { base, call, db, enableTotp, makeUser, signIn } = await startServer({ OBSCURA_METRICS_TOKEN: "metrics-token" });
+const { base, call, config, db, enableTotp, makeUser, signIn } = await startServer({ OBSCURA_METRICS_TOKEN: "metrics-token" });
 
 beforeEach(() => db.resetRateLimits());
 
@@ -119,10 +119,17 @@ describe("audit log", () => {
   });
 
   it("coarsens the client address rather than storing it", async () => {
-    const { token } = await makeUser("coarse@example.com");
-    const entries = await call("GET", "/v1/account/audit", { token });
-    const hints = new Set((entries.json.entries as Array<{ client_hint: string | null }>).map((entry) => entry.client_hint));
-    assert.deepEqual([...hints], ["127.0.0.0/24"]);
+    config.trustedProxies = 1;
+    try {
+      const headers = { "x-forwarded-for": "203.0.113.77" };
+      const { token, userId } = await makeUser("coarse@example.com");
+      await call("POST", "/v1/auth/login", { body: { email: "coarse@example.com", password: "wrong" }, headers });
+      const entries = await call("GET", "/v1/account/audit", { token });
+      assert.equal(entries.json.entries[0].client_hint, "203.0.113.0/24");
+      assert.ok(!JSON.stringify(db.exportUser(userId)).includes("203.0.113.77"));
+    } finally {
+      config.trustedProxies = 0;
+    }
   });
 
   it("records a refresh-token reuse, the loudest signal available", async () => {

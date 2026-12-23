@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
+import { api, type ServerConfig } from "./api.ts";
 import { LockedView, type OpenVault } from "./LockedView.tsx";
 import { OpenView } from "./OpenView.tsx";
 import { RecoveryPhrase } from "./RecoveryPhrase.tsx";
@@ -24,6 +25,8 @@ export function App() {
   const [phrase, setPhrase] = useState<(NewPhrase & { replaces: boolean }) | null>(null);
   /** The optional high-motion interface. Presentation only — it touches no vault state. */
   const [reactive, setReactive] = useReactiveUI();
+  /** What the server offers. Null when there is none, and then nothing that needs one is on the screen. */
+  const [server, setServer] = useState<ServerConfig | null>(null);
   const rippleFrom = useRipple(reactive);
 
   useEffect(() => {
@@ -31,6 +34,10 @@ export function App() {
     // the lock seat itself, short enough that nobody waiting on it notices.
     const timer = window.setTimeout(() => setBooting(false), 1150);
     return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    api.config().then(setServer, () => {});
   }, []);
 
   // A phrase that is on the screen and nowhere else, or a trial vault, which exists only in this tab.
@@ -55,7 +62,7 @@ export function App() {
       {/* Ripples are delegated from the shell, so every button inside gets them from one wiring
           point rather than each one being rewritten. */}
       <div className="shell" onPointerDown={rippleFrom}>
-        {!vault && <LockedView reactive={reactive} resume={locked} notify={notify} onOpen={open} />}
+        {!vault && <LockedView reactive={reactive} server={server} resume={locked} notify={notify} onOpen={open} />}
         {vault && phrase && (
           <main className="narrow">
             <RecoveryPhrase {...phrase} onNotify={notify} onDone={() => setPhrase(null)} />
@@ -65,6 +72,7 @@ export function App() {
           <OpenView
             key={vault.place.found.session}
             vault={vault}
+            server={server}
             reactive={reactive}
             onReactive={setReactive}
             notify={notify}

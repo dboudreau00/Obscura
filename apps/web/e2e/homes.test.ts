@@ -12,6 +12,7 @@ import {
   button,
   complaints,
   createVault,
+  expectNames,
   fileIn,
   goTo,
   lock,
@@ -76,7 +77,7 @@ describe("a vault in this browser", () => {
     assert.equal(await upload(page, [photoFile, noteFile]), "Stored 2 files.");
     await page.reload();
     await unlock(page);
-    assert.deepEqual(await names(page), ["note.txt", "写真 été.jpg"]);
+    await expectNames(page, ["note.txt", "写真 été.jpg"]);
     assert.ok((await download(page, "写真 été.jpg")).equals(photo));
   });
 
@@ -92,7 +93,7 @@ describe("a vault in this browser", () => {
     const second = await savedProfile(base, profile);
     const again = await openConsole(second);
     await unlock(again);
-    assert.deepEqual(await names(again), ["note.txt"]);
+    await expectNames(again, ["note.txt"]);
     await second.close();
   });
 
@@ -102,7 +103,7 @@ describe("a vault in this browser", () => {
     await lock(page);
     for (let i = 0; i < 3; i++) await button(page, /^My vault/).click();
     await unlock(page);
-    assert.deepEqual(await names(page), ["note.txt"]);
+    await expectNames(page, ["note.txt"]);
   });
 
   it("says that the browser may delete it, until the browser agrees to keep it", async () => {
@@ -191,7 +192,7 @@ describe("a vault in this browser", () => {
       await page.reload();
       await button(page, /^Vault in this browser/).click();
       await unlock(page);
-      assert.deepEqual(await names(page), ["note.txt"]);
+      await expectNames(page, ["note.txt"]);
     }
   });
 
@@ -215,7 +216,7 @@ describe("a vault in a folder", () => {
     await upload(page, noteFile);
     await page.reload();
     await unlock(page);
-    assert.deepEqual(await names(page), ["note.txt"]);
+    await expectNames(page, ["note.txt"]);
   });
 
   it("asks for one click when the browser wants permission again", async () => {
@@ -321,7 +322,7 @@ describe("a trial vault", () => {
     await upload(page, noteFile);
     await lock(page);
     await unlock(page);
-    assert.deepEqual(await names(page), ["note.txt"]);
+    await expectNames(page, ["note.txt"]);
 
     const asked: string[] = [];
     page.on("dialog", (dialog) => {
@@ -338,7 +339,7 @@ describe("a trial vault", () => {
     await page.getByRole("dialog", { name: "Delete the trial vault?" }).waitFor();
     await button(page, "Cancel").click();
     await unlock(page);
-    assert.deepEqual(await names(page), ["note.txt"], "it was only asked about, and is still there");
+    await expectNames(page, ["note.txt"]);
   });
 });
 
@@ -351,14 +352,14 @@ describe("two vaults", () => {
     await button(page, /^This browser/).click();
     await createVault(page, "second password");
     await page.getByRole("heading", { name: "My vault 2" }).waitFor();
-    assert.deepEqual(await names(page), []);
+    await expectNames(page, []);
     await lock(page);
     await button(page, /^My vault In/).click();
     await page.getByLabel("Password", { exact: true }).fill("second password");
     await button(page, "Unlock").click();
     await page.getByRole("alert").waitFor();
     await unlock(page, "first password");
-    assert.deepEqual(await names(page), ["note.txt"]);
+    await expectNames(page, ["note.txt"]);
   });
 
   it("never mix, not even when the vault is changed in the middle of an upload", async () => {
@@ -381,7 +382,7 @@ describe("two vaults", () => {
     await page.waitForTimeout(1000);
     await page.reload();
     await unlock(page, "shared password");
-    assert.deepEqual(await names(page), [], "files of the private vault in the shared one");
+    await expectNames(page, []);
     await lock(page);
     await button(page, /^My vault In/).click();
     await unlock(page, "private password");
@@ -423,7 +424,7 @@ describe("two tabs", () => {
     await page.waitForTimeout(1500);
     await page.reload();
     await unlock(page);
-    assert.deepEqual(await names(page), []);
+    await expectNames(page, []);
     await goTo(page, "Trash");
     await page.locator(".entries li").first().waitFor();
     assert.equal(await page.getByRole("button", { name: "Restore" }).count(), 16);

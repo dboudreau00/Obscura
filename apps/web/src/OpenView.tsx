@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 
+import { Account } from "./Account.tsx";
 import { CheckExport } from "./CheckExport.tsx";
 import { Dialog } from "./Dialog.tsx";
 import { Files } from "./Files.tsx";
@@ -15,13 +16,15 @@ import { ReactiveToggle } from "./Reactive.tsx";
 import { Security } from "./Security.tsx";
 import type { Notify } from "./Toasts.tsx";
 import { Trash } from "./Trash.tsx";
+import { followKeys } from "./accountCopy.ts";
 import { useAction } from "./actions.ts";
+import type { ServerConfig } from "./api.ts";
 import { useAutoLock } from "./autoLock.ts";
 import { useJobs, useLeaveWarning } from "./jobs.ts";
 import type { NewPhrase } from "./protocol.ts";
 import { updateVault } from "./vaultList.ts";
 
-type Page = "files" | "trash" | "import" | "security" | "check";
+type Page = "files" | "trash" | "import" | "security" | "check" | "account";
 
 const PAGES: { id: Page; label: string }[] = [
   { id: "files", label: "Files" },
@@ -29,6 +32,7 @@ const PAGES: { id: Page; label: string }[] = [
   { id: "import", label: "Import" },
   { id: "security", label: "Security" },
   { id: "check", label: "Check and export" },
+  { id: "account", label: "Account" },
 ];
 
 /** For a vault that is on no list, and so has no settings. */
@@ -36,6 +40,7 @@ const DEFAULT_AUTO_LOCK = 15;
 
 export function OpenView({
   vault,
+  server,
   reactive,
   onReactive,
   notify,
@@ -43,6 +48,7 @@ export function OpenView({
   onPhrase,
 }: {
   vault: OpenVault;
+  server: ServerConfig | null;
   reactive: boolean;
   onReactive: (on: boolean) => void;
   notify: Notify;
@@ -94,7 +100,11 @@ export function OpenView({
         <Menu
           label="Menu"
           className="ghost"
-          items={PAGES.map(({ id, label }) => ({ label, current: id === page, run: () => setPage(id) }))}
+          items={PAGES.filter(({ id }) => id !== "account" || server).map(({ id, label }) => ({
+            label,
+            current: id === page,
+            run: () => setPage(id),
+          }))}
           footer={<ReactiveToggle on={reactive} onChange={onReactive} />}
         >
           Menu
@@ -121,7 +131,11 @@ export function OpenView({
             onPhrase={onPhrase}
             autoLock={autoLock}
             onAutoLock={changeAutoLock}
+            onKeysChanged={() => void followKeys(place, vaultId).then((problem) => problem && notify(problem, "bad"))}
           />
+        )}
+        {page === "account" && server && (
+          <Account config={server} place={place} vaultId={vaultId} trial={entry === null} notify={notify} />
         )}
         {page === "check" && <CheckExport place={place} jobs={jobs} notify={notify} />}
       </main>

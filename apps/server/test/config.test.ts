@@ -132,6 +132,7 @@ describe("the visitor's address", () => {
     assert.equal(coarseAddress("203.0.113.7"), "203.0.113.0/24");
     assert.equal(coarseAddress("2001:db8::1"), "2001:db8:0::/48");
     assert.equal(coarseAddress("2001:db8:1:2:3:4:5:6"), "2001:db8:1::/48");
+    assert.deepEqual(["127.0.0.1", "::1", "::ffff:127.0.0.1"].map(coarseAddress), Array(3).fill("localhost"));
     assert.equal(coarseAddress("unknown"), null);
     assert.equal(coarseAddress(undefined), null);
   });

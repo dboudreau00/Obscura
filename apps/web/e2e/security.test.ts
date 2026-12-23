@@ -14,10 +14,10 @@ import {
   button,
   complaints,
   createVault,
+  expectNames,
   fileIn,
   goTo,
   lock,
-  names,
   newProfile,
   openConsole,
   passPhrase,
@@ -191,7 +191,7 @@ describe("passkeys", () => {
     await lock(page);
     await button(page, "Use a passkey").click();
     await button(page, "Lock").waitFor();
-    assert.deepEqual(await names(page), ["note.txt"]);
+    await expectNames(page, ["note.txt"]);
     assert.deepEqual(requests, []);
 
     // One per device.
@@ -264,7 +264,7 @@ describe("a key backup", () => {
       await page.getByLabel("The recovery phrase that seals the backup").fill(phrase);
       await page.getByRole("dialog").getByRole("button", { name: "Restore", exact: true }).click();
       await unlock(page);
-      assert.deepEqual(await names(page), ["note.txt"]);
+      await expectNames(page, ["note.txt"]);
     }
   });
 

@@ -14,9 +14,11 @@ import { Menu } from "./Menu.tsx";
 import { PhraseField } from "./PhraseField.tsx";
 import { StrengthMeter } from "./Reactive.tsx";
 import { RestoreBackup } from "./RestoreBackup.tsx";
+import { RestoreFromAccount } from "./RestoreFromAccount.tsx";
 import { passwordProblem } from "./Security.tsx";
 import type { Notify } from "./Toasts.tsx";
 import { codeOf, messageOf, useAction } from "./actions.ts";
+import type { ServerConfig } from "./api.ts";
 import { askPasskey, canUsePasskeys } from "./passkeys.ts";
 import type { NewPhrase, Unlocked } from "./protocol.ts";
 import { vaultClient, type OpenPlace } from "./vaultClient.ts";
@@ -65,6 +67,7 @@ export function whereIs(entry: VaultEntry | null): string {
 
 export interface LockedViewProps {
   reactive: boolean;
+  server: ServerConfig | null;
   /**
    * The vault that was locked a moment ago. Its place is still open in the worker, and for a trial vault that
    * is the only place where it exists.
@@ -74,7 +77,7 @@ export interface LockedViewProps {
   onOpen: (vault: OpenVault) => void;
 }
 
-export function LockedView({ reactive, resume, notify, onOpen }: LockedViewProps) {
+export function LockedView({ reactive, server, resume, notify, onOpen }: LockedViewProps) {
   const [vaults, setVaults] = useState(listVaults);
   /** Id of the entry whose door is showing, or "trial". */
   const [selected, setSelected] = useState<string | null>(() => {
@@ -160,6 +163,7 @@ export function LockedView({ reactive, resume, notify, onOpen }: LockedViewProps
                   entry={entry}
                   resume={resume?.entry?.id === entry.id ? resume.place : null}
                   reactive={reactive}
+                  server={server}
                   onMark={setMark}
                   onChanged={refresh}
                   onOpen={(place, unlocked, phrase) => open(entry, place, unlocked, phrase)}
@@ -182,6 +186,7 @@ export function LockedView({ reactive, resume, notify, onOpen }: LockedViewProps
             entry={null}
             resume={resume && !resume.entry ? resume.place : null}
             reactive={reactive}
+            server={server}
             onMark={setMark}
             onChanged={refresh}
             onOpen={(place, unlocked, phrase) => open(null, place, unlocked, phrase)}
@@ -346,12 +351,13 @@ interface DoorProps {
   /** The place, if the worker has it open already. */
   resume: OpenPlace | null;
   reactive: boolean;
+  server: ServerConfig | null;
   onMark: (state: LockState) => void;
   onChanged: () => void;
   onOpen: (place: OpenPlace, unlocked: Unlocked, phrase?: NewPhrase) => void;
 }
 
-function Door({ entry, resume, reactive, onMark, onChanged, onOpen }: DoorProps) {
+function Door({ entry, resume, reactive, server, onMark, onChanged, onOpen }: DoorProps) {
   const [look, setLook] = useState<Look>({ state: "looking" });
   const [round, setRound] = useState(0);
   const again = useCallback(() => setRound((current) => current + 1), []);
@@ -442,7 +448,17 @@ function Door({ entry, resume, reactive, onMark, onChanged, onOpen }: DoorProps)
       );
 
     case "found":
-      return <Found entry={entry} place={look.place} reactive={reactive} onMark={onMark} onAgain={again} onOpen={onOpen} />;
+      return (
+        <Found
+          entry={entry}
+          place={look.place}
+          reactive={reactive}
+          server={server}
+          onMark={onMark}
+          onAgain={again}
+          onOpen={onOpen}
+        />
+      );
   }
 }
 
@@ -476,6 +492,7 @@ function Found({
   entry,
   place,
   reactive,
+  server,
   onMark,
   onAgain,
   onOpen,
@@ -483,6 +500,7 @@ function Found({
   entry: VaultEntry | null;
   place: OpenPlace;
   reactive: boolean;
+  server: ServerConfig | null;
   onMark: (state: LockState) => void;
   onAgain: () => void;
   onOpen: DoorProps["onOpen"];
@@ -490,15 +508,29 @@ function Found({
   const { state, vaultId } = place.found;
   const action = useAction();
   const [startOver, setStartOver] = useState(false);
-  const [restoring, setRestoring] = useState(false);
+  const [restoring, setRestoring] = useState<"backup" | "account" | null>(null);
   const known = entry?.vaultId ?? null;
 
-  const restore = (primary: boolean) => (
-    <button type="button" className={primary ? "primary" : "link"} onClick={() => setRestoring(true)}>
-      Restore from a key backup
-    </button>
+  const restore = (prominent: boolean) => (
+    <>
+      <button type="button" className={prominent ? "primary" : "link"} onClick={() => setRestoring("backup")}>
+        Restore from a key backup
+      </button>
+      {server && (
+        <button type="button" className={prominent ? "ghost" : "link"} onClick={() => setRestoring("account")}>
+          Restore from my account
+        </button>
+      )}
+    </>
   );
-  const dialog = restoring && <RestoreBackup place={place} onRestored={onAgain} onClose={() => setRestoring(false)} />;
+  const dialog = (
+    <>
+      {restoring === "backup" && <RestoreBackup place={place} onRestored={onAgain} onClose={() => setRestoring(null)} />}
+      {restoring === "account" && server && (
+        <RestoreFromAccount config={server} place={place} known={known} onRestored={onAgain} onClose={() => setRestoring(null)} />
+      )}
+    </>
+  );
 
   if (state === "vault") {
     return (
