@@ -129,12 +129,14 @@ fun EmptyState(
     ) {
         LockMark(state = lockState, size = 56.dp)
         Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
-        Text(
-            detail,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
+        if (detail.isNotEmpty()) {
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
         action?.invoke()
     }
 }
@@ -142,9 +144,7 @@ fun EmptyState(
 /**
  * The load screen.
  *
- * There is genuinely something to wait for — the last-used storage backend is reconnected and, on
- * a filesystem vault, the manifest is read off disk — so this is not a delay invented to show a
- * logo. The shackle seats itself into the body on arrival: the app's first frame is the vault
+ * There is something to wait for: the app looks whether there is a vault, and what kind. The shackle seats itself into the body on arrival: the app's first frame is the vault
  * closing, which is the honest state, and every unlock afterwards is that same mark opening.
  */
 @Composable

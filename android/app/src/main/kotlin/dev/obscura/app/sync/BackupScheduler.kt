@@ -6,191 +6,94 @@ import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkInfo
 import androidx.work.WorkManager
-import androidx.lifecycle.asFlow
-import dev.obscura.app.vault.BackupSettings
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import dev.obscura.app.vault.VaultRepository
 import java.util.concurrent.TimeUnit
 
 /**
- * Schedules camera-roll backup — the thing that makes this app worth installing.
+ * Decides when the camera-roll backup looks for new photos.
  *
- * Two triggers, because either alone is insufficient:
+ *  1. **When the gallery changes.** The system watches the media index and starts a worker of ours, whether or not the
+ *     app is running. An observer inside the app would only see photos taken while someone looks at Obscura.
+ *  2. **Every six hours.** The first can be missed: a sleeping phone, a system under pressure.
+ *  3. **When the vault is opened**, because only then can anything be stored.
  *
- *  1. **A content-URI trigger on the MediaStore.** This is how automatic backup actually works: the
- *     system watches the media collections and starts our worker when they change, *whether or not
- *     the app is running*. An in-process `ContentObserver` only fires while the app is alive, which
- *     for a backup tool means it fires almost never — the user takes a photo in the camera app, not
- *     in ours.
- *  2. **A periodic sweep.** The trigger can be missed: the device may be in Doze, the constraints
- *     may not be met when the photo is taken, or the OS may drop the job under memory pressure.
- *     The sweep is the backstop that makes "eventually everything is backed up" true rather than
- *     aspirational, and because progress is a watermark it costs nothing when there is no work.
+ * All of them end in one run under one name, so that two never work at the same time.
  *
- * A `ContentUriTrigger` is one-shot by design, so it must be re-armed after every firing or the
- * feature silently stops after the first photo — which looks exactly like it working, until you
- * check.
- *
- * Re-arming is why there are three unique work names rather than two. The trigger starts
- * [MediaTriggerWorker], which only enqueues [BackupWorker] under a *different* name. The backup
- * worker then re-arms the trigger. Doing the re-arm from inside the triggered worker itself cancels
- * that worker mid-run — `REPLACE` on a unique name kills the instance currently running under it —
- * and the emulator log showed exactly that: started at 21:44:28.596, cancelled at 21:44:28.648.
+ * The bell of the gallery rings once and has to be armed again. The worker it starts cannot do that itself: putting a
+ * new one in its own place cancels it. So it only orders a run, and the run arms the bell.
  */
 object BackupScheduler {
+    private const val BELL = "obscura.camera-roll-trigger"
+    private const val SWEEP = "obscura.camera-roll-sweep"
+    private const val RUN = "obscura.camera-roll-run"
 
-    private const val PERIODIC_WORK = "obscura.camera-roll-backup"
-    private const val TRIGGER_WORK = "obscura.camera-roll-trigger"
-    private const val RUN_WORK = "obscura.camera-roll-run"
+    /** Names of version 0.5, whose runs could overlap with each other. */
+    private val RETIRED = listOf("obscura.camera-roll-backup", "obscura.camera-roll-now")
 
     /**
-     * How long to wait after the gallery changes before starting.
-     *
-     * A burst shot or a video finishing writing produces many change notifications in a few
-     * seconds. Waiting coalesces them into one run instead of thrashing the worker, and gives the
-     * camera app time to finish writing the file — starting mid-write is how you back up a
-     * truncated photo.
+     * How long to wait after a change. A burst or the end of a recording rings many times within seconds, and the
+     * camera needs a moment to finish writing.
      */
-    private const val TRIGGER_DELAY_SECONDS = 10L
+    private const val SETTLE_SECONDS = 10L
+    private const val LONGEST_SECONDS = 60L
 
-    /** The longest we will hold a batch of changes before running regardless. */
-    private const val TRIGGER_MAX_DELAY_SECONDS = 60L
-
-    fun constraints(settings: BackupSettings): Constraints =
-        Constraints.Builder()
-            .setRequiredNetworkType(
-                if (settings.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED,
-            )
-            .setRequiresCharging(settings.chargingOnly)
-            // Never contribute to a dead battery. A backup is never urgent enough to be the reason
-            // someone's phone died.
-            .setRequiresBatteryNotLow(true)
-            .setRequiresStorageNotLow(true)
-            .build()
-
-    /** Turn automatic backup on. Idempotent — safe to call on every app start. */
-    fun enable(context: Context, settings: BackupSettings) {
+    /** Turn automatic backup on. Can be called at every start. */
+    fun enable(context: Context) {
         val work = WorkManager.getInstance(context)
-
-        val periodic = PeriodicWorkRequestBuilder<BackupWorker>(6, TimeUnit.HOURS)
-            .setConstraints(constraints(settings))
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
-            .addTag(TAG)
-            .build()
-
+        RETIRED.forEach(work::cancelUniqueWork)
         work.enqueueUniquePeriodicWork(
-            PERIODIC_WORK,
-            // UPDATE rather than KEEP: the constraints come from user settings, so toggling
-            // "Wi-Fi only" has to actually change the scheduled job. KEEP would silently ignore it.
-            ExistingPeriodicWorkPolicy.UPDATE,
-            periodic,
+            SWEEP, ExistingPeriodicWorkPolicy.UPDATE, PeriodicWorkRequestBuilder<MediaTriggerWorker>(6, TimeUnit.HOURS).build(),
         )
-
-        armContentTrigger(context, settings)
+        armBell(context)
     }
 
     fun disable(context: Context) {
         val work = WorkManager.getInstance(context)
-        work.cancelUniqueWork(PERIODIC_WORK)
-        work.cancelUniqueWork(TRIGGER_WORK)
-        work.cancelUniqueWork(RUN_WORK)
+        (RETIRED + BELL + SWEEP + RUN).forEach(work::cancelUniqueWork)
     }
 
-    /**
-     * (Re)arm the MediaStore trigger.
-     *
-     * Called on enable and again by the worker after every run, because the trigger fires once.
-     */
-    fun armContentTrigger(context: Context, settings: BackupSettings) {
-        val triggered = Constraints.Builder()
-            .setRequiredNetworkType(
-                if (settings.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED,
-            )
-            .setRequiresCharging(settings.chargingOnly)
-            .setRequiresBatteryNotLow(true)
+    fun armBell(context: Context) {
+        val gallery = Constraints.Builder()
             .addContentUriTrigger(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true)
             .addContentUriTrigger(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
-            .setTriggerContentUpdateDelay(TRIGGER_DELAY_SECONDS, TimeUnit.SECONDS)
-            .setTriggerContentMaxDelay(TRIGGER_MAX_DELAY_SECONDS, TimeUnit.SECONDS)
+            .setTriggerContentUpdateDelay(SETTLE_SECONDS, TimeUnit.SECONDS)
+            .setTriggerContentMaxDelay(LONGEST_SECONDS, TimeUnit.SECONDS)
             .build()
-
-        val request = OneTimeWorkRequestBuilder<MediaTriggerWorker>()
-            .setConstraints(triggered)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
-            .addTag(TAG)
-            .build()
-
         WorkManager.getInstance(context).enqueueUniqueWork(
-            TRIGGER_WORK,
-            // REPLACE: there must be exactly one armed trigger. Appending would accumulate one per
-            // photo taken, and the queue would grow forever.
-            ExistingWorkPolicy.REPLACE,
-            request,
+            BELL, ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<MediaTriggerWorker>().setConstraints(gallery).build(),
         )
+    }
+
+    /** Something may be new. Several at once are one run, and a run that is under way looks again before it ends. */
+    fun runSoon(context: Context) {
+        val constraints = chosen(context).setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
+        enqueue(context, ExistingWorkPolicy.KEEP, constraints, atOnce = false)
     }
 
     /**
-     * Start a backup because the gallery changed.
-     *
-     * A distinct unique name from the trigger, which is the whole point: [BackupWorker] re-arms the
-     * trigger, and it can only do that safely if it is not itself the trigger work.
+     * The vault has just been opened. Takes the place of a run that is waiting for its next try, because that may be
+     * hours away.
      */
-    fun enqueueBackupRun(context: Context, settings: BackupSettings) {
+    fun runAtUnlock(context: Context) =
+        enqueue(context, ExistingWorkPolicy.REPLACE, chosen(context), atOnce = !settings(context).chargingOnly)
+
+    /** Someone asked for it. The charger does not matter then. */
+    fun runNow(context: Context) = enqueue(context, ExistingWorkPolicy.REPLACE, Constraints.Builder(), atOnce = true)
+
+    private fun settings(context: Context) = VaultRepository.get(context).settings.backup.value
+
+    /** No network: the vault is on the phone. */
+    private fun chosen(context: Context) = Constraints.Builder().setRequiresCharging(settings(context).chargingOnly)
+
+    private fun enqueue(context: Context, policy: ExistingWorkPolicy, constraints: Constraints.Builder, atOnce: Boolean) {
         val request = OneTimeWorkRequestBuilder<BackupWorker>()
-            .setConstraints(constraints(settings))
+            .setConstraints(constraints.build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
-            .addTag(TAG)
-            .build()
-
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            RUN_WORK,
-            // KEEP: several photos arriving at once should coalesce into the run already queued,
-            // not cancel and restart it each time.
-            ExistingWorkPolicy.KEEP,
-            request,
-        )
+        if (atOnce) request.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+        WorkManager.getInstance(context).enqueueUniqueWork(RUN, policy, request.build())
     }
-
-    /**
-     * Run now, at the user's request.
-     *
-     * Expedited so it starts immediately rather than waiting for the scheduler, with a foreground
-     * fallback if the app has no expedited quota left. Network constraint only — someone who taps
-     * "Back up now" has decided they want it now, and refusing because the phone is not charging
-     * would be obtuse.
-     */
-    fun runNow(context: Context, settings: BackupSettings) {
-        val request = OneTimeWorkRequestBuilder<BackupWorker>()
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(
-                        if (settings.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED,
-                    )
-                    .build(),
-            )
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .addTag(TAG)
-            .build()
-
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            "obscura.camera-roll-now",
-            ExistingWorkPolicy.KEEP,
-            request,
-        )
-    }
-
-    /** True while any backup work is running or queued, for the UI. */
-    fun isRunning(context: Context): Flow<Boolean> =
-        WorkManager.getInstance(context)
-            .getWorkInfosByTagLiveData(TAG)
-            .asFlow()
-            .map { infos -> infos.any { it.state == WorkInfo.State.RUNNING } }
-
-    const val TAG = "obscura.backup"
 }

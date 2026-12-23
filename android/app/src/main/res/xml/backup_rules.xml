@@ -4,9 +4,8 @@
 
   `android:allowBackup="false"` already disables backup on every version, so this is belt and
   braces. It exists because that single attribute is easy to flip back on later by someone adding a
-  feature that wants it, and on this app that flip would push the Keystore-wrapped device key and
-  the local index into Google's backup pipeline — reintroducing precisely the exposure the vault
-  exists to prevent. Two independent statements of "no" are cheap.
+  feature that wants it, and on this app that flip would push the vault and the list of backed up
+  photos into Google's backup pipeline. Two independent statements of "no" are cheap.
 -->
 <full-backup-content>
     <exclude domain="root" path="." />

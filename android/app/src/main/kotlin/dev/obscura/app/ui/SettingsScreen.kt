@@ -2,152 +2,171 @@ package dev.obscura.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dev.obscura.app.AppModel
+import dev.obscura.app.vault.Home
+import dev.obscura.app.vault.VaultRepository.Seal
 
-/**
- * Security settings.
- *
- * Only controls that change behaviour live here. There is no "about" section and no toggle whose
- * effect is invisible — a settings screen full of decoration trains people not to read the one
- * setting that matters.
- */
+/** Only controls that change something. */
 @Composable
-fun SettingsScreen(
-    autoLockMinutes: Int,
-    lockOnBackground: Boolean,
-    storageDescription: String,
-    storageDetail: String,
-    busy: Boolean,
-    onAutoLockChange: (Int) -> Unit,
-    onLockOnBackgroundChange: (Boolean) -> Unit,
-    onLockNow: () -> Unit,
-    onExportVault: () -> Unit,
-    onSaveKeyBackup: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var minutes by remember { mutableIntStateOf(autoLockMinutes) }
-    var background by remember { mutableStateOf(lockOnBackground) }
+fun SettingsScreen(model: AppModel, onExport: () -> Unit, onKeyBackup: (Seal) -> Unit, onMove: () -> Unit, modifier: Modifier = Modifier) {
+    var sealing by remember { mutableStateOf(false) }
 
     Column(
-        modifier = modifier.fillMaxWidth().padding(16.dp),
+        modifier.verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("Security", style = MaterialTheme.typography.headlineSmall)
+        LockCard(model)
+
+        HomeCard(model, onMove)
 
         ObscuraCard {
             SectionTitle(
-                "Lock the vault after",
-                infoTitle = "Why auto-lock is a security control",
+                "Key backup",
+                infoTitle = "What it is for",
                 infoBody = listOf(
-                    "The master key exists in memory only while the vault is open. This setting bounds " +
-                        "how long that window is — which is the only defence available if the phone is " +
-                        "compromised while unlocked.",
-                    "The screen turning off always locks, whatever this is set to. That is the physical " +
-                        "\"I have put this down\" moment, and it should not be configurable.",
+                    "One small file in the vault opens everything else. If it is lost or damaged, no password helps. A key backup is a copy of it.",
+                    "It does not contain your files.",
                 ),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(1, 5, 15, 60).forEach { option ->
-                    FilterChip(
-                        selected = minutes == option,
-                        onClick = {
-                            minutes = option
-                            onAutoLockChange(option)
-                        },
-                        label = { Text(if (option >= 60) "1 hr" else "$option min") },
-                    )
-                }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // padEnd rather than plain weight: without it the subtitle runs under the switch,
-                // which on a narrow screen clips the last word of the sentence.
-                Column(Modifier.weight(1f).padding(end = 16.dp)) {
-                    Text("Lock when I leave the app", style = MaterialTheme.typography.bodyLarge)
-                    Muted("The screen turning off always locks, whatever this is set to.")
-                }
-                Switch(
-                    checked = background,
-                    onCheckedChange = {
-                        background = it
-                        onLockOnBackgroundChange(it)
-                    },
-                )
-            }
-
-            OutlinedButton(onClick = onLockNow, modifier = Modifier.fillMaxWidth()) {
-                Text("Lock now")
-            }
+            OutlinedButton(onClick = { sealing = true }, modifier = Modifier.fillMaxWidth()) { Text("Save a key backup") }
         }
 
         ObscuraCard {
-            SectionTitle("Storage")
-            Text(storageDescription, style = MaterialTheme.typography.bodyMedium)
-            Muted(storageDetail)
-        }
-
-        ObscuraCard {
-            SectionTitle(
-                "Getting your files out",
-                infoTitle = "Two different backups",
-                infoBody = listOf(
-                    "Export vault writes a ZIP of your files, decrypted, readable by anything. It is the " +
-                        "escape hatch — the thing that makes this a place you keep files rather than a " +
-                        "place they get stuck. The archive has no protection of its own.",
-                    "Save key backup writes one small JSON file holding your wrapped keys and the vault " +
-                        "id — no plaintext, no readable key. It covers the one failure that otherwise " +
-                        "destroys a vault whose data is completely intact: the manifest going missing " +
-                        "from storage.",
-                    "The key backup is still worth protecting. Anyone holding it can try passwords " +
-                        "against it offline, as fast as their hardware allows, with nothing rate-limiting " +
-                        "them.",
-                ),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = onExportVault,
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f),
-                ) { Text("Export vault") }
-                OutlinedButton(
-                    onClick = onSaveKeyBackup,
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f),
-                ) { Text("Key backup") }
-            }
-        }
-
-        ObscuraCard(danger = true) {
-            SectionTitle(
-                "If you forget your password",
-                infoTitle = "Why nobody can reset it",
-                infoBody = listOf(
-                    "Your recovery phrase is the only other way in. Nobody — not Obscura, not Google — " +
-                        "can reset it for you, because nobody else can read the vault.",
-                    "That is what end-to-end encryption means, and it is not a limitation anyone can " +
-                        "work around later. A reset button would mean somebody else could open your " +
-                        "vault.",
-                    "If you have lost the phrase but the vault is currently unlocked, issue a new one " +
-                        "from the web console before you close it.",
-                ),
-            )
-            Muted("Your 24-word recovery phrase is the only other way in.")
+            SectionTitle("Export everything")
+            Muted("A ZIP file with all your files, decrypted. Anyone can open it.")
+            OutlinedButton(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Export everything") }
         }
     }
+
+    if (sealing) {
+        SealDialog(onDismiss = { sealing = false }) { seal ->
+            sealing = false
+            onKeyBackup(seal)
+        }
+    }
+}
+
+@Composable
+private fun HomeCard(model: AppModel, onMove: () -> Unit) {
+    val home by model.settings.home.collectAsState()
+    var removing by remember { mutableStateOf(false) }
+    LaunchedEffect(home) { model.lookForOldCopy() }
+    ObscuraCard {
+        when (val place = home) {
+            is Home.Folder -> {
+                SectionTitle("Where the vault is")
+                Text("In the folder ${place.name}", style = MaterialTheme.typography.bodyMedium)
+                if (model.hasOldCopy) {
+                    Muted("The copy from before it was moved is still on this phone. New files are not in it.")
+                    OutlinedButton(onClick = { removing = true }, modifier = Modifier.fillMaxWidth()) { Text("Remove the old copy") }
+                }
+            }
+            else -> {
+                SectionTitle(
+                    "Where the vault is",
+                    infoTitle = "Moving it to a folder",
+                    infoBody = listOf(
+                        "Every encrypted file is copied and compared, and only then is the folder used. The copy on the phone stays until you remove it.",
+                        "Make a new folder for it. Android does not offer Downloads or the top of the storage.",
+                    ),
+                )
+                Text("On this phone", style = MaterialTheme.typography.bodyMedium)
+                Muted("Removing the app deletes it, and there is no other copy.")
+                OutlinedButton(onClick = onMove, modifier = Modifier.fillMaxWidth()) { Text("Move it to a folder") }
+            }
+        }
+    }
+    if (removing) {
+        AlertDialog(
+            onDismissRequest = { removing = false },
+            title = { Text("Remove the old copy?") },
+            text = { Text("The vault in the folder stays. Make sure that it opens there on your other devices first.") },
+            confirmButton = { TextButton(onClick = { removing = false; model.removeOldCopy() }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { removing = false }) { Text("Keep") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LockCard(model: AppModel) {
+    val settings = model.settings
+    var minutes by remember { mutableIntStateOf(settings.autoLockMinutes) }
+    var onLeaving by remember { mutableStateOf(settings.lockOnBackground) }
+    ObscuraCard {
+        SectionTitle("Lock when not in use, after")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(1, 5, 15, 60).forEach { option ->
+                FilterChip(
+                    selected = minutes == option,
+                    onClick = {
+                        minutes = option
+                        settings.autoLockMinutes = option
+                    },
+                    label = { Text(if (option == 60) "1 hour" else "$option min") },
+                )
+            }
+        }
+        SettingRow("Lock when I leave the app", onLeaving, "The screen going dark always locks.") {
+            onLeaving = it
+            settings.lockOnBackground = it
+        }
+    }
+}
+
+/**
+ * How the key backup is protected.
+ *
+ * Whoever gets the file can try passwords on it on their own computer, and nothing can slow that down but the cost of a
+ * try. So sealing it is what the dialog leads to, and leaving it open takes a decision.
+ */
+@Composable
+private fun SealDialog(onDismiss: () -> Unit, onChosen: (Seal) -> Unit) {
+    val passphrase = rememberSecret()
+    val again = rememberSecret()
+    var problem by remember { mutableStateOf<String?>(null) }
+    fun seal() {
+        problem = when {
+            passphrase.text.length < AppModel.MIN_PASSWORD -> "Use at least ${AppModel.MIN_PASSWORD} characters."
+            passphrase.text.toString() != again.text.toString() -> "The two passphrases are not the same."
+            else -> null
+        }
+        if (problem == null) onChosen(Seal.Passphrase(passphrase.text.toString()))
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Seal the key backup") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Take a passphrase that is not your vault password. Each try at it costs 64 MB of memory and a few seconds.", style = MaterialTheme.typography.bodyMedium)
+                SecretField(passphrase, "Passphrase", isWrong = problem != null, onTyped = { problem = null })
+                SecretField(again, "The passphrase again", isWrong = problem != null, onTyped = { problem = null }, onDone = ::seal)
+                Problem(problem)
+            }
+        },
+        confirmButton = { TextButton(onClick = ::seal) { Text("Seal and save") } },
+        dismissButton = { TextButton(onClick = { onChosen(Seal.None) }) { Text("Leave it open") } },
+    )
 }

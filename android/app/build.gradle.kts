@@ -13,7 +13,7 @@ android {
 
     defaultConfig {
         applicationId = "dev.obscura.app"
-        minSdk = 26        // Keystore StrongBox + modern crypto; covers ~95% of active devices
+        minSdk = 26        // Covers about 95% of the phones in use
         // Raising compileSdk only lets newer APIs be *called*; raising targetSdk opts every user into
         // new runtime behaviour. The Android 17 (API 37) list was read for this app: of its changes only
         // certificate transparency and the local-network permission touch networking, and neither
@@ -50,8 +50,23 @@ android {
         }
     }
 
+    // The release key is not in the repository, and nothing about it is. Where it lies and what opens it comes from the
+    // environment. If any of the four is missing the release stays unsigned, and no other key takes its place: an app
+    // that was signed with a different one can never be updated.
+    val key = listOf("OBSCURA_KEYSTORE", "OBSCURA_KEYSTORE_PASSWORD", "OBSCURA_KEY_ALIAS", "OBSCURA_KEY_PASSWORD")
+        .mapNotNull { providers.environmentVariable(it).orNull?.ifEmpty { null } }
+    if (key.size == 4) {
+        signingConfigs.create("release") {
+            storeFile = file(key[0])
+            storePassword = key[1]
+            keyAlias = key[2]
+            keyPassword = key[3]
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             // Without this, R8 shrinks code but keeps every resource — including the ones belonging
             // to the code it just removed.
