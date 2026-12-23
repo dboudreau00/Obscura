@@ -88,10 +88,28 @@ export class StorageUnavailableError extends ObscuraError {
   override readonly code: string = "storage-unavailable";
 }
 
+/** The storage provider no longer accepts the sign-in. Nothing is lost: sign in again and carry on. */
+export class SignInRequiredError extends ObscuraError {
+  override readonly code: string = "sign-in-required";
+  constructor(message = "The sign-in has expired. Sign in again to carry on.") {
+    super(message);
+  }
+}
+
+/** There is no room left where the vault is stored. */
+export class StorageFullError extends ObscuraError {
+  override readonly code: string = "storage-full";
+}
+
 /**
  * True when carrying on with the next item is pointless, because the reason has nothing to do with this
  * one. A batch that ignores this marks every remaining file as failed.
  */
 export function stopsTheBatch(error: unknown): boolean {
-  return error instanceof LockedError || error instanceof StorageUnavailableError;
+  return (
+    error instanceof LockedError ||
+    error instanceof StorageUnavailableError ||
+    error instanceof SignInRequiredError ||
+    error instanceof StorageFullError
+  );
 }

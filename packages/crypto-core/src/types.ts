@@ -245,6 +245,21 @@ export interface StorageBackend {
   putStream?(path: string, size: number, source: ByteStream): Promise<void>;
 
   /**
+   * Optional: store an object only if there is none at this path, however close another device comes. Answers
+   * false, having stored nothing, when there is one.
+   *
+   * Without it a caller looks first and writes second, and replaces what somebody stored in between. Between
+   * tabs a lock prevents that; between devices only the store itself can.
+   */
+  create?(path: string, size: number, source: ByteStream): Promise<boolean>;
+
+  /**
+   * Optional, for a store that keeps earlier versions of an object by itself: delete them. Answers how many
+   * are left all the same.
+   */
+  dropHistory?(path: string): Promise<number>;
+
+  /**
    * Optional: relocate an object without moving its bytes.
    *
    * Optional because not every store can do it, and the fallback (download, re-upload, delete) is

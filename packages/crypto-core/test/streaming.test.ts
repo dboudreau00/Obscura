@@ -271,14 +271,14 @@ describe("storing a file from a stream", () => {
     let widest = 0;
     const track = () => (widest = Math.max(widest, Math.abs(produced - consumed)));
     class Counting extends MemoryBackend {
-      readonly parts: Uint8Array[] = [];
       async putStream(path: string, _size: number, source: ByteStream): Promise<void> {
+        const parts: Uint8Array[] = [];
         for await (const part of source) {
-          this.parts.push(part);
+          parts.push(part);
           consumed += part.length;
           track();
         }
-        await this.put(path, new Uint8Array(Buffer.concat(this.parts)));
+        await this.put(path, new Uint8Array(Buffer.concat(parts)));
       }
     }
     const vault = await vaultOn(new Counting());
@@ -290,6 +290,7 @@ describe("storing a file from a stream", () => {
         yield block;
       }
     };
+    consumed = 0; // the vault's own small objects came through here as well
     await vault.writeStream("big.bin", size, source());
     assert.ok(widest <= 10 * MB, `${widest} bytes were waiting on the way in`);
 

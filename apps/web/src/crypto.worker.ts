@@ -20,7 +20,6 @@ import {
   PhotosPickerClient,
   Vault,
   blobSource,
-  changePassword,
   createKeyBackup,
   createPasskeyWrap,
   describeDelay,
@@ -44,10 +43,8 @@ import {
   pickedItemPath,
   purgeFromTrash,
   reencryptAll,
-  removeWrap,
   repair,
   restoreFromTrash,
-  rotateRecoveryCode,
   saveState,
   secretToPhrase,
   summariseWraps,
@@ -366,32 +363,26 @@ async function handle(request: Request): Promise<{ result: unknown; transfer?: T
       return { result: { wraps: summariseWraps(await requireVault().refreshManifest()) } };
 
     case "changePassword": {
-      // changePassword re-verifies the current password itself; an unlocked handle is not proof of
-      // knowing it, and this session may have been opened by a passkey.
-      await requireVault().updateManifest((stored) => changePassword(stored, request.current, request.next));
-      return { result: { ok: true } };
+      // Asks for the current password again; an unlocked handle is not proof of knowing it, and this
+      // session may have been opened by a passkey.
+      const oldVersionsRemain = await requireVault().changePassword(request.current, request.next);
+      return { result: { oldVersionsRemain } };
     }
 
     case "rotateRecovery": {
-      const active = requireVault();
-      let secret = new Uint8Array(0) as Uint8Array;
-      await active.updateManifest((stored) => {
-        const rotated = rotateRecoveryCode(stored, active.masterKey);
-        secret = rotated.recoverySecret;
-        return rotated.manifest;
-      });
+      const { recoverySecret, oldVersionsRemain } = await requireVault().replaceRecovery();
       return {
         result: {
-          recoveryPhrase: secretToPhrase(secret),
-          recoveryCode: toRecoveryCode(secret),
-          fingerprint: phraseFingerprint(secret),
+          recoveryPhrase: secretToPhrase(recoverySecret),
+          recoveryCode: toRecoveryCode(recoverySecret),
+          fingerprint: phraseFingerprint(recoverySecret),
+          oldVersionsRemain,
         },
       };
     }
 
     case "revokeWrap": {
-      await requireVault().updateManifest((stored) => removeWrap(stored, request.wrapId));
-      return { result: { ok: true } };
+      return { result: { oldVersionsRemain: await requireVault().revokeWrap(request.wrapId) } };
     }
 
     case "fsck": {

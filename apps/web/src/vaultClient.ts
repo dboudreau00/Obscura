@@ -293,17 +293,20 @@ export class VaultClient {
   }
 
   changePassword(current: string, next: string) {
-    return this.call<{ ok: boolean }>({ kind: "changePassword", current, next });
+    return this.call<{ oldVersionsRemain: boolean }>({ kind: "changePassword", current, next });
   }
 
   rotateRecovery() {
-    return this.call<{ recoveryPhrase: string; recoveryCode: string; fingerprint: string }>({
-      kind: "rotateRecovery",
-    });
+    return this.call<{
+      recoveryPhrase: string;
+      recoveryCode: string;
+      fingerprint: string;
+      oldVersionsRemain: boolean;
+    }>({ kind: "rotateRecovery" });
   }
 
   revokeWrap(wrapId: string) {
-    return this.call<{ ok: boolean }>({ kind: "revokeWrap", wrapId });
+    return this.call<{ oldVersionsRemain: boolean }>({ kind: "revokeWrap", wrapId });
   }
 
   // ── integrity ───────────────────────────────────────────────────────────────

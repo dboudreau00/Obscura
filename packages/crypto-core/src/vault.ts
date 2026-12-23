@@ -5,7 +5,7 @@
  * detail; everything above it is UI.
  */
 
-import { moveObject, putStream } from "./backend.ts";
+import { createObject, moveObject, putStream } from "./backend.ts";
 import {
   ciphertextSizeOf,
   contentRange,
@@ -28,6 +28,7 @@ import {
 } from "./errors.ts";
 import { concat, fromUtf8, timingSafeEqual, toB64u, utf8 } from "./encoding.ts";
 import { randomBytes } from "./kdf.ts";
+import { addPasskeyWrap, changePassword, removeWrap, rotateRecoveryCode } from "./keyring.ts";
 import {
   MasterKey,
   createPasswordWrap,
@@ -58,6 +59,7 @@ import {
   type ByteStream,
   type ContentHeader,
   type DirEntry,
+  type KeyWrap,
   type StorageBackend,
   type StoredObject,
   type VaultManifest,
@@ -309,7 +311,7 @@ export class Vault {
       keyWraps: [passwordWrap, recoveryWrap],
     };
 
-    await Vault.storeManifest(backend, manifest);
+    await Vault.storeManifest(backend, manifest, true);
     const vault = new Vault(manifest, masterKey, backend);
     await vault.ensureMarker(ROOT_DIR_ID);
     return { vault, manifest, recoveryCode: recoverySecret };
@@ -354,10 +356,11 @@ export class Vault {
    * the user out of everything: refusing to store one we would not accept back is cheaper than any recovery
    * path. Reading it back afterwards is what tells "saved" from "sent".
    */
-  private static async storeManifest(backend: StorageBackend, manifest: VaultManifest): Promise<void> {
+  private static async storeManifest(backend: StorageBackend, manifest: VaultManifest, isNew = false): Promise<void> {
     const serialised = utf8(JSON.stringify(manifest, null, 2));
     parseManifest(serialised);
-    await backend.put(MANIFEST_PATH, serialised);
+    if (!isNew) await backend.put(MANIFEST_PATH, serialised);
+    else if (!(await createObject(backend, MANIFEST_PATH, serialised.length, [serialised]))) throw new VaultExistsError();
     if (!timingSafeEqual(await backend.get(MANIFEST_PATH), serialised)) {
       throw new ObscuraError("The vault file in storage is not the one just saved. Check it before you lock the vault.");
     }
@@ -398,6 +401,61 @@ export class Vault {
     });
     this.#manifestQueue = run.catch(() => {});
     return run;
+  }
+
+  /**
+   * Replace the password. Needs the current one, however the vault was unlocked; see `changePassword`.
+   *
+   * Like the two below, this answers with `true` when the storage provider may still keep a version of the
+   * vault file from before, which whatever was just revoked still opens.
+   */
+  async changePassword(current: string, next: string, options: { params?: Argon2Params } = {}): Promise<boolean> {
+    const stored = await this.updateManifest((manifest) => changePassword(manifest, current, next, options));
+    const wrap = stored.keyWraps.find((candidate) => candidate.type === "password") as KeyWrap;
+    unlockWithPassword(wrap, this.vaultId, next).destroy();
+    return this.forgetOldManifests();
+  }
+
+  /** Issue a new recovery phrase. The one before it stops working. */
+  async replaceRecovery(): Promise<{ recoverySecret: Uint8Array; oldVersionsRemain: boolean }> {
+    let recoverySecret = new Uint8Array(0) as Uint8Array;
+    const stored = await this.updateManifest((manifest) => {
+      const rotated = rotateRecoveryCode(manifest, this.masterKey);
+      recoverySecret = rotated.recoverySecret;
+      return rotated.manifest;
+    });
+    const wrap = stored.keyWraps.find((candidate) => candidate.type === "recovery") as KeyWrap;
+    unlockWithRecovery(wrap, this.vaultId, recoverySecret).destroy();
+    return { recoverySecret, oldVersionsRemain: await this.forgetOldManifests() };
+  }
+
+  /** Take away one way of unlocking. Never the last one; see `removeWrap`. */
+  async revokeWrap(wrapId: string): Promise<boolean> {
+    await this.updateManifest((manifest) => removeWrap(manifest, wrapId));
+    return this.forgetOldManifests();
+  }
+
+  /** Let a passkey unlock this vault, next to the password. */
+  async addPasskey(prfOutput: Uint8Array, credentialId: string, label?: string): Promise<void> {
+    await this.updateManifest((manifest) =>
+      addPasskeyWrap(manifest, this.masterKey, prfOutput, credentialId, label),
+    );
+  }
+
+  /**
+   * Delete the earlier versions of the vault file that the storage provider keeps by itself.
+   *
+   * Only after a change is stored and known to work: the versions before it are opened by exactly what was
+   * just revoked, and they are also the only way back should something be wrong with the new one. The change
+   * itself stands even if this fails, so a failure is an answer and not an error.
+   */
+  private async forgetOldManifests(): Promise<boolean> {
+    if (!this.backend.dropHistory) return false;
+    try {
+      return (await this.backend.dropHistory(MANIFEST_PATH)) > 0;
+    } catch {
+      return true;
+    }
   }
 
   /**
@@ -452,7 +510,7 @@ export class Vault {
     // Backends are object stores with no real directories, so a marker keeps an empty directory
     // addressable and lets `list` distinguish "empty" from "absent".
     const marker = this.markerOf(dirId);
-    if (!(await this.backend.stat(marker))) await this.store(marker, utf8(dirId));
+    if (!(await this.backend.stat(marker))) await this.storeNew(marker, await this.seal(utf8(dirId)));
   }
 
   /** The directory id a pointer holds, or null when there is no such folder. */
@@ -469,7 +527,7 @@ export class Vault {
 
   /** Store a folder pointer and answer with the id that is in storage afterwards, whoever put it there. */
   private async storePointer(pointer: string, dirId: string): Promise<string> {
-    await this.store(pointer, utf8(dirId));
+    await this.storeNew(pointer, await this.seal(utf8(dirId)));
     // Another device may have created the same folder a moment ago. Its pointer is the one everyone will
     // read, so that is the folder to write into.
     const stored = await this.folderIdAt(pointer);
@@ -576,16 +634,20 @@ export class Vault {
 
   // ── files ───────────────────────────────────────────────────────────────────
 
+  private seal(plaintext: Uint8Array): Promise<Uint8Array> {
+    return sealContent(this.masterKey.encKey, this.vaultId, plaintext, this.chunkSize);
+  }
+
   /**
-   * Encrypt and store one object, unless the vault was locked in the meantime.
+   * Store a sealed object where there is none, unless the vault was locked in the meantime. False when there
+   * is one after all.
    *
    * The check comes last on purpose. A write that outlives the lock has to store nothing at all, and the
    * accessors only protect the moments a key is read.
    */
-  private async store(objectPath: string, plaintext: Uint8Array): Promise<void> {
-    const sealed = await sealContent(this.masterKey.encKey, this.vaultId, plaintext, this.chunkSize);
+  private async storeNew(objectPath: string, sealed: Uint8Array): Promise<boolean> {
     this.masterKey.assertLive();
-    await this.backend.put(objectPath, sealed);
+    return createObject(this.backend, objectPath, sealed.length, [sealed]);
   }
 
   /**
@@ -654,13 +716,23 @@ export class Vault {
   async writeFile(path: string, plaintext: Uint8Array, ifExists: IfExists = "fail"): Promise<string> {
     const { parent, name } = splitLast(path);
     assertStorableName(name);
-    const claimed = await this.claim(await this.openPath(parent, true), name, ifExists);
-    try {
-      await this.store(claimed.objectPath, plaintext);
-    } finally {
-      claimed.release();
+    const dirId = await this.openPath(parent, true);
+    const sealed = await this.seal(plaintext);
+    for (;;) {
+      const claimed = await this.claim(dirId, name, ifExists);
+      try {
+        if (ifExists === "replace") {
+          this.masterKey.assertLive();
+          await this.backend.put(claimed.objectPath, sealed);
+          return [...parent, claimed.name].join("/");
+        }
+        if (await this.storeNew(claimed.objectPath, sealed)) return [...parent, claimed.name].join("/");
+      } finally {
+        claimed.release();
+      }
+      // Free a moment ago and taken now, by another device. The next look finds it.
+      if (ifExists === "fail") throw new NameTakenError(name);
     }
-    return [...parent, claimed.name].join("/");
   }
 
   /**
@@ -668,6 +740,9 @@ export class Vault {
    *
    * A source that ends early or runs long stores nothing. The size is in the file's header, which is written
    * first and authenticated, so there is no repairing it afterwards.
+   *
+   * With `"rename"` this can still fail because the name is taken: when another device took it while the file
+   * was on its way. The source is used up by then, so trying again is for whoever can read it a second time.
    */
   async writeStream(path: string, size: number, source: ByteStream, ifExists: IfExists = "fail"): Promise<string> {
     const { parent, name } = splitLast(path);
@@ -675,7 +750,11 @@ export class Vault {
     const claimed = await this.claim(await this.openPath(parent, true), name, ifExists);
     try {
       const storedSize = ciphertextSizeOf(size, this.chunkSize);
-      await putStream(this.backend, claimed.objectPath, storedSize, this.sealed(size, source));
+      const sealed = this.sealed(size, source);
+      if (ifExists === "replace") await putStream(this.backend, claimed.objectPath, storedSize, sealed);
+      else if (!(await createObject(this.backend, claimed.objectPath, storedSize, sealed))) {
+        throw new NameTakenError(claimed.name);
+      }
     } finally {
       claimed.release();
     }

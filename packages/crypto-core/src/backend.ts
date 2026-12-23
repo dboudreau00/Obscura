@@ -64,19 +64,33 @@ export async function putStream(
   size: number,
   source: ByteStream,
 ): Promise<void> {
-  if (backend.putStream) {
-    await backend.putStream(path, size, source);
-    return;
-  }
+  if (backend.putStream) await backend.putStream(path, size, source);
+  else await backend.put(path, await collect(size, source));
+}
+
+/** Store an object that must not exist yet. False when there is one, as far as the backend can tell. */
+export async function createObject(
+  backend: StorageBackend,
+  path: string,
+  size: number,
+  source: ByteStream,
+): Promise<boolean> {
+  if (backend.create) return backend.create(path, size, source);
+  await putStream(backend, path, size, source);
+  return true;
+}
+
+/** Everything a source of known length has to give, in one piece. */
+export async function collect(size: number, source: ByteStream): Promise<Uint8Array> {
   const whole = new Uint8Array(size);
   let at = 0;
   for await (const part of source) {
-    if (at + part.length > size) throw new ObscuraError(`${path}: more than the ${size} bytes that were announced`);
+    if (at + part.length > size) throw new ObscuraError(`more than the ${size} bytes that were announced`);
     whole.set(part, at);
     at += part.length;
   }
-  if (at !== size) throw new ObscuraError(`${path}: ${at} of the ${size} bytes that were announced`);
-  await backend.put(path, whole);
+  if (at !== size) throw new ObscuraError(`${at} bytes instead of the ${size} that were announced`);
+  return whole;
 }
 
 /** How much of an object is copied at a time when a backend cannot move it by itself. */

@@ -8,6 +8,8 @@ import {
   GoogleDriveBackend,
   MemoryBackend,
   NotFoundError,
+  SignInRequiredError,
+  StorageFullError,
   StorageUnavailableError,
   Vault,
   maxNameBytes,
@@ -15,7 +17,7 @@ import {
   type StorageBackend,
 } from "../src/index.ts";
 import { LocalFsBackend } from "../src/node.ts";
-import { FakeDrive } from "./fake-drive.ts";
+import { FakeDrive, googleError } from "./fake-drive.ts";
 
 const FAST_ARGON2 = { m: 1024, t: 1, p: 1 };
 const cleanups: Array<() => Promise<void>> = [];
@@ -54,6 +56,14 @@ function conformanceSuite(name: string, create: () => Promise<StorageBackend>) {
         await backend.get("ranged.obs", { start: 100, end: 199 }),
         data.subarray(100, 200),
       );
+    });
+
+    it("gives what there is of a range that runs past the end, down to nothing", async () => {
+      const backend = await create();
+      const data = randomBytes(100);
+      await backend.put("short.obs", data);
+      assert.deepEqual(await backend.get("short.obs", { start: 90, end: 500 }), data.subarray(90));
+      assert.equal((await backend.get("short.obs", { start: 100, end: 500 })).length, 0);
     });
 
     it("reports stat for present and absent objects", async () => {
@@ -114,8 +124,14 @@ function conformanceSuite(name: string, create: () => Promise<StorageBackend>) {
         yield* parts(300_000);
         throw new Error("source failed");
       };
+      const late = async function* () {
+        yield* parts();
+        throw new Error("failed after the last byte");
+      };
       for (const [path, source, error] of [
         ["d/AA/one/new.obs", broken(), /source failed/],
+        ["d/AA/one/new.obs", late(), /after the last byte/],
+        ["d/AA/one/s.obs", late(), /after the last byte/],
         ["d/AA/one/s.obs", broken(), /source failed/],
         ["d/AA/one/new.obs", parts(300_000), /bytes/],
       ] as const) {
@@ -355,12 +371,14 @@ describe("GoogleDriveBackend specifics", () => {
 
     const revisions = await backend.listRevisions(fileId);
     assert.equal(revisions.length, 2);
-    assert.equal(revisions[1]?.isHead, true);
+    const [head, old] = [revisions.find((r) => r.isHead), revisions.find((r) => !r.isHead)];
+    assert.equal(head?.id, drive.files.get(fileId)?.revisions[1]?.id);
 
-    await backend.deleteRevision(fileId, revisions[0]!.id);
+    await backend.deleteRevision(fileId, old!.id);
     assert.equal((await backend.listRevisions(fileId)).length, 1);
     // The head holds the current ciphertext and must never be removable.
-    await assert.rejects(() => backend.deleteRevision(fileId, revisions[1]!.id), /revision delete failed/);
+    await assert.rejects(() => backend.deleteRevision(fileId, head!.id), /refused to delete an earlier version/);
+    assert.equal((await backend.listRevisions(fileId)).length, 1);
   });
 
   it("surfaces a quota error distinctly from a scope error", async () => {
@@ -369,12 +387,15 @@ describe("GoogleDriveBackend specifics", () => {
       getAccessToken: async () => "t",
       fetchImpl: async (url, init) => {
         if ((init?.method ?? "GET") === "POST" && url.includes("upload")) {
-          return new Response("storageQuotaExceeded", { status: 403 });
+          return googleError(403, "storageQuotaExceeded");
         }
         return drive.fetch(url, init);
       },
     });
-    await assert.rejects(() => backend.put("q.obs", randomBytes(10)), /quota exceeded/i);
+    await assert.rejects(
+      () => backend.put("q.obs", randomBytes(10)),
+      (error: unknown) => error instanceof StorageFullError && /full/.test(error.message),
+    );
   });
 
   it("reports an expired token clearly", async () => {
@@ -382,6 +403,6 @@ describe("GoogleDriveBackend specifics", () => {
       getAccessToken: async () => "expired",
       fetchImpl: async () => new Response("", { status: 401 }),
     });
-    await assert.rejects(() => backend.put("x.obs", new Uint8Array([1])), /re-authorise/);
+    await assert.rejects(() => backend.put("x.obs", new Uint8Array([1])), SignInRequiredError);
   });
 });
