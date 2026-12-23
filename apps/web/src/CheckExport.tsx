@@ -1,32 +1,41 @@
 /** Is everything there, and how to get everything out again. */
 
-import { useState } from "react";
-
-import type { ExportSummary, FsckReport } from "@obscura/crypto-core";
-
 import type { Notify } from "./Toasts.tsx";
-import { useAction } from "./actions.ts";
+import { isGoodbye, useAction } from "./actions.ts";
 import { count, formatBytes, save, today } from "./format.ts";
 import type { Jobs } from "./jobs.ts";
+import type { ResultBoard } from "./results.ts";
 import type { OpenPlace } from "./vaultClient.ts";
 
-export function CheckExport({ place, jobs, notify }: { place: OpenPlace; jobs: Jobs; notify: Notify }) {
+interface Props {
+  place: OpenPlace;
+  jobs: Jobs;
+  board: ResultBoard;
+  notify: Notify;
+}
+
+export function CheckExport(props: Props) {
   return (
     <>
-      <Check place={place} jobs={jobs} notify={notify} />
-      <Export place={place} jobs={jobs} />
+      <Check {...props} />
+      <Export {...props} />
     </>
   );
 }
 
-function Check({ place, jobs, notify }: { place: OpenPlace; jobs: Jobs; notify: Notify }) {
-  const [report, setReport] = useState<FsckReport | null>(null);
-  const action = useAction();
+/** An action whose failure is heard of on other pages as well: a check of a large vault takes its time. */
+const useLongAction = (board: ResultBoard) => useAction((message, error) => void (isGoodbye(error) || board.failed("check", message)));
+
+function Check({ place, jobs, board, notify }: Props) {
+  const report = board.results.check;
+  const action = useLongAction(board);
 
   const check = (deep: boolean) =>
     void action.run(async () => {
-      setReport(null);
-      setReport((await jobs.start("Checking", (options) => place.call("check", { deep }, options))).report);
+      board.keep("check", () => ({ check: null }));
+      const { report } = await jobs.start("Checking", (options) => place.call("check", { deep }, options));
+      const message = report.healthy ? "The check is done. Everything is in order." : "The check has found problems.";
+      board.keep("check", () => ({ check: report }), message, report.healthy ? "good" : "bad");
     });
 
   return (
@@ -72,7 +81,7 @@ function Check({ place, jobs, notify }: { place: OpenPlace; jobs: Jobs; notify: 
                     onClick={() =>
                       void action.run(async () => {
                         const { repaired, skipped } = await place.call("repair", {});
-                        setReport(null);
+                        board.keep("check", () => ({ check: null }));
                         notify(`Repaired ${repaired}.${skipped ? ` ${skipped} left as they are.` : ""}`, skipped ? "info" : "good");
                       })
                     }
@@ -89,9 +98,9 @@ function Check({ place, jobs, notify }: { place: OpenPlace; jobs: Jobs; notify: 
   );
 }
 
-function Export({ place, jobs }: { place: OpenPlace; jobs: Jobs }) {
-  const [summary, setSummary] = useState<ExportSummary | null>(null);
-  const action = useAction();
+function Export({ place, jobs, board }: Props) {
+  const summary = board.results.export;
+  const action = useLongAction(board);
 
   return (
     <section className="panel">
@@ -106,10 +115,12 @@ function Export({ place, jobs }: { place: OpenPlace; jobs: Jobs }) {
           disabled={action.busy}
           onClick={() =>
             void action.run(async () => {
-              setSummary(null);
+              board.keep("check", () => ({ export: null }));
               const { summary, blob } = await jobs.start("Exporting", (options) => place.call("export", {}, options));
               save(blob, `obscura-export-${today()}.zip`);
-              setSummary(summary);
+              const failed = summary.failures.length > 0;
+              const message = failed ? "Some files could not be exported." : "The export is done.";
+              board.keep("check", () => ({ export: summary }), message, failed ? "bad" : "good");
             })
           }
         >

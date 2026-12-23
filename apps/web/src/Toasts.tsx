@@ -1,8 +1,8 @@
 /**
  * Transient messages: what just happened, including what you want to undo.
  *
- * Anything with an action stays for a while, or until it is dismissed. Anything without one leaves on
- * its own soon, more slowly if it is bad news.
+ * Bad news with something to do about it stays until it is dismissed. Anything else with an action stays for a
+ * while, and what is left leaves on its own soon, more slowly if it is bad news.
  */
 
 import { useCallback, useRef, useState } from "react";
@@ -39,6 +39,7 @@ export function useToasts() {
     (message: string, tone: ToastTone = "info", action?: Toast["action"]) => {
       const id = nextId++;
       setToasts((current) => [...current.slice(-2), { id, message, tone, action }]);
+      if (action && tone === "bad") return;
       const life = action ? 20_000 : tone === "bad" ? 9000 : 4500;
       timers.current.set(id, window.setTimeout(() => dismiss(id), life));
     },

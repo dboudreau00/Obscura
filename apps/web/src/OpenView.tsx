@@ -22,9 +22,8 @@ import type { ServerConfig } from "./api.ts";
 import { useAutoLock } from "./autoLock.ts";
 import { useJobs, useLeaveWarning } from "./jobs.ts";
 import type { NewPhrase } from "./protocol.ts";
+import { useResults, type Page } from "./results.ts";
 import { updateVault } from "./vaultList.ts";
-
-type Page = "files" | "trash" | "import" | "security" | "check" | "account";
 
 const PAGES: { id: Page; label: string }[] = [
   { id: "files", label: "Files" },
@@ -41,6 +40,7 @@ const DEFAULT_AUTO_LOCK = 15;
 export function OpenView({
   vault,
   server,
+  covered,
   reactive,
   onReactive,
   notify,
@@ -49,6 +49,8 @@ export function OpenView({
 }: {
   vault: OpenVault;
   server: ServerConfig | null;
+  /** A recovery phrase is on the screen instead. */
+  covered: boolean;
   reactive: boolean;
   onReactive: (on: boolean) => void;
   notify: Notify;
@@ -59,6 +61,7 @@ export function OpenView({
   const [autoLock, setAutoLock] = useState(entry?.policy.autoLockMinutes ?? DEFAULT_AUTO_LOCK);
   const [page, setPage] = useState<Page>("files");
   const jobs = useJobs();
+  const board = useResults(page, setPage, notify);
   const [confirming, setConfirming] = useState(false);
   const locking = useAction((message) => notify(message, "bad"));
   useLeaveWarning(jobs.current !== null);
@@ -69,7 +72,8 @@ export function OpenView({
     onLocked();
   };
 
-  useAutoLock(autoLock, jobs.current !== null, () => {
+  // Never while a phrase is waiting to be written down. It is shown this one time.
+  useAutoLock(covered ? 0 : autoLock, jobs.current !== null, () => {
     void locking.run(async () => {
       await lock();
       notify("Locked, because it was not used for a while.");
@@ -119,9 +123,9 @@ export function OpenView({
           </p>
         )}
         {page === "files" && place.found.home === "browser" && <KeepNotice />}
-        {page === "files" && <Files place={place} jobs={jobs} notify={notify} onCheck={() => setPage("check")} />}
+        {page === "files" && <Files place={place} jobs={jobs} board={board} notify={notify} onCheck={() => setPage("check")} />}
         {page === "trash" && <Trash place={place} notify={notify} />}
-        {page === "import" && <ImportPanel place={place} jobs={jobs} notify={notify} />}
+        {page === "import" && <ImportPanel place={place} jobs={jobs} board={board} notify={notify} />}
         {page === "security" && (
           <Security
             place={place}
@@ -137,7 +141,7 @@ export function OpenView({
         {page === "account" && server && (
           <Account config={server} place={place} vaultId={vaultId} trial={entry === null} notify={notify} />
         )}
-        {page === "check" && <CheckExport place={place} jobs={jobs} notify={notify} />}
+        {page === "check" && <CheckExport place={place} jobs={jobs} board={board} notify={notify} />}
       </main>
 
       <JobBar jobs={jobs} />

@@ -97,11 +97,26 @@ export class VaultClient {
   }
 }
 
+/** Calls after which a list of files, or of the trash, is out of date. Also when they fail: some of it may be done. */
+const CHANGES: ReadonlySet<CallName> = new Set<CallName>([
+  "mkdir",
+  "move",
+  "upload",
+  "remove",
+  "trashRestore",
+  "trashPurge",
+  "trashEmpty",
+  "repair",
+  "importTakeout",
+]);
+
 /** One opening of one place. Its calls fail once the page has gone on to another one. */
 export class OpenPlace {
   /** What was found there, according to the worker. */
   readonly found: Place;
   private readonly client: VaultClient;
+  private changes = 0;
+  private readonly listeners = new Set<() => void>();
 
   constructor(client: VaultClient, found: Place) {
     this.client = client;
@@ -109,8 +124,23 @@ export class OpenPlace {
   }
 
   call<K extends CallName>(name: K, params: Params<K>, options?: JobOptions): Promise<Result<K>> {
-    return this.client.call(this.found.session, name, params, options);
+    const result = this.client.call(this.found.session, name, params, options);
+    if (CHANGES.has(name)) {
+      const tell = () => {
+        this.changes++;
+        for (const listener of this.listeners) listener();
+      };
+      result.then(tell, tell);
+    }
+    return result;
   }
+
+  /** For `useChanges`: hear about it whenever this tab has changed something in here, whichever page asked. */
+  readonly onChange = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+  readonly countChanges = (): number => this.changes;
 
   /** The same place, looked at again. */
   async again(): Promise<OpenPlace> {

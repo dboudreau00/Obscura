@@ -41,13 +41,9 @@
   --danger: #ee7f86;
   --danger-veil: rgb(229 107 115 / 12%);
   --ok: #86c98d;
-  --ok-veil: rgb(134 201 141 / 12%);
-  --warn: #e0a54a;
-  --warn-veil: rgb(224 165 74 / 12%);
 
   --radius-sm: 8px;
   --radius: 14px;
-  --radius-lg: 20px;
   --radius-pill: 999px;
 
   /* Motion. Expo-out for anything entering, spring for anything the user pressed. */
@@ -238,10 +234,6 @@ hr {
   to {
     transform: translateY(-6px);
   }
-}
-
-.rise {
-  animation: rise var(--t-slow) var(--ease-out) both;
 }
 
 /* Stagger. Children arrive in sequence rather than as a block, which makes a list
@@ -1864,16 +1856,6 @@ button.quiet.bad:hover:not(:disabled) {
     opacity: 0;
     transform: translateX(28px);
   }
-}
-
-/* ── skeleton ─────────────────────────────────────────────────────────────── */
-
-.skeleton {
-  height: 13px;
-  border-radius: 6px;
-  background: linear-gradient(90deg, var(--ink-800) 25%, var(--ink-700) 37%, var(--ink-800) 63%);
-  background-size: 300% 100%;
-  animation: sheen 1.4s linear infinite;
 }
 
 /* ── responsive ───────────────────────────────────────────────────────────── */

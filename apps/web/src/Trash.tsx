@@ -8,6 +8,7 @@ import { Dialog } from "./Dialog.tsx";
 import { Glyph } from "./Glyph.tsx";
 import type { Notify } from "./Toasts.tsx";
 import { isGoodbye, messageOf, useAction } from "./actions.ts";
+import { useChanges } from "./changes.ts";
 import { count, formatBytes, formatDate } from "./format.ts";
 import type { OpenPlace } from "./vaultClient.ts";
 
@@ -18,9 +19,21 @@ export function Trash({ place, notify }: { place: OpenPlace; notify: Notify }) {
   const loading = useAction();
   const restoring = useAction(useCallback((message: string, error: unknown) => void (isGoodbye(error) || notify(message, "bad")), [notify]));
 
-  const refresh = useCallback(async () => setEntries((await place.call("trashList", {})).entries), [place]);
+  const changes = useChanges(place);
   const { run } = loading;
-  useEffect(() => void run(refresh), [run, refresh]);
+  useEffect(() => {
+    let current = true;
+    void run(async () => {
+      const { entries } = await place.call("trashList", {});
+      if (current) setEntries(entries);
+    });
+    return () => {
+      current = false;
+    };
+  }, [run, place, changes]);
+
+  /** Off the list at once, so that nobody presses the button again while the list is read anew. */
+  const gone = (id: string) => setEntries((all) => all && all.filter((entry) => entry.id !== id));
 
   const total = entries?.reduce((sum, entry) => sum + entry.size, 0) ?? 0;
 
@@ -53,8 +66,8 @@ export function Trash({ place, notify }: { place: OpenPlace; notify: Notify }) {
                     onClick={() =>
                       void restoring.run(async () => {
                         const { paths } = await place.call("trashRestore", { ids: [entry.id] });
+                        gone(entry.id);
                         notify(`Restored ${paths[0]}.`, "good");
-                        await refresh();
                       })
                     }
                   >
@@ -90,8 +103,8 @@ export function Trash({ place, notify }: { place: OpenPlace; notify: Notify }) {
               );
             } else {
               await place.call("trashPurge", { id: asking.id });
+              gone(asking.id);
             }
-            await refresh();
           }}
           onClose={() => setAsking(null)}
         >

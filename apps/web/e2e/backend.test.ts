@@ -199,16 +199,23 @@ describe("a vault in the browser's own storage", () => {
     const result = await page.evaluate(async () => {
       const backend = await t.backend("full");
       await backend.put("d/old.obs", t.bytes(1_000_000));
+      let read = 0;
+      const large = async function* () {
+        for (; read < 5; read++) yield t.bytes(1_000_000);
+      };
       return [
         await t.failure(backend.put("d/new.obs", t.bytes(5_000_000))),
         await t.failure(backend.put("d/old.obs", t.bytes(5_000_000))),
+        // Found out before anything is read, and not after the first gigabytes of a film.
+        await t.failure(backend.create("d/film.obs", 5_000_000, large())),
+        read,
         (await backend.get("d/old.obs")).length,
         await t.files("full"),
         // Trashing is a rename, so it works when there is no room for a copy.
         await backend.move("d/old.obs", "d/trash.obs").then(() => backend.list("")),
       ];
     });
-    assert.deepEqual(result, ["storage-full", "storage-full", 1_000_000, ["d/old.obs 1000000"], ["d/trash.obs"]]);
+    assert.deepEqual(result, ["storage-full", "storage-full", "storage-full", 0, 1_000_000, ["d/old.obs 1000000"], ["d/trash.obs"]]);
     await profile.close();
   });
 

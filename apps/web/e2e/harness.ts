@@ -12,6 +12,7 @@ import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { after, afterEach } from "node:test";
 
@@ -68,25 +69,30 @@ async function freePort(): Promise<number> {
   throw new Error(`no free port in ${process.env.OBSCURA_E2E_PORTS}`);
 }
 
-/** The Obscura server with the console in `root`, by default the production build. */
+/** The Obscura server with the console in `root`, by default the production build. Answers its address. */
 export async function startServer(env: Record<string, string> = {}, root = join(web, "dist")): Promise<string> {
   assert.ok(existsSync(join(root, "index.html")), "build the console first: npm run build");
-  const port = await freePort();
-  const base = `http://localhost:${port}`;
-  const child = spawn(process.execPath, [server], {
-    env: { ...process.env, PORT: String(port), OBSCURA_DB: ":memory:", OBSCURA_STATIC_DIR: root, OBSCURA_ORIGIN: base, OBSCURA_LOG_LEVEL: "warn", ...env },
-    stdio: ["ignore", "inherit", "inherit"],
-  });
-  const exited = new Promise((resolve) => child.once("exit", resolve));
-  cleanups.push(() => {
-    child.kill();
-    return exited;
-  });
-  for (let i = 0; ; i++) {
-    assert.ok(i < 100 && child.exitCode === null, "the server did not start");
-    if (await fetch(`${base}/v1/ready`).then((answer) => answer.ok, () => false)) return base;
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  // Two test files can be handed the same free port at the same time. The server that comes second ends at once,
+  // and gets another try. That is also why its own word is what counts, and not an answer from that port.
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const port = await freePort();
+    const base = `http://localhost:${port}`;
+    const child = spawn(process.execPath, [server], {
+      env: { ...process.env, PORT: String(port), OBSCURA_DB: ":memory:", OBSCURA_STATIC_DIR: root, OBSCURA_ORIGIN: base, OBSCURA_LOG_LEVEL: "info", ...env },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    cleanups.push(() => {
+      child.kill();
+      return exited;
+    });
+    const started = new Promise<boolean>((resolve) => {
+      createInterface(child.stdout).on("line", (line) => line.includes("is listening on port") && resolve(true));
+      void exited.then(() => resolve(false));
+    });
+    if (await started) return base;
   }
+  throw new Error("the server did not start");
 }
 
 const options = {
@@ -158,6 +164,9 @@ export async function openConsole(context: BrowserContext): Promise<Page> {
   return page;
 }
 
+// The helpers below bring their tab to the front first. Chrome passes clicks on to a tab in the background as well, but
+// takes seconds for each of them, and a test with two tabs has one of them there all the time.
+
 export const button = (page: Page, name: string | RegExp) =>
   page.getByRole("button", { name, ...(typeof name === "string" ? { exact: true } : {}) });
 
@@ -186,6 +195,7 @@ export async function createVault(page: Page, password = PASSWORD): Promise<stri
 }
 
 export async function unlock(page: Page, password = PASSWORD): Promise<void> {
+  await page.bringToFront();
   await page.getByLabel("Password", { exact: true }).fill(password);
   await button(page, "Unlock").click();
   await button(page, "Lock").waitFor();
@@ -193,6 +203,7 @@ export async function unlock(page: Page, password = PASSWORD): Promise<void> {
 }
 
 export async function lock(page: Page): Promise<void> {
+  await page.bringToFront();
   await button(page, "Lock").click();
   await page.getByRole("heading", { name: "Obscura" }).waitFor();
 }
@@ -229,13 +240,32 @@ export const row = (page: Page, name: string) => page.locator(".entries li").fil
 
 /** Something from the ⋯ menu of a row. */
 export async function rowAction(page: Page, name: string, action: string): Promise<void> {
+  await page.bringToFront();
   await button(page, `Actions for ${name}`).click();
   await page.getByRole("menuitem", { name: action, exact: true }).click();
 }
 
 export async function goTo(page: Page, name: string): Promise<void> {
+  await page.bringToFront();
   await button(page, "Menu").click();
   await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
+/**
+ * Keep the vault busy, as another tab would, so that the order of things is not left to chance. Once this resolves
+ * nothing gets in, and what it answers lets go again. `shared` only keeps out what changes keys and folders.
+ */
+export async function holdVault(page: Page, mode: "exclusive" | "shared" = "exclusive"): Promise<() => Promise<void>> {
+  await page.evaluate(async (mode) => {
+    const [{ vaultId }] = JSON.parse(localStorage.getItem("obscura.buckets.v1")!).buckets;
+    await new Promise<void>((held) => {
+      void navigator.locks.request(`obscura:vault:${vaultId}`, { mode }, () => {
+        held();
+        return new Promise((release) => Object.assign(window, { release }));
+      });
+    });
+  }, mode);
+  return () => page.evaluate(() => (window as unknown as { release: () => void }).release());
 }
 
 const axe = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");

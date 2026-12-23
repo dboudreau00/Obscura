@@ -388,6 +388,9 @@ export class HandleBackend implements StorageBackend {
     const handle = await dir.getFileHandle(name, { create: true });
     const stream = await handle.createWritable();
     try {
+      // Ask for the room before a byte is read. Chrome does not always give the reason when it runs out in the middle
+      // of the data, and nobody wants to hear about it after two gigabytes. In a folder there is no such limit.
+      if (this.kind === "browser") await stream.truncate(size);
       let written = 0;
       for await (const part of source) {
         written += part.length;

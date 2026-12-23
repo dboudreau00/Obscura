@@ -11,12 +11,10 @@ import type { OpenPlace } from "./vaultClient.ts";
 export function MoveDialog({
   place,
   item,
-  onMoved,
   onClose,
 }: {
   place: OpenPlace;
   item: Found;
-  onMoved: () => void;
   onClose: () => void;
 }) {
   const from = folderOf(item.path);
@@ -50,7 +48,6 @@ export function MoveDialog({
       action={action}
       onConfirm={async () => {
         await place.call("move", { from: item.path, to: join(into, nameOf(item.path)), kind: item.kind });
-        onMoved();
       }}
       onClose={onClose}
     >

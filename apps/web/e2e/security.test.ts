@@ -17,6 +17,7 @@ import {
   expectNames,
   fileIn,
   goTo,
+  holdVault,
   lock,
   newProfile,
   openConsole,
@@ -371,22 +372,12 @@ describe("the automatic lock", () => {
     await stillOpen(page, "somebody moved the mouse after 14 minutes");
 
     // An upload that cannot go on, as if another tab were busy with the keys all the time.
-    await page.evaluate(async () => {
-      const [{ vaultId }] = JSON.parse(localStorage.getItem("obscura.buckets.v1")!).buckets;
-      await new Promise<void>((held) => {
-        const hold = () =>
-          new Promise((release) => {
-            Object.assign(window, { release });
-            held();
-          });
-        void navigator.locks.request(`obscura:vault:${vaultId}`, hold);
-      });
-    });
+    const release = await holdVault(page);
     await page.getByLabel("Upload files").setInputFiles(noteFile);
     await page.getByRole("progressbar").waitFor();
     await page.clock.runFor(60 * 60_000);
     await stillOpen(page, "never in the middle of an upload");
-    await page.evaluate(() => (window as unknown as { release: () => void }).release());
+    await release();
     await page.getByRole("progressbar").waitFor({ state: "detached" });
     await page.clock.runFor(16 * 60_000);
     await page.getByLabel("Password", { exact: true }).waitFor();
@@ -451,6 +442,22 @@ describe("check and export", () => {
     assert.ok((await bytesOf("good.bin")).equals(good));
     assert.equal((await bytesOf("été.txt")).toString(), "un été");
     assert.ok(!entries.some((entry) => entry.name === "bad.bin"), "a damaged file is left out, not written half");
+  });
+});
+
+describe("a check or an export that takes its time", () => {
+  it("tells about it on the page somebody has gone to", async () => {
+    const { page } = await withVault();
+    const release = await holdVault(page);
+    await page.getByLabel("Upload files").setInputFiles(noteFile); // and so the next one has to wait its turn
+    await goTo(page, "Check and export");
+    await button(page, "Export everything").click();
+    await goTo(page, "Trash");
+    const [file] = await Promise.all([page.waitForEvent("download"), release()]);
+    assert.match(file.suggestedFilename(), /^obscura-export-.*\.zip$/);
+    await page.getByText("The export is done.").waitFor();
+    await button(page, "Show").click();
+    await page.getByText(/^1 file exported, /).waitFor();
   });
 });
 

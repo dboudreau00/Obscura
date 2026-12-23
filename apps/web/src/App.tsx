@@ -88,17 +88,21 @@ export function App() {
             <RecoveryPhrase {...phrase} onNotify={notify} onDone={() => setPhrase(null)} />
           </main>
         )}
-        {vault && !phrase && (
-          <OpenView
-            key={vault.place.found.session}
-            vault={vault}
-            server={server}
-            reactive={reactive}
-            onReactive={setReactive}
-            notify={notify}
-            onLocked={onLocked}
-            onPhrase={(next) => setPhrase({ ...next, replaces: true })}
-          />
+        {vault && (
+          // Out of sight and not gone while a phrase is on the screen: an upload that is under way reports to it.
+          <div hidden={phrase !== null}>
+            <OpenView
+              key={vault.place.found.session}
+              vault={vault}
+              server={server}
+              covered={phrase !== null}
+              reactive={reactive}
+              onReactive={setReactive}
+              notify={notify}
+              onLocked={onLocked}
+              onPhrase={(next) => setPhrase({ ...next, replaces: true })}
+            />
+          </div>
         )}
         {!vault && (
           <footer className="foot">

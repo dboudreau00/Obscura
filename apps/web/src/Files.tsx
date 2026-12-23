@@ -11,12 +11,14 @@ import { LockMark } from "./LockMark.tsx";
 import { Menu } from "./Menu.tsx";
 import { Preview } from "./Preview.tsx";
 import { isGoodbye, messageOf, useAction } from "./actions.ts";
+import { useChanges } from "./changes.ts";
 import { gatherDropped, gatherPicked, type Gathered } from "./dropped.ts";
 import { count, formatBytes, formatDate, save } from "./format.ts";
 import type { Jobs } from "./jobs.ts";
 import { folderOf, imageType, join, nameOf } from "./paths.ts";
 import type { Found, UploadSummary } from "./protocol.ts";
 import type { Notify } from "./Toasts.tsx";
+import type { ResultBoard } from "./results.ts";
 import type { OpenPlace } from "./vaultClient.ts";
 
 /** Above this an image is saved instead of shown. The browser would need several times as much to decode it. */
@@ -38,25 +40,25 @@ type Asking =
 export interface FilesProps {
   place: OpenPlace;
   jobs: Jobs;
+  board: ResultBoard;
   notify: Notify;
   onCheck: () => void;
 }
 
-export function Files({ place, jobs, notify, onCheck }: FilesProps) {
+export function Files({ place, jobs, board, notify, onCheck }: FilesProps) {
   const [path, setPath] = useState("");
   /** What is showing. Stays on the screen while the next folder is being read, so that nothing flickers. */
   const [listing, setListing] = useState<{ path: string; entries: DirEntry[]; unreadable: number } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [search, setSearch] = useState<{ hits: Found[]; more: boolean } | null>(null);
-  const [report, setReport] = useState<UploadSummary | null>(null);
   const [dragging, setDragging] = useState(false);
   const [asking, setAsking] = useState<Asking | null>(null);
-  const [round, setRound] = useState(0);
+  const [attempt, setAttempt] = useState(0);
+  const changes = useChanges(place);
   const heading = useRef<HTMLHeadingElement>(null);
   const searching = text.trim() !== "";
 
-  const refresh = useCallback(() => setRound((current) => current + 1), []);
   const failed = useCallback(
     (error: unknown) => {
       if (!isGoodbye(error)) notify(messageOf(error), "bad");
@@ -81,7 +83,7 @@ export function Files({ place, jobs, notify, onCheck }: FilesProps) {
     return () => {
       current = false;
     };
-  }, [place, path, round]);
+  }, [place, path, attempt, changes]);
 
   useEffect(() => {
     if (!searching) return setSearch(null);
@@ -93,7 +95,7 @@ export function Files({ place, jobs, notify, onCheck }: FilesProps) {
       current = false;
       window.clearTimeout(timer);
     };
-  }, [place, text, searching, round, failed]);
+  }, [place, text, searching, changes, failed]);
 
   // A row that is gone takes the focus with it, and then a keyboard starts from the top of the page again.
   useEffect(() => {
@@ -107,15 +109,15 @@ export function Files({ place, jobs, notify, onCheck }: FilesProps) {
 
   const upload = async ({ items, folders }: Gathered) => {
     if (items.length === 0 && folders.length === 0) return;
-    setReport(null);
+    board.keep("files", () => ({ upload: null }));
     try {
       const summary = await jobs.start("Encrypting", (options) => place.call("upload", { items, folders }, options));
-      if (summary.failures.length > 0 || summary.stopped) setReport(summary);
-      else notify(items.length ? `Stored ${count(items.length, "file")}.` : `Made ${count(folders.length, "folder")}.`, "good");
+      if (summary.failures.length > 0 || summary.stopped) {
+        board.keep("files", () => ({ upload: summary }), summary.stopped ? "The upload was stopped." : "Some files were not stored.", "bad");
+      } else notify(items.length ? `Stored ${count(items.length, "file")}.` : `Made ${count(folders.length, "folder")}.`, "good");
     } catch (error) {
       failed(error);
     }
-    refresh();
   };
 
   const fetchFile = async (item: Found): Promise<Blob> =>
@@ -131,11 +133,9 @@ export function Files({ place, jobs, notify, onCheck }: FilesProps) {
 
   const remove = async (item: Found) => {
     const { ids, keptFolders } = await place.call("remove", { path: item.path, kind: item.kind });
-    refresh();
     const undo = async () => {
       const { paths } = await place.call("trashRestore", { ids });
       notify(paths.length === 1 ? `Restored ${paths[0]}.` : `Restored ${count(paths.length, "file")}.`, "good");
-      refresh();
     };
     notify(
       `Moved ${nameOf(item.path)} to the trash.` +
@@ -189,7 +189,9 @@ export function Files({ place, jobs, notify, onCheck }: FilesProps) {
         />
       </div>
 
-      {report && <UploadReport report={report} onClose={() => setReport(null)} />}
+      {board.results.upload && (
+        <UploadReport report={board.results.upload} onClose={() => board.keep("files", () => ({ upload: null }))} />
+      )}
 
       <h2 className="crumbs" tabIndex={-1} ref={heading}>
         {searching ? (
@@ -226,7 +228,7 @@ export function Files({ place, jobs, notify, onCheck }: FilesProps) {
       {problem && !searching && (
         <p className="error" role="alert">
           {problem}{" "}
-          <button type="button" className="link" onClick={refresh}>
+          <button type="button" className="link" onClick={() => setAttempt(attempt + 1)}>
             Try again
           </button>
         </p>
@@ -274,7 +276,7 @@ export function Files({ place, jobs, notify, onCheck }: FilesProps) {
         <NameDialog
           title="New folder"
           confirm="Create folder"
-          onName={(name) => place.call("mkdir", { path: join(path, name) }).then(refresh)}
+          onName={(name) => place.call("mkdir", { path: join(path, name) })}
           onClose={() => setAsking(null)}
         />
       )}
@@ -284,15 +286,17 @@ export function Files({ place, jobs, notify, onCheck }: FilesProps) {
           confirm="Rename"
           value={nameOf(asking.item.path)}
           onName={(name) =>
-            place
-              .call("move", { from: asking.item.path, to: join(folderOf(asking.item.path), name), kind: asking.item.kind })
-              .then(refresh)
+            place.call("move", {
+              from: asking.item.path,
+              to: join(folderOf(asking.item.path), name),
+              kind: asking.item.kind,
+            })
           }
           onClose={() => setAsking(null)}
         />
       )}
       {asking?.what === "move" && (
-        <MoveDialog place={place} item={asking.item} onMoved={refresh} onClose={() => setAsking(null)} />
+        <MoveDialog place={place} item={asking.item} onClose={() => setAsking(null)} />
       )}
       {asking?.what === "delete" && (
         <DeleteFolder item={asking.item} onDelete={() => remove(asking.item)} onClose={() => setAsking(null)} />
@@ -428,7 +432,7 @@ function NameDialog({
   title: string;
   confirm: string;
   value?: string;
-  onName: (name: string) => Promise<void>;
+  onName: (name: string) => Promise<unknown>;
   onClose: () => void;
 }) {
   const [name, setName] = useState(value);

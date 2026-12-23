@@ -9,6 +9,7 @@ import { deflateSync } from "node:zlib";
 
 import type { BrowserContext, Page } from "playwright-core";
 
+import { buildZip, sidecarJson } from "../../../packages/crypto-core/test/zip-fixture.ts";
 import {
   accessibilityProblems,
   button,
@@ -17,9 +18,11 @@ import {
   expectNames,
   fileIn,
   goTo,
+  holdVault,
   names,
   newProfile,
   openConsole,
+  passPhrase,
   row,
   rowAction,
   startServer,
@@ -261,21 +264,13 @@ describe("deleting", () => {
 
     // As if a large file were on its way in the other tab, so that the order of things is not left to chance:
     // the folder waits for that file, and the next files wait for the folder.
-    await other.evaluate(async () => {
-      const [{ vaultId }] = JSON.parse(localStorage.getItem("obscura.buckets.v1")!).buckets;
-      await new Promise<void>((held) => {
-        void navigator.locks.request(`obscura:vault:${vaultId}`, { mode: "shared" }, () => {
-          held();
-          return new Promise((release) => Object.assign(window, { release }));
-        });
-      });
-    });
+    const release = await holdVault(other, "shared");
     await rowAction(page, "Shared", "Delete");
     await button(page, "Move to trash").click();
     await page.waitForFunction(async () => (await navigator.locks.query()).pending?.some((lock) => lock.mode === "exclusive"));
     await other.getByLabel("Upload files").setInputFiles(files("after", 5));
     await other.waitForFunction(async () => (await navigator.locks.query()).pending?.some((lock) => lock.mode === "shared"));
-    await other.evaluate(() => (window as unknown as { release: () => void }).release());
+    await release();
     await page.getByRole("dialog").waitFor({ state: "detached" });
     await other.getByText("Stored 5 files.").waitFor();
 
@@ -286,6 +281,96 @@ describe("deleting", () => {
     await expectNames(page, ["Shared"]);
     await openFolder(page, "Shared");
     await expectNames(page, Array.from({ length: 5 }, (_, i) => `after-${i}.bin`));
+  });
+});
+
+describe("going to another page meanwhile", () => {
+  it("shows there what was still being done, and here what was done there", async () => {
+    const { page } = await withVault();
+    await upload(page, ["a.txt", "b.txt"].map((name) => fileIn(dir, name, name)));
+    let release = await holdVault(page);
+    await rowAction(page, "a.txt", "Delete");
+    await goTo(page, "Trash");
+    await page.getByText("The trash is empty.").waitFor();
+    await release();
+    await expectNames(page, ["a.txt"]);
+
+    release = await holdVault(page);
+    await button(page, "Restore").click();
+    await goTo(page, "Files");
+    await expectNames(page, ["b.txt"]);
+    await page.getByLabel("Upload files").setInputFiles(fileIn(dir, "c.txt", "c"));
+    await goTo(page, "Security");
+    await goTo(page, "Files");
+    await expectNames(page, ["b.txt"]);
+    await release();
+    await expectNames(page, ["a.txt", "b.txt", "c.txt"]);
+  });
+
+  it("does not lose the list of files that could not be stored", async () => {
+    const { page } = await withVault();
+    const release = await holdVault(page);
+    const files = ["a.txt", `${"long name ".repeat(18)}.txt`].map((name) => ({ name, mimeType: "text/plain", buffer: Buffer.from("x") }));
+    await page.getByLabel("Upload files").setInputFiles(files);
+    await goTo(page, "Security");
+    await release();
+    await page.getByText("Some files were not stored.").waitFor();
+    await button(page, "Show").click();
+    assert.match(await page.getByRole("alert").innerText(), /1 file stored, 1 not stored\.[^]*long name long name[^]*The name is too long/);
+  });
+});
+
+describe("a new phrase in the middle of an upload", () => {
+  it("ends neither the upload nor what it has to say", async () => {
+    const { page } = await withVault();
+    const release = await holdVault(page);
+    const files = ["a.txt", `${"long name ".repeat(18)}.txt`, "b.txt"].map((name) => ({ name, mimeType: "text/plain", buffer: Buffer.from("x") }));
+    await page.getByLabel("Upload files").setInputFiles(files);
+    await goTo(page, "Security");
+    await button(page, "Make a new phrase").click();
+    await page.getByRole("dialog").getByRole("button", { name: "Make a new phrase" }).click();
+    await release();
+    await passPhrase(page);
+    await button(page, "Show").click();
+    assert.match(await page.getByRole("alert").innerText(), /2 files stored, 1 not stored\./);
+    await expectNames(page, ["a.txt", "b.txt"]);
+  });
+});
+
+describe("importing from Google Photos", () => {
+  it("takes the archives that are dropped on it, leaves out what is damaged and says so", async () => {
+    const { page } = await withVault();
+    const photo = (name: string) => `Takeout/Google Photos/Photos from 2019/${name}`;
+    const archive = await buildZip([
+      { name: photo("one.jpg"), data: png(1) },
+      { name: photo("one.jpg.supplemental-metadata.json"), data: Buffer.from(sidecarJson("one.jpg", { takenAt: 1_546_300_800 })) },
+      { name: photo("two.jpg"), data: png(2), badCrc: true },
+      { name: "Takeout/archive_browser.html", data: Buffer.from("<html>") },
+    ]);
+    await goTo(page, "Import");
+    const release = await holdVault(page);
+    const dropped = await page.evaluateHandle((bytes) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([Uint8Array.from(atob(bytes), (char) => char.charCodeAt(0))], "takeout-001.zip"));
+      return transfer;
+    }, Buffer.from(archive).toString("base64"));
+    await page.locator(".dropzone").dispatchEvent("drop", { dataTransfer: dropped });
+    await page.getByRole("progressbar", { name: "Importing takeout-001.zip" }).waitFor();
+    await goTo(page, "Files");
+    await release();
+    await page.getByText("Some of takeout-001.zip was not stored.").waitFor();
+    await openFolder(page, "Photos");
+    await openFolder(page, "2019");
+    await openFolder(page, "01");
+    await expectNames(page, ["one.jpg"]);
+    await button(page, "Show").click();
+    const outcome = page.locator(".notice", { hasText: "takeout-001.zip" });
+    assert.match(await outcome.innerText(), /1 item stored, 1 not stored\.[^]*two\.jpg/);
+
+    // The same archive once more stores nothing twice.
+    await page.getByLabel("Choose .zip files").setInputFiles({ name: "takeout-001.zip", mimeType: "application/zip", buffer: Buffer.from(archive) });
+    await outcome.nth(1).waitFor();
+    assert.match(await outcome.nth(1).innerText(), /0 items stored, 1 imported before, 1 not stored\./);
   });
 });
 

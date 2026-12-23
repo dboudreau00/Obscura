@@ -2,27 +2,28 @@
 
 import { useState } from "react";
 
-import type { ImportSummary } from "@obscura/crypto-core";
-
-import type { Notify } from "./Toasts.tsx";
+import type { Notify, ToastTone } from "./Toasts.tsx";
 import { isGoodbye, messageOf } from "./actions.ts";
 import { count } from "./format.ts";
 import type { Jobs } from "./jobs.ts";
+import type { ResultBoard, Results } from "./results.ts";
 import type { OpenPlace } from "./vaultClient.ts";
-
-type Outcome = { archive: string; summary: ImportSummary | null; error: string | null };
 
 export function ImportPanel({
   place,
   jobs,
+  board,
   notify,
 }: {
   place: OpenPlace;
   jobs: Jobs;
+  board: ResultBoard;
   notify: Notify;
 }) {
-  const [outcomes, setOutcomes] = useState<Outcome[]>([]);
   const [dragging, setDragging] = useState(false);
+
+  const keep = (outcome: Results["imports"][number], message: string, tone: ToastTone) =>
+    board.keep("import", (all) => ({ imports: [...all.imports, outcome] }), message, tone);
 
   const importAll = async (files: File[]) => {
     const archives = files.filter((file) => /\.zip$/i.test(file.name));
@@ -32,11 +33,14 @@ export function ImportPanel({
     for (const file of archives) {
       try {
         const summary = await jobs.start(`Importing ${file.name}`, (options) => place.call("importTakeout", { file }, options));
-        setOutcomes((all) => [...all, { archive: file.name, summary, error: null }]);
+        const message = summary.failed
+          ? `Some of ${file.name} was not stored.`
+          : `${summary.stopped ? "Stopped importing" : "Imported"} ${file.name}.`;
+        keep({ archive: file.name, summary, error: null }, message, summary.failed ? "bad" : "good");
         if (summary.stopped) break;
       } catch (error) {
         if (isGoodbye(error)) return;
-        setOutcomes((all) => [...all, { archive: file.name, summary: null, error: messageOf(error) }]);
+        keep({ archive: file.name, summary: null, error: messageOf(error) }, `${file.name} was not imported.`, "bad");
       }
     }
   };
@@ -85,7 +89,7 @@ export function ImportPanel({
         </label>
       </div>
 
-      {outcomes.map(({ archive, summary, error }, index) => (
+      {board.results.imports.map(({ archive, summary, error }, index) => (
         <div className={error || summary?.failed ? "notice bad" : "notice"} key={index} role="status">
           <strong>{archive}</strong>
           {error && <p>{error}</p>}

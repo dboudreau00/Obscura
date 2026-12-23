@@ -353,12 +353,14 @@ type Handlers = { [K in CallName]: (params: Params<K>, at: Open, job: Job) => Pr
 
 /** Calls that make sense without an open place. */
 const PLACELESS: ReadonlySet<CallName> = new Set(["open", "shut", "answer", "phraseCheck", "readBackup"]);
-/** Calls that run for long and can be stopped. No other vault can be opened meanwhile. */
+/** Calls that run for long and can be stopped. No other vault can be opened meanwhile, unless this one is locked. */
 const JOBS: ReadonlySet<CallName> = new Set(["upload", "download", "check", "export", "importTakeout"]);
 
 const handlers: Handlers = {
   async open({ home }) {
-    if (place && place.jobs.size > 0) {
+    // Not for a vault that was locked. Its last job may take a moment to notice, on a slow connection a long one, but
+    // it has its own place and a key that is gone, so it cannot do anything to the next vault.
+    if (place?.vault && place.jobs.size > 0) {
       throw new Refusal("busy", "Something is still running in the open vault. Stop it or wait until it is done.");
     }
     if (place) lock(place);

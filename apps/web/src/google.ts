@@ -82,8 +82,3 @@ export function signInWithGoogle(clientId: string, options: { otherAccount?: boo
   }
   return { token: answered, cancel };
 }
-
-/** Forget the token. Google keeps the consent until somebody takes it back there. */
-export function forgetGoogle(): void {
-  token = null;
-}

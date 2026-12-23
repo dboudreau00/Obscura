@@ -9,7 +9,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p e2e/tsconfig.json --noEmit",
-    "e2e": "node --test --test-force-exit --test-concurrency=2 e2e/*.test.ts",
+    "e2e": "node --test --test-force-exit --test-concurrency=4 e2e/*.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

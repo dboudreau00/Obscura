@@ -73,21 +73,6 @@ export function ReactiveToggle({ on, onChange }: { on: boolean; onChange: (on: b
 }
 
 /**
- * Text that re-runs its entrance animation whenever the content changes.
- *
- * Keyed on the content itself, so React remounts the span and the CSS animation restarts. Keying on
- * an index would not work — the animation only re-runs when the element is actually new.
- */
-export function Crossfade({ children, on }: { children: string; on: boolean }) {
-  if (!on) return <>{children}</>;
-  return (
-    <span className="r-crossfade" key={children}>
-      {children}
-    </span>
-  );
-}
-
-/**
  * A meter that moves while you type.
  *
  * `aria-hidden` on the bar, with the reading exposed once as text: a screen reader announcing a
