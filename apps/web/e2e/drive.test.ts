@@ -86,10 +86,11 @@ describe("signing in to Google", () => {
     await page.getByRole("alert").getByText(/Sign in again and leave the box for that ticked/).waitFor();
     const [popup] = await Promise.all([page.waitForEvent("popup"), button(page, "Continue with Google").click()]);
     await popup.close(); // which this page cannot see
-    await button(page, "Waiting for Google…").waitFor();
+    await page.getByText("Waiting for Google…").waitFor();
     await button(page, "Cancel").click();
     await page.getByRole("dialog").waitFor({ state: "detached" });
     assert.equal(await page.locator(".vaults > li").count(), 0);
+    assert.equal(await page.getByRole("alert").count(), 0, "giving up is not an error");
   });
 
   it("takes no token that it did not ask for", async () => {
@@ -103,9 +104,24 @@ describe("signing in to Google", () => {
     await stranger.goto("/oauth.html#access_token=somebody-elses&state=guessed&expires_in=3600&scope=https://www.googleapis.com/auth/drive.file");
     await page.waitForTimeout(300);
     assert.ok(!stranger.url().includes("somebody-elses"), "a token does not stay in the address");
-    await button(page, "Waiting for Google…").waitFor();
+    await page.getByText("Waiting for Google…").waitFor();
     await popup.getByRole("link", { name: "Allow", exact: true }).click();
     await page.getByLabel("Password for the new vault").waitFor();
+  });
+});
+
+describe("two windows of Google", () => {
+  it("lead to the same place, whichever is used in the end", async () => {
+    const context = await newProfile(base);
+    await new FakeGoogle().install(context);
+    const page = await openConsole(context);
+    await button(page, /^Google Drive/).click();
+    const [first] = await Promise.all([page.waitForEvent("popup"), button(page, "Continue with Google").click()]);
+    const [second] = await Promise.all([page.waitForEvent("popup"), button(page, "Open the window again").click()]);
+    await first.getByRole("link", { name: "Allow", exact: true }).click();
+    await page.getByLabel("Password for the new vault").waitFor();
+    assert.equal(await page.locator(".vaults > li").count(), 1);
+    await second.close();
   });
 });
 
@@ -132,7 +148,10 @@ describe("a vault in Google Drive", () => {
     const files = Array.from({ length: 6 }, (_, i) => fileIn(dir, `hour/${i}.bin`, randomBytes(i % 2 ? 6_000_000 : 1000)));
     await page.getByLabel("Upload files").setInputFiles(files);
     await page.getByRole("dialog", { name: "Sign in to Google again" }).waitFor();
-    await google(page);
+    // Closed by accident, which must not be the end of the upload.
+    const [popup] = await Promise.all([page.waitForEvent("popup"), button(page, "Continue with Google").click()]);
+    await popup.close();
+    await google(page, "Open the window again");
     await page.getByText("Stored 6 files.").waitFor();
     await expectNames(page, files.map((_, i) => `${i}.bin`));
     const objects = [...fake.drive.files.values()].filter((file) => file.name.endsWith(".obs"));
@@ -184,6 +203,18 @@ describe("a vault in Google Drive", () => {
     await createVault(page);
     assert.equal(fake.drives[1]!.files.size, 0);
     assert.equal(fake.drives[0]!.named("Obscura").length, 1);
+  });
+
+  it("does not blame the settings when the Obscura server has not answered", async () => {
+    const { context, page } = await withDriveVault();
+    await context.route("**/v1/config", (route) => route.abort());
+    await page.reload();
+    await page.getByRole("alert").getByText(/^The Obscura server did not answer/).waitFor();
+    await context.unroute("**/v1/config");
+    await page.reload();
+    await google(page);
+    await unlock(page);
+    complaints.length = 0; // the browser notes the request that failed
   });
 
   it("leaves no version behind that the old password opens", async () => {

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode
 import { Dialog } from "./Dialog.tsx";
 import { SAME_AS_VAULT, SignIn, accountPasswordProblem } from "./SignIn.tsx";
 import type { Notify } from "./Toasts.tsx";
-import { rememberCopy, saveCopy } from "./accountCopy.ts";
+import { followKeys, rememberCopy, saveCopy } from "./accountCopy.ts";
 import { useAction } from "./actions.ts";
 import { api, useSession, type Account as AccountInfo, type Activity, type ServerConfig, type SessionInfo } from "./api.ts";
 import { formatDate, save, today } from "./format.ts";
@@ -60,11 +60,13 @@ function SignedIn({ place, vaultId, trial, notify, isVaultPassword }: AccountPro
     void run(async () => {
       // The keys may have changed while nobody was signed in. A copy that is there is brought up to date first.
       const exists = !trial && (await api.copies()).some((copy) => copy.vaultId === vaultId);
-      if (exists) await saveCopy(place, vaultId);
-      else rememberCopy(vaultId, false);
+      if (exists) {
+        const problem = await followKeys(place, vaultId, true);
+        if (problem) notify(problem, "bad");
+      } else rememberCopy(vaultId, false);
       await refresh();
     });
-  }, [run, refresh, place, vaultId, trial]);
+  }, [run, refresh, place, vaultId, trial, notify]);
 
   if (!data) {
     return (

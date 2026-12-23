@@ -89,12 +89,12 @@ export async function createPasskey(vaultId: string, known: string[]): Promise<P
   if (prfOutput) return { credentialId: credential.id, prfOutput };
   // Some answer only when they are asked, not while they are being made.
   if (results.prf?.enabled) return askPasskey(vaultId, [credential.id]);
-  await discard(credential);
+  await discardPasskey(credential.id);
   throw new PasskeyError("This device can make passkeys for signing in, but not for opening a vault. Nothing was changed.");
 }
 
-/** Tell the system that a passkey is of no use, so that it does not keep it. Not every browser can. */
-async function discard(credential: PublicKeyCredential): Promise<void> {
+/** Tell the system that a passkey opens nothing here, so that it does not keep it. Not every browser can. */
+export async function discardPasskey(credentialId: string): Promise<void> {
   const signal = (PublicKeyCredential as unknown as { signalUnknownCredential?: (what: object) => Promise<void> }).signalUnknownCredential;
-  await signal?.call(PublicKeyCredential, { rpId: window.location.hostname, credentialId: credential.id }).catch(() => {});
+  await signal?.call(PublicKeyCredential, { rpId: window.location.hostname, credentialId }).catch(() => {});
 }

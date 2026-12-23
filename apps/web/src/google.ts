@@ -29,7 +29,10 @@ let token: { value: string; until: number } | null = null;
 export const googleToken = (): string | null => (token && token.until > Date.now() + 60_000 ? token.value : null);
 
 export interface GoogleSignIn {
-  token: Promise<string>;
+  /** Null when it was given up. */
+  token: Promise<string | null>;
+  /** Open the window once more. An answer from the first one still counts. */
+  open: () => void;
   cancel: () => void;
 }
 
@@ -37,7 +40,7 @@ export interface GoogleSignIn {
  * Open Google's window. Has to be called right from a click, or the browser takes it for an advertisement.
  *
  * Nothing here watches whether the window was closed: Google's pages cut the tie to the page that opened them, and
- * then a window that is open looks closed. Whoever closes it can press Cancel or start again.
+ * then a window that is open looks closed. Whoever closes it can open it again or give up.
  */
 export function signInWithGoogle(clientId: string, options: { otherAccount?: boolean } = {}): GoogleSignIn {
   // Ties the answer to this attempt. Without it, a link to `oauth.html` could slip somebody else's token in, and the
@@ -52,10 +55,16 @@ export function signInWithGoogle(clientId: string, options: { otherAccount?: boo
     ...(options.otherAccount ? { prompt: "select_account" } : {}),
   })}`;
 
+  const open = () => {
+    if (window.open(url, "obscura-google", "popup,width=520,height=680")) return;
+    throw new GoogleError("The browser has blocked the window for signing in. Allow it for this page and try again.");
+  };
+  open();
+
   const channel = new BroadcastChannel(CHANNEL);
   let cancel = () => {};
-  const answered = new Promise<string>((resolve, reject) => {
-    cancel = () => reject(new GoogleError("The sign-in with Google was cancelled."));
+  const answered = new Promise<string | null>((resolve, reject) => {
+    cancel = () => resolve(null);
     channel.onmessage = ({ data }: MessageEvent<Record<string, string>>) => {
       if (data.state !== state) return;
       if (data.error) {
@@ -71,14 +80,5 @@ export function signInWithGoogle(clientId: string, options: { otherAccount?: boo
       }
     };
   }).finally(() => channel.close());
-
-  if (!window.open(url, "obscura-google", "popup,width=520,height=680")) {
-    cancel();
-    answered.catch(() => {});
-    return {
-      token: Promise.reject(new GoogleError("The browser has blocked the window for signing in. Allow it for this page and try again.")),
-      cancel,
-    };
-  }
-  return { token: answered, cancel };
+  return { token: answered, open, cancel };
 }

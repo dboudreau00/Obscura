@@ -7,7 +7,7 @@ import type { TrashEntry } from "@obscura/crypto-core";
 import { Dialog } from "./Dialog.tsx";
 import { Glyph } from "./Glyph.tsx";
 import type { Notify } from "./Toasts.tsx";
-import { isGoodbye, messageOf, useAction } from "./actions.ts";
+import { isGoodbye, useAction } from "./actions.ts";
 import { useChanges } from "./changes.ts";
 import { count, formatBytes, formatDate } from "./format.ts";
 import type { OpenPlace } from "./vaultClient.ts";

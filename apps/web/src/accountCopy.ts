@@ -5,7 +5,8 @@
  * than none: it goes on opening with the password that was changed, and with the passkey that was removed.
  */
 
-import { ApiError, api, isSignedIn } from "./api.ts";
+import { messageOf } from "./actions.ts";
+import { api, isSignedIn } from "./api.ts";
 import type { OpenPlace } from "./vaultClient.ts";
 
 const KEY = "obscura.copies.v1";
@@ -31,15 +32,14 @@ export async function saveCopy(place: OpenPlace, vaultId: string): Promise<void>
   rememberCopy(vaultId, true);
 }
 
-/** After a change of the keys. Answers what somebody has to be told, or null. */
-export async function followKeys(place: OpenPlace, vaultId: string): Promise<string | null> {
-  if (!known().has(vaultId)) return null;
+/** Bring the copy up to date, if there is one. Answers what somebody has to be told, or null. */
+export async function followKeys(place: OpenPlace, vaultId: string, exists = known().has(vaultId)): Promise<string | null> {
+  if (!exists) return null;
   if (!isSignedIn()) return "Your account still has the keys from before. Sign in under Account to bring the copy up to date.";
   try {
     await saveCopy(place, vaultId);
     return null;
   } catch (error) {
-    const reason = error instanceof ApiError ? error.message : "";
-    return `The copy in your account still has the keys from before. Open Account to try again. ${reason}`.trim();
+    return `The copy in your account may still have the keys from before. Open Account to try again. ${messageOf(error)}`;
   }
 }

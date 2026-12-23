@@ -28,6 +28,7 @@ import {
   startServer,
   tempDir,
   unlock,
+  unreadableUnderMouse,
   upload,
 } from "./harness.ts";
 
@@ -545,6 +546,30 @@ describe("the look of things", () => {
       assert.deepEqual(problems, []);
     });
   }
+});
+
+it("keeps every button readable while the mouse is on it", async () => {
+  const context = await newProfile(base);
+  const page = await openConsole(context);
+  const problems = await unreadableUnderMouse(page);
+  await button(page, /^This browser/).click();
+  await createVault(page);
+  await upload(page, fileIn(dir, "a.txt", "a"));
+  problems.push(...(await unreadableUnderMouse(page)));
+  await button(page, "New folder").click();
+  await page.getByLabel("Name", { exact: true }).fill("Folder");
+  problems.push(...(await unreadableUnderMouse(page, page.getByRole("dialog"))));
+  await page.keyboard.press("Escape");
+  await goTo(page, "Import");
+  problems.push(...(await unreadableUnderMouse(page)));
+  await button(page, "Lock").click();
+  await page.getByLabel("Password", { exact: true }).fill("something");
+  problems.push(...(await unreadableUnderMouse(page)));
+  await button(page, "More about My vault").click();
+  await page.getByRole("menuitem", { name: "Delete vault" }).click();
+  await page.getByLabel("Type My vault to delete it").fill("My vault");
+  problems.push(...(await unreadableUnderMouse(page, page.getByRole("dialog"))));
+  assert.deepEqual(problems, []);
 });
 
 it("made the browser complain about nothing", () => assert.deepEqual(complaints, []));

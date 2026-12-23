@@ -143,7 +143,7 @@ export interface Calls {
   revokeKey: [{ id: string }, { oldVersionsRemain: boolean }];
   keyBackup: [{ protection: BackupProtection }, { text: string }];
 
-  check: [{ deep: boolean }, { report: FsckReport; summary: string }];
+  check: [{ deep: boolean }, { report: FsckReport }];
   repair: [object, { repaired: number; skipped: number }];
   export: [object, { summary: ExportSummary; blob: Blob }];
   importTakeout: [{ file: File }, ImportSummary];

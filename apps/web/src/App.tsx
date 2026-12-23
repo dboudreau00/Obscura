@@ -1,15 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-import { Dialog } from "./Dialog.tsx";
+import { GoogleDialog } from "./GoogleSignIn.tsx";
 import { LockedView, type OpenVault } from "./LockedView.tsx";
 import { OpenView } from "./OpenView.tsx";
 import { RecoveryPhrase } from "./RecoveryPhrase.tsx";
 import { ReactiveToggle, useReactiveUI, useRipple } from "./Reactive.tsx";
 import { Splash, wantsSplash } from "./Splash.tsx";
 import { Toasts, useToasts } from "./Toasts.tsx";
-import { useAction } from "./actions.ts";
 import { api, type ServerConfig } from "./api.ts";
-import { signInWithGoogle, type GoogleSignIn } from "./google.ts";
 import { useLeaveWarning } from "./jobs.ts";
 import type { NewPhrase } from "./protocol.ts";
 import { vaultClient } from "./vaultClient.ts";
@@ -29,8 +27,8 @@ export function App() {
   const [phrase, setPhrase] = useState<(NewPhrase & { replaces: boolean }) | null>(null);
   /** The optional high-motion interface. Presentation only — it touches no vault state. */
   const [reactive, setReactive] = useReactiveUI();
-  /** What the server offers. Null when there is none, and then nothing that needs one is on the screen. */
-  const [server, setServer] = useState<ServerConfig | null>(null);
+  /** What the server offers. Null when it did not answer, and then nothing that needs one is on the screen. */
+  const [server, setServer] = useState<ServerConfig | null | "asking">("asking");
   const rippleFrom = useRipple(reactive);
 
   useEffect(() => {
@@ -41,7 +39,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    api.config().then(setServer, () => {});
+    api.config().then(setServer, () => setServer(null));
   }, []);
 
   // A phrase that is on the screen and nowhere else, or a trial vault, which exists only in this tab.
@@ -57,13 +55,10 @@ export function App() {
   // ── Google, in the middle of something ──
   /** Who waits for somebody to sign in again. The work stands still in the worker meanwhile, and goes on by itself. */
   const [asking, setAsking] = useState<Array<(token: string | null) => void>>([]);
-  const signingIn = useAction();
-  const attempt = useRef<GoogleSignIn | null>(null);
   useEffect(() => {
     vaultClient().onTokenNeeded = () => new Promise((answer) => setAsking((others) => [...others, answer]));
   }, []);
   const giveUp = useCallback(() => {
-    attempt.current?.cancel();
     for (const answer of asking) answer(null);
     setAsking([]);
   }, [asking]);
@@ -75,6 +70,7 @@ export function App() {
     giveUp();
   }, [vault, giveUp]);
 
+  const known = server === "asking" ? null : server;
   return (
     <>
       {booting && <Splash />}
@@ -94,7 +90,7 @@ export function App() {
             <OpenView
               key={vault.place.found.session}
               vault={vault}
-              server={server}
+              server={known}
               covered={phrase !== null}
               reactive={reactive}
               onReactive={setReactive}
@@ -111,23 +107,18 @@ export function App() {
         )}
       </div>
 
-      {asking.length > 0 && server?.googleClientId && (
-        <Dialog
+      {asking.length > 0 && known?.googleClientId && (
+        <GoogleDialog
+          clientId={known.googleClientId}
           title="Sign in to Google again"
-          confirm={signingIn.busy ? "Waiting for Google…" : "Continue with Google"}
           cancel="Not now"
-          action={signingIn}
-          onConfirm={async () => {
-            attempt.current?.cancel();
-            attempt.current = signInWithGoogle(server.googleClientId as string);
-            const token = await attempt.current.token;
+          onSignedIn={(token) => {
             for (const answer of asking) answer(token);
           }}
-          onStop={() => {}}
           onClose={giveUp}
         >
           <p>Google lets Obscura in for an hour at a time. What was running goes on from where it stopped.</p>
-        </Dialog>
+        </GoogleDialog>
       )}
 
       <Toasts toasts={toasts} onDismiss={dismiss} />

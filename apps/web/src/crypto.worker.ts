@@ -36,7 +36,6 @@ import {
   blobStream,
   createKeyBackup,
   describeDelay,
-  describeReport,
   emptyTrash,
   exportVault,
   fsck,
@@ -95,8 +94,9 @@ interface Open {
 
 interface Job {
   id: number;
-  /** Set when somebody pressed Stop, or the vault was locked. */
-  aborted: boolean;
+  /** Aborted when somebody pressed Stop, or the vault was locked. */
+  signal: AbortSignal;
+  stop: () => void;
   report: (progress: Progress) => void;
 }
 
@@ -236,7 +236,7 @@ async function putBack(at: Open, manifest: VaultManifest, replace: boolean): Pro
 }
 
 function lock(at: Open): void {
-  for (const job of at.jobs.values()) job.aborted = true;
+  for (const job of at.jobs.values()) job.stop();
   at.vault?.lock();
   at.vault = null;
   at.index = null;
@@ -519,23 +519,29 @@ const handlers: Handlers = {
     let bytes = 0;
     let stopped: string | null = null;
 
+    const { vaultId } = need(at);
+    // One at a time for every name, over all tabs. Two of them would race for "name (2)", "name (3)" and so on, and
+    // a large file would lose that to small ones until it gives up.
+    const inTurn = <T>(path: string, task: () => Promise<T>): Promise<T> =>
+      navigator.locks.request(`obscura:name:${vaultId}:${path}`, { signal: job.signal }, task) as Promise<T>;
+
     const store = async (path: string, file: File): Promise<string> => {
       const before = bytes;
       for (let round = 1; ; round++) {
         bytes = before;
         const watched = async function* () {
           for await (const part of blobStream(file)) {
-            if (job.aborted) throw new StoppedError();
+            if (job.signal.aborted) throw new StoppedError();
             yield part;
             bytes += part.length;
             job.report({ done: stored.length + failures.length, total: items.length, bytes, totalBytes, item: path });
           }
-          if (job.aborted) throw new StoppedError();
+          if (job.signal.aborted) throw new StoppedError();
         };
         try {
-          return await change(at, "shared", (vault) => vault.writeStream(path, file.size, watched(), "rename"));
+          return await inTurn(path, () => change(at, "shared", (vault) => vault.writeStream(path, file.size, watched(), "rename")));
         } catch (error) {
-          // Another tab took the name while this file was on its way. It can be read once more.
+          // Another device took the name while this file was on its way. It can be read once more.
           if (!(error instanceof NameTakenError) || round === 5) throw error;
         }
       }
@@ -550,13 +556,13 @@ const handlers: Handlers = {
     }
     const folderFailures = failures.length;
     for (const { path, file } of items) {
-      if (job.aborted) break;
+      if (job.signal.aborted) break;
       job.report({ done: stored.length + failures.length - folderFailures, total: items.length, bytes, totalBytes, item: path });
       const before = bytes;
       try {
         stored.push(await store(path, file));
       } catch (error) {
-        if (job.aborted) break;
+        if (job.signal.aborted) break;
         failures.push({ path, reason: describe(error).message });
         if (stopsTheBatch(error)) {
           stopped = describe(error).message;
@@ -565,7 +571,7 @@ const handlers: Handlers = {
       }
       bytes = before + file.size;
     }
-    if (job.aborted) stopped = "Stopped.";
+    if (job.signal.aborted) stopped = "Stopped.";
     return { stored, failures, stopped, notTried: items.length - stored.length - (failures.length - folderFailures) };
   },
 
@@ -574,7 +580,7 @@ const handlers: Handlers = {
     const { sink, finish } = blobSink();
     let bytes = 0;
     await vault.readStream(path, (chunk) => {
-      if (job.aborted) throw new StoppedError();
+      if (job.signal.aborted) throw new StoppedError();
       sink(chunk);
       bytes += chunk.length;
       job.report({ done: 0, total: 1, bytes, item: path });
@@ -679,10 +685,10 @@ const handlers: Handlers = {
   async check({ deep }, at, job) {
     const report = await fsck(need(at), {
       deep,
-      signal: job,
+      signal: job.signal,
       onProgress: (checked, path) => job.report({ done: checked, total: 0, item: path }),
     });
-    return { report, summary: describeReport(report) };
+    return { report };
   },
 
   async repair(_, at) {
@@ -693,10 +699,10 @@ const handlers: Handlers = {
   async export(_, at, job) {
     const { sink, finish } = blobSink();
     const summary = await exportVault(need(at), sink, {
-      signal: job,
+      signal: job.signal,
       onProgress: ({ path, filesDone, bytesDone }) => job.report({ done: filesDone, total: 0, bytes: bytesDone, item: path }),
     });
-    if (job.aborted) throw new StoppedError();
+    if (job.signal.aborted) throw new StoppedError();
     return { summary, blob: await finish("application/zip") };
   },
 
@@ -710,7 +716,7 @@ const handlers: Handlers = {
         // continued from a different machine.
         const { checkpoint, index } = await loadState(vault);
         return importArchive(vault, blobSource(file), file.name, checkpoint, index, {
-          signal: job,
+          signal: job.signal,
           onProgress: ({ entry, processed, total }) => job.report({ done: processed, total, item: entry }),
         });
       });
@@ -725,7 +731,7 @@ const handlers: Handlers = {
 
   async cancel({ job }, at) {
     const running = at.jobs.get(job);
-    if (running) running.aborted = true;
+    running?.stop();
     return null;
   },
 };
@@ -746,7 +752,8 @@ function reporter(id: number): (progress: Progress) => void {
 }
 
 async function answer<K extends CallName>({ id, session, name, params }: Request<K>): Promise<Result<K>> {
-  const job: Job = { id, aborted: false, report: reporter(id) };
+  const stopper = new AbortController();
+  const job: Job = { id, signal: stopper.signal, stop: () => stopper.abort(), report: reporter(id) };
   if (PLACELESS.has(name)) return handlers[name](params, undefined as never, job);
   const at = place;
   if (!at || at.session !== session) throw otherVault();

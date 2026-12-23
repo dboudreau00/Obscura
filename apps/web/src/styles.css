@@ -550,7 +550,9 @@ button.primary,
 
 button.primary:hover:not(:disabled),
 .filebutton.primary:hover {
+  background: linear-gradient(180deg, var(--gold-bright), var(--gold) 55%, var(--gold-deep));
   color: #1a1305;
+  border-color: transparent;
   filter: brightness(1.08);
 }
 
@@ -564,6 +566,7 @@ button.danger {
 button.danger:hover:not(:disabled) {
   background: var(--danger);
   color: #22080a;
+  border-color: transparent;
   filter: brightness(1.08);
 }
 
@@ -734,6 +737,23 @@ button.vault-name:hover:not(:disabled) {
 .door-more {
   padding: 0 12px 10px;
   margin-top: -6px;
+}
+
+/* While Google's window is open: a line of its own, so that "Cancel" says what it cancels. */
+.door-more .waiting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 16px;
+  padding-top: 4px;
+}
+
+.actions > .waiting {
+  margin: 0 auto 0 0;
+}
+
+.door .fields {
+  max-width: none;
 }
 
 .door-more .link {

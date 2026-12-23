@@ -6,9 +6,10 @@
  * all it took to destroy every key of an existing vault with one click.
  */
 
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 
 import { Dialog } from "./Dialog.tsx";
+import { GoogleButton, GoogleDialog, useGoogle } from "./GoogleSignIn.tsx";
 import { LockMark, type LockState } from "./LockMark.tsx";
 import { Menu } from "./Menu.tsx";
 import { PhraseField } from "./PhraseField.tsx";
@@ -17,9 +18,8 @@ import { RestoreBackup } from "./RestoreBackup.tsx";
 import { RestoreFromAccount } from "./RestoreFromAccount.tsx";
 import { passwordProblem } from "./Security.tsx";
 import type { Notify } from "./Toasts.tsx";
-import { codeOf, messageOf, useAction, type Action } from "./actions.ts";
+import { codeOf, messageOf, useAction } from "./actions.ts";
 import type { ServerConfig } from "./api.ts";
-import { signInWithGoogle, type GoogleSignIn } from "./google.ts";
 import { askPasskey, canUsePasskeys } from "./passkeys.ts";
 import type { NewPhrase, Unlocked } from "./protocol.ts";
 import { vaultClient, type OpenPlace } from "./vaultClient.ts";
@@ -68,7 +68,8 @@ export function whereIs(entry: VaultEntry | null): string {
 
 export interface LockedViewProps {
   reactive: boolean;
-  server: ServerConfig | null;
+  /** Null when it did not answer. */
+  server: ServerConfig | null | "asking";
   /**
    * The vault that was locked a moment ago. Its place is still open in the worker, and for a trial vault that
    * is the only place where it exists.
@@ -200,7 +201,7 @@ export function LockedView({ reactive, server, resume, notify, onOpen }: LockedV
       {adding ? (
         <AddVault
           first={vaults.length === 0}
-          server={server}
+          server={server === "asking" ? null : server}
           notify={notify}
           onAdded={added}
           onTrial={() => select("trial")}
@@ -353,20 +354,13 @@ function AddVault({
 
 function DriveFolder({ clientId, onAdded, onClose }: { clientId: string; onAdded: (entry: VaultEntry) => void; onClose: () => void }) {
   const [name, setName] = useState("Obscura");
-  const action = useAction();
-  const google = useGoogle(clientId);
   const id = useId();
   return (
-    <Dialog
+    <GoogleDialog
+      clientId={clientId}
       title="A vault in Google Drive"
-      confirm={action.busy ? "Waiting for Google…" : "Continue with Google"}
       disabled={!name.trim()}
-      action={action}
-      onConfirm={async () => {
-        await google.signIn();
-        onAdded(addVault("Google Drive", { kind: "drive", rootFolderName: name.trim() }));
-      }}
-      onStop={google.cancel}
+      onSignedIn={() => onAdded(addVault("Google Drive", { kind: "drive", rootFolderName: name.trim() }))}
       onClose={onClose}
     >
       <p>
@@ -375,65 +369,7 @@ function DriveFolder({ clientId, onAdded, onClose }: { clientId: string; onAdded
       </p>
       <label htmlFor={id}>Folder in your Google Drive</label>
       <input id={id} value={name} autoComplete="off" onChange={(event) => setName(event.target.value)} />
-    </Dialog>
-  );
-}
-
-/** One attempt to sign in at a time. A second one replaces the first, whose window may be long gone. */
-function useGoogle(clientId: string): { signIn: (otherAccount?: boolean) => Promise<string>; cancel: () => void } {
-  const running = useRef<GoogleSignIn | null>(null);
-  useEffect(() => () => running.current?.cancel(), []);
-  return {
-    signIn: async (otherAccount = false) => {
-      running.current?.cancel();
-      running.current = signInWithGoogle(clientId, { otherAccount });
-      return running.current.token;
-    },
-    cancel: () => running.current?.cancel(),
-  };
-}
-
-/**
- * The button that opens Google's window. Nobody can tell from here whether that window is still open, so there is a
- * way out next to it for as long as it takes.
- */
-function GoogleButton({
-  clientId,
-  action,
-  otherAccount = false,
-  look,
-  children,
-  onSignedIn,
-}: {
-  clientId: string;
-  action: Action;
-  otherAccount?: boolean;
-  look: "primary" | "ghost" | "link";
-  children: string;
-  onSignedIn: () => void;
-}) {
-  const google = useGoogle(clientId);
-  return (
-    <>
-      <button
-        type="button"
-        className={look}
-        disabled={action.busy}
-        onClick={() =>
-          void action.run(async () => {
-            await google.signIn(otherAccount);
-            onSignedIn();
-          })
-        }
-      >
-        {action.busy ? "Waiting for Google…" : children}
-      </button>
-      {action.busy && (
-        <button type="button" className={look === "link" ? "link" : "ghost"} onClick={google.cancel}>
-          Cancel
-        </button>
-      )}
-    </>
+    </GoogleDialog>
   );
 }
 
@@ -461,18 +397,20 @@ interface DoorProps {
   /** The place, if the worker has it open already. */
   resume: OpenPlace | null;
   reactive: boolean;
-  server: ServerConfig | null;
+  server: LockedViewProps["server"];
   onMark: (state: LockState) => void;
   onChanged: () => void;
   onOpen: (place: OpenPlace, unlocked: Unlocked, phrase?: NewPhrase) => void;
 }
 
-function Door({ entry, resume, reactive, server, onMark, onChanged, onOpen }: DoorProps) {
+function Door({ entry, resume, reactive, server: answer, onMark, onChanged, onOpen }: DoorProps) {
+  const server = answer === "asking" ? null : answer;
   const [look, setLook] = useState<Look>({ state: "looking" });
   const [round, setRound] = useState(0);
   const again = useCallback(() => setRound((current) => current + 1), []);
   const action = useAction();
   const clientId = entry?.backend.kind === "drive" ? (server?.googleClientId ?? null) : null;
+  const google = useGoogle(clientId ?? "");
   const id = entry?.id;
 
   useEffect(() => {
@@ -502,11 +440,7 @@ function Door({ entry, resume, reactive, server, onMark, onChanged, onOpen }: Do
 
   switch (look.state) {
     case "looking":
-      return (
-        <p className="hint" role="status">
-          Looking for the vault…
-        </p>
-      );
+      return LOOKING;
 
     case "ask":
       return (
@@ -550,6 +484,15 @@ function Door({ entry, resume, reactive, server, onMark, onChanged, onOpen }: Do
       );
 
     case "google":
+      if (answer === "asking") return LOOKING;
+      if (!server) {
+        return (
+          <Problem
+            bad
+            text="The Obscura server did not answer. Without it nobody can sign in to Google Drive. Reload the page to try again."
+          />
+        );
+      }
       return (
         <Problem
           text={
@@ -557,10 +500,10 @@ function Door({ entry, resume, reactive, server, onMark, onChanged, onOpen }: Do
               ? "Sign in to the Google account that this vault is in."
               : "This vault is in Google Drive, which is not set up on this server."
           }
-          action={action}
+          action={google.action}
         >
           {clientId && (
-            <GoogleButton clientId={clientId} action={action} look="primary" onSignedIn={again}>
+            <GoogleButton google={google} look="primary" onSignedIn={again}>
               Continue with Google
             </GoogleButton>
           )}
@@ -569,9 +512,9 @@ function Door({ entry, resume, reactive, server, onMark, onChanged, onOpen }: Do
 
     case "failed":
       return (
-        <Problem text={look.message} bad action={action}>
+        <Problem text={look.message} bad action={google.action}>
           {clientId && (
-            <GoogleButton clientId={clientId} action={action} otherAccount look="ghost" onSignedIn={again}>
+            <GoogleButton google={google} otherAccount look="ghost" onSignedIn={again}>
               Use another Google account
             </GoogleButton>
           )}
@@ -597,6 +540,12 @@ function Door({ entry, resume, reactive, server, onMark, onChanged, onOpen }: Do
   }
 }
 
+const LOOKING = (
+  <p className="hint" role="status">
+    Looking for the vault…
+  </p>
+);
+
 function Problem({
   text,
   bad,
@@ -605,7 +554,8 @@ function Problem({
 }: {
   text: string;
   bad?: boolean;
-  action: { error: string | null };
+  /** Whatever its buttons do. A failure is shown below them. */
+  action?: { error: string | null };
   children?: ReactNode;
 }) {
   return (
@@ -614,7 +564,7 @@ function Problem({
         {text}
       </p>
       {children && <div className="actions">{children}</div>}
-      {action.error && (
+      {action?.error && (
         <p className="error" role="alert">
           {action.error}
         </p>
@@ -644,9 +594,9 @@ function Found({
   onOpen: DoorProps["onOpen"];
 }) {
   const { state, vaultId } = place.found;
-  const action = useAction();
   const [startOver, setStartOver] = useState(false);
   const [restoring, setRestoring] = useState<"backup" | "account" | null>(null);
+  const google = useGoogle(clientId ?? "");
   const known = entry?.vaultId ?? null;
 
   const restore = (prominent: boolean) => (
@@ -663,18 +613,18 @@ function Found({
   );
   const otherAccount = (look: "ghost" | "link") =>
     clientId && (
-      <GoogleButton clientId={clientId} action={action} otherAccount look={look} onSignedIn={onAgain}>
+      <GoogleButton google={google} otherAccount look={look} onSignedIn={onAgain}>
         Use another Google account
       </GoogleButton>
     );
-  /** What else can be done here, below the form. */
-  const more = (
+  /** What else can be done here, below the form. Nothing for a trial vault, which is not worth bringing back. */
+  const more = entry && (
     <div className="door-more">
       {restore(false)}
       {otherAccount("link")}
-      {action.error && (
+      {google.action.error && (
         <p className="error" role="alert">
-          {action.error}
+          {google.action.error}
         </p>
       )}
     </div>
@@ -699,33 +649,32 @@ function Found({
     );
   }
   if (state === "newer") {
-    return <Problem bad text="This vault was made by a newer version of Obscura. Update this one to open it." action={action} />;
+    return <Problem bad text="This vault was made by a newer version of Obscura. Update this one to open it." />;
   }
   if (state === "damaged") {
     return (
-      <Problem
-        bad
-        text="The vault file is damaged, so the vault cannot be opened. The files in it are still there."
-        action={action}
-      >
-        {restore(true)}
+      <>
+        <Problem bad text="The vault file is damaged, so the vault cannot be opened. The files in it are still there.">
+          {restore(true)}
+        </Problem>
         {dialog}
-      </Problem>
+      </>
     );
   }
   if (state === "orphaned") {
     return (
-      <Problem
-        bad
-        text="There are encrypted files here, but the vault file with their keys is missing. If a sync tool is still at work, wait for it and try again."
-        action={action}
-      >
-        <button type="button" className="ghost" onClick={onAgain}>
-          Try again
-        </button>
-        {restore(true)}
+      <>
+        <Problem
+          bad
+          text="There are encrypted files here, but the vault file with their keys is missing. If a sync tool is still at work, wait for it and try again."
+        >
+          <button type="button" className="ghost" onClick={onAgain}>
+            Try again
+          </button>
+          {restore(true)}
+        </Problem>
         {dialog}
-      </Problem>
+      </>
     );
   }
   // Empty, although there was a vault. Creating a new one here is possible, but it must not look like the way
@@ -739,7 +688,7 @@ function Found({
             ? "The vault that was here is gone, or it is in another Google account."
             : "The vault that was here is gone. Was the folder replaced, or is a sync tool still at work?"
         }
-        action={action}
+        action={google.action}
       >
         {otherAccount("ghost")}
         <button type="button" className="ghost" onClick={() => setStartOver(true)}>
@@ -755,7 +704,7 @@ function Found({
     <>
       <Create place={place} reactive={reactive} onMark={onMark} onAgain={onAgain} onOpen={onOpen} />
       {/* For a vault whose files are on their way here, or whose vault file was the only one that got lost. */}
-      {entry && more}
+      {more}
       {dialog}
     </>
   );

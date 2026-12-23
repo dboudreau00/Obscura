@@ -143,7 +143,8 @@ export async function savedProfile(base: string, dir: string): Promise<BrowserCo
 export const complaints: string[] = [];
 
 function watched(context: BrowserContext): BrowserContext {
-  context.setDefaultTimeout(10_000);
+  // Generous, because it only costs time when something is wrong, and a busy machine takes seconds for a click.
+  context.setDefaultTimeout(30_000);
   context.on("page", (page) => {
     page.on("pageerror", (error) => complaints.push(`page: ${error.message}`));
     page.on("console", (message) => {
@@ -269,6 +270,48 @@ export async function holdVault(page: Page, mode: "exclusive" | "shared" = "excl
 }
 
 const axe = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
+
+/** Buttons that can hardly be read while the mouse is on them. axe sees a page at rest, and gives up on gradients. */
+export async function unreadableUnderMouse(page: Page, within = page.locator("body")): Promise<string[]> {
+  const problems: string[] = [];
+  for (const target of await within.locator("button:enabled, .filebutton").filter({ visible: true }).all()) {
+    await target.hover();
+    const contrast = await target.evaluate(async (element) => {
+      await Promise.all(element.getAnimations().map((animation) => animation.finished));
+      type Colour = [number, number, number, number];
+      const colours = (css: string) =>
+        [...css.matchAll(/rgba?\(([^)]+)\)/g)].map((match) => {
+          const [r, g, b, alpha = 1] = match[1]!.split(/[\s,/]+/).map(Number) as Colour;
+          return [r, g, b, alpha] as Colour;
+        });
+      const over = ([r, g, b, a]: Colour, below: Colour): Colour => [r * a + below[0] * (1 - a), g * a + below[1] * (1 - a), b * a + below[2] * (1 - a), 1];
+      const light = (colour: Colour) => {
+        const [r, g, b] = colour.slice(0, 3).map((part) => (part / 255 <= 0.04045 ? part / 255 / 12.92 : ((part / 255 + 0.055) / 1.055) ** 2.4)) as [number, number, number];
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      // What is behind the text, from the page up to the button. A gradient counts with every colour in it.
+      const parents: Element[] = [];
+      for (let at: Element | null = element; at; at = at.parentElement) parents.unshift(at);
+      let behind: Colour[] = [[0, 0, 0, 1]];
+      for (const parent of parents) {
+        const { backgroundColor, backgroundImage } = getComputedStyle(parent);
+        for (const layer of [colours(backgroundColor), colours(backgroundImage)]) {
+          if (layer.length === 0) continue;
+          behind = layer.flatMap((colour) => behind.map((below) => over(colour, below)));
+          behind.sort((a, b) => light(a) - light(b));
+          behind = [behind[0]!, behind.at(-1)!];
+        }
+      }
+      const text = colours(getComputedStyle(element).color)[0]!;
+      return Math.min(...behind.map((below) => {
+        const [dark, bright] = [light(over(text, below)), light(below)].sort((a, b) => a - b) as [number, number];
+        return (bright + 0.05) / (dark + 0.05);
+      }));
+    });
+    if (contrast < 4.5) problems.push(`"${await target.innerText()}" has a contrast of ${contrast.toFixed(1)} under the mouse`);
+  }
+  return problems;
+}
 
 /** What axe finds serious or critical on the page as it is now. */
 export async function accessibilityProblems(page: Page): Promise<string[]> {

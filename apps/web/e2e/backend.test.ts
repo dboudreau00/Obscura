@@ -122,26 +122,36 @@ describe("a vault in the browser's own storage", () => {
     await victim.evaluate(async () => {
       const backend = await t.backend("killed");
       await backend.put("d/old.obs", t.bytes(100));
-      const endless = async function* () {
+      const endless = async function* (begun: () => void) {
         yield t.bytes(1_000_000);
+        begun(); // asked for more, so the first part is written
         await new Promise(() => {});
       };
-      void backend.putStream("d/new.obs", 2_000_000, endless());
-      void backend.putStream("d/old.obs", 2_000_000, endless());
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      const inTheMiddleOf = (path: string) => new Promise<void>((begun) => void backend.putStream(path, 2_000_000, endless(begun)));
+      await Promise.all([inTheMiddleOf("d/new.obs"), inTheMiddleOf("d/old.obs")]);
     });
     await victim.close();
     const result = await page.evaluate(async () => {
       const backend = await t.backend("killed");
       const out: Record<string, unknown> = { list: await backend.list(""), old: (await backend.get("d/old.obs")).length };
       out.stored = await backend.create("d/new.obs", 3, [t.bytes(3)]);
-      out.junk = (await t.files("killed")).length;
+      // Not every tab gets to clear up after itself. This is what one leaves behind that did not.
+      const left = await (await (await (await t.folder("killed")).getDirectoryHandle("d")).getFileHandle(".tmp-gone.tmp", { create: true })).createWritable();
+      await left.write(t.bytes(5));
+      await left.close();
+      out.hidden = await backend.list("");
       out.swept = await backend.sweep();
+      // The browser holds on to what the closed tab was writing until that tab is really gone.
+      for (let i = 0; i < 100 && (await t.files("killed")).length > 2; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await backend.sweep();
+      }
       out.files = await t.files("killed");
       return out;
     });
     assert.deepEqual([result.list, result.old, result.stored], [["d/old.obs"], 100, true]);
-    assert.ok((result.junk as number) > 2 && (result.swept as number) > 0, "there was nothing to clean up, so this proved nothing");
+    assert.deepEqual(result.hidden, ["d/new.obs", "d/old.obs"]);
+    assert.ok((result.swept as number) > 0);
     assert.deepEqual(result.files, ["d/new.obs 3", "d/old.obs 100"]);
   });
 
@@ -397,6 +407,29 @@ describe("the crypto worker", () => {
     assert.deepEqual(result, { refused: "busy", stored: 5, afterwards: "nothing" });
   });
 
+  it("stops an upload that waits for another tab to store the same name", async () => {
+    const page = await tab();
+    const result = await page.evaluate(async () => {
+      const place = await new t.VaultClient().open({ kind: "memory" });
+      const { vaultId } = await place.call("create", { password: "a password" });
+      let letGo = () => {};
+      await new Promise<void>((held) => {
+        void navigator.locks.request(`obscura:name:${vaultId}:a.txt`, () => {
+          held();
+          return new Promise<void>((resolve) => (letGo = resolve));
+        });
+      });
+      const stop = new AbortController();
+      const upload = place.call("upload", { items: [{ path: "a.txt", file: new File(["a"], "a.txt") }], folders: [] }, { signal: stop.signal });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      stop.abort();
+      const { stored, stopped } = await upload;
+      letGo();
+      return { stored, stopped };
+    });
+    assert.deepEqual(result, { stored: [], stopped: "Stopped." });
+  });
+
   it("changes the keys only while nobody is storing anything, in any tab", async () => {
     const [one, two] = [await tab(), await tab()];
     await one.evaluate(async () => {
@@ -429,27 +462,38 @@ describe("the crypto worker", () => {
       const place = await new t.VaultClient().open({ kind: "browser", directory: "same-name", create: true });
       await place.call("create", { password: "a password" });
     });
-    const paths = await Promise.all(
+    // Several times over: a large file must not lose the race for "IMG (2)", "IMG (3)" and so on until it gives up.
+    const folders = ["one", "two", "three", "four"];
+    const results = await Promise.all(
       tabs.map((page, seed) =>
-        page.evaluate(async (seed) => {
-          const place = await new t.VaultClient().open({ kind: "browser", directory: "same-name", create: false });
-          await place.call("unlock", { password: "a password" });
-          await new Promise((resolve) => setTimeout(resolve, 2000 - (Date.now() % 2000)));
-          const items = Array.from({ length: 6 }, (_, i) => ({ path: "New folder/IMG.jpg", file: new File([t.bytes(i % 2 ? 20_000 : 9_000_000, seed)], "IMG.jpg") }));
-          const { stored, failures } = await place.call("upload", { items, folders: [] });
-          return [...stored, ...failures.map((failure) => failure.reason)];
-        }, seed),
+        page.evaluate(
+          async ([seed, folders]) => {
+            const place = await new t.VaultClient().open({ kind: "browser", directory: "same-name", create: false });
+            await place.call("unlock", { password: "a password" });
+            const out = [];
+            for (const folder of folders) {
+              await new Promise((resolve) => setTimeout(resolve, 2000 - (Date.now() % 2000)));
+              const items = Array.from({ length: 6 }, (_, i) => ({ path: `${folder}/IMG.jpg`, file: new File([t.bytes(i % 2 ? 20_000 : 3_000_000, seed)], "IMG.jpg") }));
+              out.push(await place.call("upload", { items, folders: [] }));
+            }
+            return out;
+          },
+          [seed, folders] as const,
+        ),
       ),
     );
-    const all = paths.flat();
-    assert.equal(new Set(all).size, 12, all.join("\n"));
-    const listed = await tabs[0]!.evaluate(async () => {
+    assert.deepEqual(results.flat().flatMap(({ failures }) => failures), []);
+    const all = results.flat().flatMap(({ stored }) => stored);
+    assert.equal(new Set(all).size, 12 * folders.length, all.join("\n"));
+    const listed = await tabs[0]!.evaluate(async (folders) => {
       const place = await new t.VaultClient().open({ kind: "browser", directory: "same-name", create: false });
       await place.call("unlock", { password: "a password" });
       const { report } = await place.call("check", { deep: true });
-      return { files: (await place.call("list", { path: "New folder" })).entries.length, healthy: report.healthy };
-    });
-    assert.deepEqual(listed, { files: 12, healthy: true });
+      const files = [];
+      for (const path of folders) files.push((await place.call("list", { path })).entries.length);
+      return { files, healthy: report.healthy };
+    }, folders);
+    assert.deepEqual(listed, { files: folders.map(() => 12), healthy: true });
   });
 });
 

@@ -207,6 +207,20 @@ describe("the copy of the keys", () => {
     await button(page, "Lock").waitFor();
   });
 
+  it("does not stand in the way of the account when the vault file cannot be read", async () => {
+    const { page } = await withVault();
+    const email = newEmail();
+    await createAccount(page, email);
+    await button(page, "Keep a copy").click();
+    await page.getByText(/^The account has a copy/).waitFor();
+    await goTo(page, "Files");
+    await loseVaultFile(page);
+    await goTo(page, "Account");
+    await page.getByText(/^The copy in your account may still have the keys from before/).waitFor();
+    await signedIn(page, email);
+    await page.getByText(/^The account has a copy/).waitFor();
+  });
+
   it("can be used by somebody who signs in on the locked page, and is offered with a warning over a good vault", async () => {
     const { page } = await withVault();
     const email = newEmail();

@@ -108,7 +108,7 @@ describe("two tabs", () => {
     await other.reload();
     await unlock(other);
     const clicks = async (tab: Page, from: number) => {
-      const rows = await names(tab);
+      const mine = (await names(tab)).slice(from, from + 8);
       // One after the other without waiting for any of them, the way a hurried person does it.
       await tab.evaluate(async (wanted) => {
         for (const name of wanted) {
@@ -117,12 +117,10 @@ describe("two tabs", () => {
           await new Promise((resolve) => setTimeout(resolve)); // the menu is drawn
           [...row.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].at(-1)!.click();
         }
-      }, rows.slice(from, from + 8));
+      }, mine);
+      await tab.waitForFunction((mine) => ![...document.querySelectorAll(".entries .label")].some((label) => mine.includes(label.textContent!)), mine);
     };
     await Promise.all([clicks(page, 0), clicks(other, 8)]);
-    await page.waitForFunction(() => document.querySelectorAll(".toast").length > 0);
-    await other.waitForFunction(() => document.querySelectorAll(".toast").length > 0);
-    await page.waitForTimeout(1500);
     await page.reload();
     await unlock(page);
     await expectNames(page, []);

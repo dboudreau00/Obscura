@@ -10,7 +10,7 @@ import { StrengthMeter } from "./Reactive.tsx";
 import type { Notify } from "./Toasts.tsx";
 import { useAction } from "./actions.ts";
 import { formatDate, save, today } from "./format.ts";
-import { canUsePasskeys, createPasskey } from "./passkeys.ts";
+import { canUsePasskeys, createPasskey, discardPasskey } from "./passkeys.ts";
 import type { BackupProtection, NewPhrase } from "./protocol.ts";
 import type { OpenPlace } from "./vaultClient.ts";
 
@@ -288,7 +288,12 @@ function Passkeys({
               vaultId,
               others.flatMap((key) => key.credentialId ?? []),
             );
-            await place.call("addPasskey", { ...answer, label: name.trim().slice(0, 60) });
+            try {
+              await place.call("addPasskey", { ...answer, label: name.trim().slice(0, 60) });
+            } catch (error) {
+              await discardPasskey(answer.credentialId);
+              throw error;
+            }
             notify("The passkey opens this vault from now on.", "good");
             await onChanged();
           }}
@@ -306,6 +311,7 @@ function Passkeys({
           action={action}
           onConfirm={async () => {
             const { oldVersionsRemain } = await place.call("revokeKey", { id: removing.id });
+            if (removing.type === "passkey" && removing.credentialId) void discardPasskey(removing.credentialId);
             notify(`Removed.${oldVersionsRemain ? OLD_VERSIONS : ""}`, oldVersionsRemain ? "bad" : "good");
             await onChanged();
           }}

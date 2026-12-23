@@ -20,12 +20,10 @@ export interface DialogProps {
   cancel?: string;
   action: Action;
   onConfirm: () => Promise<void>;
-  /** For something that waits for somebody: gives up on it, so that the dialog can be left meanwhile. */
-  onStop?: () => void;
   onClose: () => void;
 }
 
-export function Dialog({ title, children, confirm, danger, disabled, cancel = "Cancel", action, onConfirm, onStop, onClose }: DialogProps) {
+export function Dialog({ title, children, confirm, danger, disabled, cancel = "Cancel", action, onConfirm, onClose }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -35,10 +33,6 @@ export function Dialog({ title, children, confirm, danger, disabled, cancel = "C
     return () => dialog?.close();
   }, []);
 
-  const leave = () => {
-    onStop?.();
-    onClose();
-  };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (await action.run(onConfirm)) onClose();
@@ -51,7 +45,7 @@ export function Dialog({ title, children, confirm, danger, disabled, cancel = "C
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();
-        if (!action.busy || onStop) leave();
+        if (!action.busy) onClose();
       }}
     >
       <form onSubmit={(event) => void submit(event)}>
@@ -63,7 +57,7 @@ export function Dialog({ title, children, confirm, danger, disabled, cancel = "C
           </p>
         )}
         <div className="actions">
-          <button type="button" className="ghost" onClick={leave} disabled={action.busy && !onStop}>
+          <button type="button" className="ghost" onClick={onClose} disabled={action.busy}>
             {cancel}
           </button>
           <button type="submit" className={danger ? "danger" : "primary"} disabled={disabled || action.busy}>

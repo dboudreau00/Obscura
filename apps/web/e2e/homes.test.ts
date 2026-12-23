@@ -319,6 +319,7 @@ describe("a trial vault", () => {
     await createVault(page);
     await upload(page, noteFile);
     await lock(page);
+    assert.equal(await button(page, /^Restore from/).count(), 0, "nothing to bring back in a trial vault");
     await unlock(page);
     await expectNames(page, ["note.txt"]);
 
