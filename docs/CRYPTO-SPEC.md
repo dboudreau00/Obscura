@@ -1,8 +1,8 @@
 # Obscura Vault Format `OBSCURA-1` — Normative Specification
 
-This document is **normative**. Two independent implementations exist (TypeScript in
-`packages/crypto-core`, Kotlin in `android/core-crypto`) and both MUST agree byte-for-byte on the
-shared test vectors in `packages/crypto-core/vectors/`.
+This document is **normative**. Three independent implementations exist (TypeScript in
+`packages/crypto-core`, Kotlin in `android/core-crypto`, C# in `desktop/Obscura.Core`) and all three
+MUST agree byte-for-byte on the shared test vectors in `packages/crypto-core/vectors/`.
 
 Status: **v1 draft — unreviewed.** Not yet audited. Do not store data you cannot afford to lose
 until the format is frozen and independently reviewed.
@@ -46,7 +46,18 @@ masterKey = encKey(32) || macKey(32)
 - `macKey` — HMAC-SHA-256 key. Derives directory hashes and the filename subkey.
 
 `masterKey` is generated on-device at vault creation and **never leaves the device in plaintext**.
-It exists in memory only while the vault is unlocked, and implementations SHOULD zero it on lock.
+It exists in memory only while the vault is unlocked, and implementations MUST zero it on lock.
+
+**Locking during an operation.** A zeroed key still encrypts. An operation that outlives the lock would
+store a file under 32 zero bytes, readable by anyone and missing from the vault, and report success. So:
+
+1. `destroy` sets a destroyed flag, visible to other threads, **before** it zeroes anything.
+2. Every accessor of `encKey`, `macKey` and `filenameKey` fails with the implementation's *locked* error
+   once the flag is set.
+3. A write checks the flag again after its last encryption and before the object becomes visible in
+   storage. If it is set, the write stores nothing and fails with the *locked* error.
+
+A caller that receives the *locked* error MUST treat the file as not stored and keep it queued.
 
 Two subkeys are derived from it:
 
@@ -141,6 +152,24 @@ it is safe for the storage provider to hold.
 
 Rotating the master key means re-encrypting every file. Rotating a *password* means re-deriving one
 KEK and rewriting one wrap — cheap, and the common case.
+
+### 4.1 Reading and replacing the manifest
+
+- A reader MUST refuse a `version` higher than the one it implements, and say that a newer Obscura made
+  the vault. Opening it would mean writing old-format data into it.
+- Creating a vault MUST fail if a manifest already exists at that location. If the check itself fails,
+  that is an error, never an answer of "absent". The manifest holds the only wrapped copies of the key,
+  so replacing it destroys the vault.
+- A damaged manifest is reported as damaged. Only a manifest that is not there means "no vault here".
+- Every change to the wraps starts from the manifest **as stored now**, not from a copy read at unlock:
+  read, check `vaultId`, change, write, then use the new manifest for the rest of the session.
+- Fields a reader does not know are kept when the manifest is written back.
+
+### 4.2 Passwords that were never normalised
+
+Desktop builds before 0.6 skipped the NFKC step of section 3.1. A desktop client therefore tries NFKC first
+and the raw UTF-8 bytes second. When only the second one opens the wrap, it MUST replace that wrap with a
+normalised one straight away, because no other client can open it.
 
 ---
 
@@ -246,7 +275,7 @@ number of children.
 Inside `dirPath(dirId)`:
 
 - A regular file `foo.jpg` is stored as one object named `<encName>.obs` — the ciphertext of §5.
-- A subdirectory `bar` is stored as an object named `<encName>.obs` whose *content* is the ciphertext
+- A subdirectory `bar` is stored as an object named `<encName>.obsd` whose *content* is the ciphertext
   (§5, same format) of the subdirectory's directory ID. Resolving a path therefore costs one small
   read per level, and those reads cache aggressively.
 
@@ -293,13 +322,53 @@ a 168-byte name is rejected is not guessable from the name the user typed.
 > refused write is recoverable and a silently unlisted file is not. `fsck` reports any surviving
 > alias as `unreachable-long-name`.
 
+### 7.4 Names that are already in use
+
+A write of user content MUST NOT replace an existing file unless the user chose to replace it. The same
+holds for a move and for a restore from the trash. The name to use instead comes from `freeName`:
+
+1. The wanted name, if it is free.
+2. Otherwise `stem (n)ext` for n = 2, 3, ... The extension starts at the last dot, unless that dot is the
+   first character.
+3. If the result is over 168 bytes, whole code points are dropped from the end of the stem until it fits.
+   An extension too long to leave room for a stem is treated as part of the stem.
+
+`vectors/freename.json` pins the results. Internal state files that are replaced on purpose are exempt.
+
+### 7.5 Entries that cannot be read
+
+Sync tools leave conflict copies such as `<encName> (1).obs` beside the original. `list` MUST skip a name
+that does not decrypt instead of failing, and MUST make the skipped stored names available so the client
+can say how many there are. An export records each one as a failure and carries on.
+
+### 7.6 Trash
+
+Deleting a file moves it to `.obscura/trash/<id>`, where `id` is `trs_` followed by b64u of 12 random bytes.
+Each item has its own record at `.obscura/trash/<id>.json`:
+
+```json
+{ "version": 1, "id": "trs_...", "originalPath": "Photos/a.jpg", "size": 123, "deletedAt": "2026-12-23T15:04:05.000Z" }
+```
+
+- **Delete:** write the record, then move the file.
+- **Restore:** move the file to `freeName` of its original path, creating folders as needed, then delete the record.
+- **Purge:** delete the file, then the record. If the file cannot be deleted, keep the record.
+- **List:** newest `deletedAt` first, then by `id`. An item exists if its file exists. A record without a file is
+  ignored. A file without a record is still listed, with an unknown original path, and is restored to
+  `Recovered/<id>`. A record that cannot be read for a storage reason is an error, not an empty trash.
+
+Versions before 0.6 kept one shared `index.json` in that folder. Readers MUST merge its entries with the
+records. Nothing writes it any more, because two deletes at once lost entries from it.
+
+Everything under `.obscura/` is internal and is not shown among the user's files.
+
 ---
 
 ## 8. Threat model for the format
 
 **Protected against:** the storage provider (Google) reading file contents, filenames, folder names,
 or directory structure; anyone who obtains the ciphertext; a fully compromised Obscura server;
-tampering, reordering, truncation, and cross-file chunk transplant.
+changes to the bytes of a file, and reordering, truncation or transplant of its chunks.
 
 **Not protected against (by design or by limitation):**
 
@@ -310,8 +379,10 @@ tampering, reordering, truncation, and cross-file chunk transplant.
   visible even though names and nesting are not.
 - **A compromised unlocked device.** If the vault is unlocked, the master key is in memory.
 - **Duplicate filenames within one directory.** Deterministic name encryption reveals equality.
-- **Rubber-hose / coercion.** There is no duress or decoy vault in v1. (`XaultWallet` and `Veilmint`
-  in this workspace both implement duress unlock — the pattern could be lifted here later.)
+- **Rollback, swapping and removal of whole files.** Content is bound to its vault, not to its name or to a
+  version. A storage provider can put back an older copy of a file, exchange two files, or remove one, and
+  v1 does not detect it.
+- **Rubber-hose / coercion.** There is no duress or decoy vault in v1.
 
 ---
 
@@ -322,10 +393,11 @@ are the contract between implementations. Each covers a fixed master key and fix
 
 | Vector | Covers |
 |---|---|
-| `keywrap.json` | Argon2id → KEK → wrap/unwrap round trip |
+| `keywrap.json` | Argon2id → KEK → wrap/unwrap round trip, including passwords that NFKC changes |
 | `content.json` | Empty, sub-chunk, exact-chunk-multiple, and multi-chunk files |
 | `filename.json` | Determinism, per-directory divergence |
 | `dirhash.json` | Directory ID → physical path |
+| `freename.json` | The name used when the wanted one is taken (section 7.4) |
 | `vault.json` | **A complete vault** — manifest, directory markers, pointers, and files |
 
 **The Kotlin implementation MUST pass the same vectors.** A vector mismatch is a release blocker —

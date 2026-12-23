@@ -27,6 +27,72 @@
       "kekHex": "411fed7d704a16db18dc28a4a594e6cc75c0a711e25c87300cad3c1447a89686"
     },
     {
+      "name": "argon2id password (superscript)",
+      "method": "password",
+      "password": "caf² 1234",
+      "params": {
+        "m": 1024,
+        "t": 1,
+        "p": 1
+      },
+      "kekHex": "4098fca84bb1d1485496a0572df64afa1daac1b4fdd6aa5645b0d0f93e46b73c"
+    },
+    {
+      "name": "argon2id password (micro sign and fraction)",
+      "method": "password",
+      "password": "prix 50 µm ½",
+      "params": {
+        "m": 1024,
+        "t": 1,
+        "p": 1
+      },
+      "kekHex": "513b0df66852d63ec47709681c520348f0123bf18db60e35126d3b7e0fb3bb6a"
+    },
+    {
+      "name": "argon2id password (ellipsis)",
+      "method": "password",
+      "password": "wait… what",
+      "params": {
+        "m": 1024,
+        "t": 1,
+        "p": 1
+      },
+      "kekHex": "69aaa192ca812f6e46355b52c5dd582224dcd198a2e45729ce63a964cd5709d1"
+    },
+    {
+      "name": "argon2id password (decomposed accents)",
+      "method": "password",
+      "password": "Größe-7-été",
+      "params": {
+        "m": 1024,
+        "t": 1,
+        "p": 1
+      },
+      "kekHex": "3725c4d5e8c3331783f7e96f8d878b73d5ef40cab6201cc4f151129499f50243"
+    },
+    {
+      "name": "argon2id password (full-width)",
+      "method": "password",
+      "password": "ｐａｓｓ１２３",
+      "params": {
+        "m": 1024,
+        "t": 1,
+        "p": 1
+      },
+      "kekHex": "c7880ee28ca5ff5ff99de250ad69181c77ddc3114021f15d17de8cb0f39368b8"
+    },
+    {
+      "name": "argon2id password (no-break space)",
+      "method": "password",
+      "password": "two words",
+      "params": {
+        "m": 1024,
+        "t": 1,
+        "p": 1
+      },
+      "kekHex": "2fc98fc16653d6b938179ad947ba6d59a52061500052b8ce5c03b8d4ec27d1e4"
+    },
+    {
       "name": "hkdf recovery secret",
       "method": "recovery",
       "secretHex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",

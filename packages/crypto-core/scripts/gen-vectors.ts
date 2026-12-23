@@ -23,6 +23,7 @@ import {
   directoryPath,
   encryptChunk,
   encryptName,
+  freeName,
   fromHex,
   PHRASE_ENTROPY_BYTES,
   PHRASE_WORD_COUNT,
@@ -51,6 +52,15 @@ function write(name: string, value: unknown): void {
 // ── KDF + key wrapping ────────────────────────────────────────────────────────
 const kdfSalt = fromHex("aa".repeat(32));
 
+const UNICODE_PASSWORDS: Array<[string, string]> = [
+  ["superscript", "caf\u00b2 1234"],
+  ["micro sign and fraction", "prix 50 \u00b5m \u00bd"],
+  ["ellipsis", "wait\u2026 what"],
+  ["decomposed accents", "Gro\u0308\u00dfe-7-e\u0301te\u0301"],
+  ["full-width", "\uff50\uff41\uff53\uff53\uff11\uff12\uff13"],
+  ["no-break space", "two\u00a0words"],
+];
+
 write("keywrap.json", {
   description:
     "KEK derivation for each unlock method, plus a fixed-nonce AES-256-GCM seal of the master key.",
@@ -72,6 +82,15 @@ write("keywrap.json", {
       params: { m: 32768, t: 4, p: 1 },
       kekHex: toHex(deriveKekFromPassword("hunter2", kdfSalt, { m: 32768, t: 4, p: 1 })),
     },
+    // Passwords whose typed form differs from its NFKC form. Without these, an implementation whose
+    // normalisation silently does nothing passes every vector and refuses its users' passwords.
+    ...UNICODE_PASSWORDS.map(([name, password]) => ({
+      name: `argon2id password (${name})`,
+      method: "password",
+      password,
+      params: { m: 1024, t: 1, p: 1 },
+      kekHex: toHex(deriveKekFromPassword(password, kdfSalt, { m: 1024, t: 1, p: 1 })),
+    })),
     {
       name: "hkdf recovery secret",
       method: "recovery",
@@ -158,6 +177,27 @@ write("content.json", {
     contentVector("one chunk plus one byte", pattern(CHUNK_SIZE + 1)),
     contentVector("three chunks and a remainder", pattern(CHUNK_SIZE * 3 + 7)),
   ],
+});
+
+// ── Free names ────────────────────────────────────────────────────────────────
+// What a client calls a file when its name is already used. Shared so that the same clash resolves
+// to the same name on every device.
+write("freename.json", {
+  description:
+    "Name chosen when `wanted` is already in `taken`. Never replaces, never exceeds the 168-byte limit.",
+  cases: [
+    { wanted: "photo.jpg", taken: [] as string[] },
+    { wanted: "photo.jpg", taken: ["photo.jpg"] },
+    { wanted: "photo.jpg", taken: ["photo.jpg", "photo (2).jpg", "photo (3).jpg"] },
+    { wanted: "archive.tar.gz", taken: ["archive.tar.gz"] },
+    { wanted: "README", taken: ["README"] },
+    { wanted: ".bashrc", taken: [".bashrc"] },
+    { wanted: "trailing.", taken: ["trailing."] },
+    { wanted: "\u5199\u771f.heic", taken: ["\u5199\u771f.heic"] },
+    { wanted: `${"x".repeat(164)}.jpg`, taken: [`${"x".repeat(164)}.jpg`] },
+    { wanted: `${"\u{1f600}".repeat(41)}.jpg`, taken: [`${"\u{1f600}".repeat(41)}.jpg`] },
+    { wanted: `a.${"y".repeat(166)}`, taken: [`a.${"y".repeat(166)}`] },
+  ].map((entry) => ({ ...entry, free: freeName(entry.wanted, (name) => entry.taken.includes(name)) })),
 });
 
 // ── Filenames ─────────────────────────────────────────────────────────────────

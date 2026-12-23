@@ -140,6 +140,5 @@ Split by what is verified on the JVM versus what only a device can exercise.
 
 - Sharing between users (needs public-key infrastructure per bucket)
 - Multi-user or team vaults
-- Duress/decoy vaults — worth revisiting; `XaultWallet` and `Veilmint` in this workspace both
-  implement the pattern
+- Duress/decoy vaults
 - iOS

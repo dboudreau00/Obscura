@@ -136,6 +136,42 @@ export function decryptName(key: MasterKeyLike, dirId: string, storedName: strin
   return name;
 }
 
+/** Attempts before {@link freeName} gives up. Far past any real clash, and it bounds a broken `taken`. */
+const MAX_NAME_ATTEMPTS = 9999;
+
+/**
+ * The name to store a file under when `wanted` may already be in use: `photo.jpg`, `photo (2).jpg`, …
+ *
+ * Replacing the existing file is never the answer. Two cameras both write `IMG_0001.jpg`, and in a
+ * vault nobody else can read there is no copy to fall back on. Spec §7.4 fixes the scheme so that a
+ * clash resolves to the same name on every device; `vectors/freename.json` pins it.
+ */
+export function freeName(wanted: string, taken: (name: string) => boolean): string {
+  if (!taken(wanted)) return wanted;
+
+  // A leading dot starts a hidden name, not an extension: `.bashrc` becomes `.bashrc (2)`.
+  const dot = wanted.lastIndexOf(".");
+  let stem = dot > 0 ? wanted.slice(0, dot) : wanted;
+  let extension = dot > 0 ? wanted.slice(dot) : "";
+
+  const limit = maxNameBytes("file");
+  const longestSuffix = ` (${MAX_NAME_ATTEMPTS})`.length;
+  if (utf8(extension).length + longestSuffix >= limit) {
+    stem = wanted;
+    extension = "";
+  }
+
+  for (let n = 2; n <= MAX_NAME_ATTEMPTS; n++) {
+    const tail = ` (${n})${extension}`;
+    const budget = limit - utf8(tail).length;
+    // Trimmed by code point, so an emoji is dropped whole rather than cut into a broken half.
+    const points = [...stem];
+    while (utf8(points.join("")).length > budget) points.pop();
+    const candidate = points.join("") + tail;
+    if (!taken(candidate)) return candidate;
+  }
+  throw new FormatError(`no free name left for ${wanted}`);
+}
 /** True when the encrypted name would exceed the backend's filename limit. */
 export function tooLongForBackend(storedName: string): boolean {
   return utf8(storedName).length > MAX_STORED_NAME_BYTES;
