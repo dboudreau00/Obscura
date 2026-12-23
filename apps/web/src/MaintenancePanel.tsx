@@ -8,13 +8,12 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import type { FsckReport, KeyWrapSummary, TrashEntry } from "@obscura/crypto-core";
+import type { FsckReport, KeyWrapSummary } from "@obscura/crypto-core";
 
 import { Info } from "./Info.tsx";
-import { LockMark } from "./LockMark.tsx";
 import type { ToastTone } from "./Toasts.tsx";
 import { messageOf } from "./actions.ts";
-import { formatBytes, save } from "./format.ts";
+import { count, formatBytes, save, today } from "./format.ts";
 import type { Jobs } from "./jobs.ts";
 import type { BackupProtection, NewPhrase } from "./protocol.ts";
 import type { OpenPlace } from "./vaultClient.ts";
@@ -35,7 +34,6 @@ export interface MaintenancePanelProps {
 }
 
 export function MaintenancePanel({ place, jobs, onRecoveryPhrase, notify }: MaintenancePanelProps) {
-  const [trash, setTrash] = useState<TrashEntry[]>([]);
   const [wraps, setWraps] = useState<KeyWrapSummary[]>([]);
   const [report, setReport] = useState<FsckReport | null>(null);
   const [busy, setBusy] = useState(false);
@@ -45,9 +43,7 @@ export function MaintenancePanel({ place, jobs, onRecoveryPhrase, notify }: Main
   const [confirmPassword, setConfirmPassword] = useState("");
 
   const refresh = useCallback(async () => {
-    const [trashResult, wrapResult] = await Promise.all([place.call("trashList", {}), place.call("keys", {})]);
-    setTrash(trashResult.entries);
-    setWraps(wrapResult.keys);
+    setWraps((await place.call("keys", {})).keys);
   }, [place]);
 
   useEffect(() => {
@@ -78,92 +74,18 @@ export function MaintenancePanel({ place, jobs, onRecoveryPhrase, notify }: Main
     );
   };
 
-  const trashBytes = trash.reduce((sum, entry) => sum + entry.size, 0);
+  const exportEverything = () =>
+    run("Exporting", async () => {
+      const { summary, blob } = await jobs.start("Exporting", (options) => place.call("export", {}, options));
+      save(blob, `obscura-export-${today()}.zip`);
+      return (
+        `Exported ${count(summary.files, "file")}, ${formatBytes(summary.bytes)}.` +
+        (summary.failures.length ? ` ${summary.failures.length} could not be read.` : "")
+      );
+    });
 
   return (
     <>
-      <section className="panel">
-        <h2>
-          Trash
-          <Info title="Why nothing expires here" label="about the trash">
-            <p>
-              Deleted files move here instead of being destroyed. Nothing expires on a timer.
-            </p>
-            <p>
-              In a vault only you can read, an item that vanished while you were away is not
-              recoverable by anyone — so emptying is always something you do deliberately. Drive
-              gives you 30 days to change your mind and Google Photos 60; offering zero would be
-              worse than the thing this replaces.
-            </p>
-          </Info>
-        </h2>
-
-        {trash.length === 0 ? (
-          <div className="empty">
-            <LockMark state="locked" size={44} idPrefix="mt" />
-            <strong>Trash is empty</strong>
-            <p>Deleted files land here first, and stay until you say otherwise.</p>
-          </div>
-        ) : (
-          <>
-            <ul className="entries stagger">
-              {trash.map((entry) => (
-                <li key={entry.id}>
-                  <span className="name">
-                    <span className="glyph">◆</span>
-                    {entry.originalPath ?? "Name lost"}
-                  </span>
-                  <span className="row" style={{ margin: 0, gap: 6 }}>
-                    <span className="meta">
-                      {formatBytes(entry.size)}
-                      {entry.deletedAt && ` · ${new Date(entry.deletedAt).toLocaleDateString()}`}
-                    </span>
-                    <button
-                      className="ghost"
-                      disabled={busy}
-                      onClick={() =>
-                        void run("Restoring", async () => {
-                          const { path } = await place.call("trashRestore", { id: entry.id });
-                          return `Restored to ${path}.`;
-                        })
-                      }
-                    >
-                      Restore
-                    </button>
-                    <button
-                      className="quiet"
-                      disabled={busy}
-                      onClick={() =>
-                        void run("Deleting permanently", async () => {
-                          await place.call("trashPurge", { id: entry.id });
-                          return "Permanently deleted.";
-                        })
-                      }
-                    >
-                      delete forever
-                    </button>
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <div className="row" style={{ marginTop: 16 }}>
-              <button
-                className="ghost"
-                disabled={busy}
-                onClick={() =>
-                  void run("Emptying trash", async () => {
-                    const result = await place.call("trashEmpty", {});
-                    return `Emptied — ${result.purged} item(s), ${formatBytes(result.reclaimedBytes)} reclaimed.`;
-                  })
-                }
-              >
-                Empty trash ({formatBytes(trashBytes)})
-              </button>
-            </div>
-          </>
-        )}
-      </section>
-
       <section className="panel">
         <h2>Vault password and keys</h2>
 
@@ -345,6 +267,9 @@ export function MaintenancePanel({ place, jobs, onRecoveryPhrase, notify }: Main
         </h2>
 
         <div className="row">
+          <button className="ghost" disabled={busy} onClick={() => void exportEverything()}>
+            Export everything
+          </button>
           <button
             className="ghost"
             disabled={busy}

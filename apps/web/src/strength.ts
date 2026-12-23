@@ -56,7 +56,7 @@ export function measureStrength(value: string): Strength {
     score < 25
       ? "Very short"
       : score < 45
-        ? "Short — length helps most"
+        ? "Short. Length helps most"
         : score < 65
           ? "Mixed characters"
           : score < 85

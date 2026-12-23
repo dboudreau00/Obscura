@@ -1,5 +1,6 @@
 /** What was dropped or picked, with the folders it came in. */
 
+import { join } from "./paths.ts";
 import type { UploadItem } from "./protocol.ts";
 
 export interface Gathered {
@@ -7,8 +8,6 @@ export interface Gathered {
   /** Folders with nothing in them, which would otherwise be lost. */
   folders: string[];
 }
-
-const join = (folder: string, name: string): string => (folder ? `${folder}/${name}` : name);
 
 /** Files from a file field. A folder field gives the path inside the folder along with each. */
 export function gatherPicked(files: FileList | null, into: string): Gathered {

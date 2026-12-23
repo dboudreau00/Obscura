@@ -52,6 +52,9 @@ export interface Failure {
   reason: string;
 }
 
+/** A search result: an entry with the way to it. */
+export type Found = Pick<DirEntry, "kind" | "size" | "modifiedAt"> & { path: string };
+
 export interface UploadItem {
   /** Where the file goes, folders included. */
   path: string;
@@ -91,13 +94,18 @@ export interface Calls {
   ];
 
   list: [{ path: string }, { entries: DirEntry[]; unreadable: number }];
+  /** Everything in the vault with this in its name. */
+  search: [{ text: string }, { hits: Found[]; more: boolean }];
   mkdir: [{ path: string }, null];
+  /** Rename or move. Never onto something that is there already. */
+  move: [{ from: string; to: string; kind: DirEntry["kind"] }, null];
   upload: [{ items: UploadItem[]; folders: string[] }, UploadSummary];
   download: [{ path: string }, { blob: Blob }];
-  remove: [{ path: string }, { entry: TrashEntry }];
+  /** Into the trash, a folder with everything in it. Answers what to restore to undo it. */
+  remove: [{ path: string; kind: DirEntry["kind"] }, { ids: string[]; keptFolders: string[] }];
 
   trashList: [object, { entries: TrashEntry[] }];
-  trashRestore: [{ id: string }, { path: string }];
+  trashRestore: [{ ids: string[] }, { paths: string[] }];
   trashPurge: [{ id: string }, null];
   trashEmpty: [object, { purged: number; reclaimedBytes: number; failed: number }];
 

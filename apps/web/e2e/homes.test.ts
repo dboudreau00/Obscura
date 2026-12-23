@@ -13,10 +13,12 @@ import {
   complaints,
   createVault,
   fileIn,
+  goTo,
   lock,
   names,
   newProfile,
   openConsole,
+  rowAction,
   savedProfile,
   startServer,
   tempDir,
@@ -35,7 +37,7 @@ before(async () => {
 });
 
 async function download(page: Page, name: string): Promise<Buffer> {
-  const [file] = await Promise.all([page.waitForEvent("download"), button(page, name).click()]);
+  const [file] = await Promise.all([page.waitForEvent("download"), rowAction(page, name, "Save to this device")]);
   return readFileSync(await file.path());
 }
 
@@ -404,12 +406,16 @@ describe("two tabs", () => {
     await unlock(other);
     const clicks = async (tab: Page, from: number) => {
       const rows = await names(tab);
-      await tab.evaluate(
-        (wanted) => document.querySelectorAll<HTMLButtonElement>(".entries li").forEach((row) => {
-          if (wanted.includes(row.querySelector(".label")!.textContent!)) row.querySelector<HTMLButtonElement>("button.quiet")!.click();
-        }),
-        rows.slice(from, from + 8),
-      );
+      // One after the other without waiting for any of them, the way a hurried person does it.
+      await tab.evaluate(async (wanted) => {
+        const frame = () => new Promise(requestAnimationFrame);
+        for (const name of wanted) {
+          const row = [...document.querySelectorAll(".entries li")].find((row) => row.querySelector(".label")!.textContent === name)!;
+          row.querySelector<HTMLButtonElement>(".menu > button")!.click();
+          await frame();
+          [...row.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].at(-1)!.click();
+        }
+      }, rows.slice(from, from + 8));
     };
     await Promise.all([clicks(page, 0), clicks(other, 8)]);
     await page.waitForFunction(() => document.querySelectorAll(".toast").length > 0);
@@ -418,8 +424,7 @@ describe("two tabs", () => {
     await page.reload();
     await unlock(page);
     assert.deepEqual(await names(page), []);
-    await button(page, "Menu").click();
-    await page.getByRole("menuitem", { name: /Trash/ }).click();
+    await goTo(page, "Trash");
     await page.locator(".entries li").first().waitFor();
     assert.equal(await page.getByRole("button", { name: "Restore" }).count(), 16);
   });

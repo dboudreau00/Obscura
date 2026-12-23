@@ -13,7 +13,7 @@ import { LockMark, type LockState } from "./LockMark.tsx";
 import { Menu } from "./Menu.tsx";
 import { PhraseField } from "./PhraseField.tsx";
 import { StrengthMeter } from "./Reactive.tsx";
-import type { ToastTone } from "./Toasts.tsx";
+import type { Notify } from "./Toasts.tsx";
 import { codeOf, messageOf, useAction } from "./actions.ts";
 import type { NewPhrase } from "./protocol.ts";
 import { vaultClient, type OpenPlace } from "./vaultClient.ts";
@@ -68,7 +68,7 @@ export interface LockedViewProps {
    * is the only place where it exists.
    */
   resume: Pick<OpenVault, "place" | "entry"> | null;
-  notify: (message: string, tone?: ToastTone) => void;
+  notify: Notify;
   onOpen: (vault: OpenVault) => void;
 }
 

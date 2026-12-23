@@ -116,7 +116,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   }
 
   const db = value("OBSCURA_DB") ?? ":memory:";
-  if (db === ":memory:") warnings.push("OBSCURA_DB is not set. Accounts are kept in memory and are gone when this process ends.");
+  if (value("OBSCURA_DB") === null) warnings.push("OBSCURA_DB is not set. Accounts are kept in memory and are gone when this process ends.");
 
   const staticDir = value("OBSCURA_STATIC_DIR") ?? "";
   if (staticDir && !existsSync(join(staticDir, "index.html"))) {

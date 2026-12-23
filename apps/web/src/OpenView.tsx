@@ -11,17 +11,19 @@ import { LockMark } from "./LockMark.tsx";
 import { whereIs, type OpenVault } from "./LockedView.tsx";
 import { MaintenancePanel } from "./MaintenancePanel.tsx";
 import { Menu } from "./Menu.tsx";
-import type { ToastTone } from "./Toasts.tsx";
+import type { Notify } from "./Toasts.tsx";
+import { Trash } from "./Trash.tsx";
 import { useAction } from "./actions.ts";
 import { useJobs, useLeaveWarning } from "./jobs.ts";
 import type { NewPhrase } from "./protocol.ts";
 
-type Page = "files" | "import" | "maintenance";
+type Page = "files" | "trash" | "import" | "maintenance";
 
 const PAGES: { id: Page; label: string }[] = [
   { id: "files", label: "Files" },
+  { id: "trash", label: "Trash" },
   { id: "import", label: "Import" },
-  { id: "maintenance", label: "Trash, keys and check" },
+  { id: "maintenance", label: "Keys and check" },
 ];
 
 export function OpenView({
@@ -31,7 +33,7 @@ export function OpenView({
   onPhrase,
 }: {
   vault: OpenVault;
-  notify: (message: string, tone?: ToastTone, action?: { label: string; run: () => void }) => void;
+  notify: Notify;
   onLocked: () => void;
   onPhrase: (phrase: NewPhrase) => void;
 }) {
@@ -75,7 +77,8 @@ export function OpenView({
 
       <main>
         {page === "files" && place.found.home === "browser" && <KeepNotice />}
-        {page === "files" && <Files place={place} jobs={jobs} notify={notify} />}
+        {page === "files" && <Files place={place} jobs={jobs} notify={notify} onCheck={() => setPage("maintenance")} />}
+        {page === "trash" && <Trash place={place} notify={notify} />}
         {page === "import" && <ImportPanel place={place} jobs={jobs} notify={notify} />}
         {page === "maintenance" && (
           <MaintenancePanel place={place} jobs={jobs} onRecoveryPhrase={onPhrase} notify={notify} />

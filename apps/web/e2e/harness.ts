@@ -7,7 +7,8 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -210,4 +211,30 @@ export const names = (page: Page) => page.locator(".entries .label").allInnerTex
 export async function dismissToasts(page: Page): Promise<void> {
   for (const toast of await page.getByRole("button", { name: "Dismiss" }).all()) await toast.click().catch(() => {});
   await page.waitForFunction(() => !document.querySelector(".toast"));
+}
+
+export const row = (page: Page, name: string) => page.locator(".entries li").filter({ has: page.locator(".label", { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }) });
+
+/** Something from the ⋯ menu of a row. */
+export async function rowAction(page: Page, name: string, action: string): Promise<void> {
+  await button(page, `Actions for ${name}`).click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
+export async function goTo(page: Page, name: string): Promise<void> {
+  await button(page, "Menu").click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
+const axe = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
+
+/** What axe finds serious or critical on the page as it is now. */
+export async function accessibilityProblems(page: Page): Promise<string[]> {
+  await page.evaluate(axe);
+  return page.evaluate(async () => {
+    const { violations } = await (window as unknown as { axe: { run: () => Promise<{ violations: Array<{ id: string; impact: string; nodes: Array<{ target: string[] }> }> }> } }).axe.run();
+    return violations
+      .filter(({ impact }) => impact === "serious" || impact === "critical")
+      .map(({ id, nodes }) => `${id}: ${nodes.map((node) => node.target.join(" ")).join(", ")}`);
+  });
 }

@@ -353,10 +353,17 @@ hr {
  * Whatever has something hanging out of it must stack above its siblings. A popover competes only inside its
  * own stacking context, and an entrance animation or a hover effect turns a panel into one.
  */
-.panel:has(.info-pop, .menu-list),
+.panel:has(.info-pop),
 li:has(.menu-list) {
   position: relative;
   z-index: 30;
+}
+
+/* In front of the messages at the bottom of the window as well: whoever has opened a menu wants to use it. */
+.panel:has(.menu-list),
+.masthead:has(.menu-list) {
+  position: relative;
+  z-index: 60;
 }
 
 .panel {
@@ -535,7 +542,8 @@ button:disabled {
   cursor: not-allowed;
 }
 
-button.primary {
+button.primary,
+.filebutton.primary {
   background: linear-gradient(180deg, var(--gold-bright), var(--gold) 55%, var(--gold-deep));
   color: #1a1305;
   border-color: transparent;
@@ -543,7 +551,8 @@ button.primary {
   box-shadow: 0 1px 0 rgb(255 255 255 / 35%) inset, 0 6px 18px -10px var(--gold);
 }
 
-button.primary:hover:not(:disabled) {
+button.primary:hover:not(:disabled),
+.filebutton.primary:hover {
   color: #1a1305;
   filter: brightness(1.08);
 }
@@ -759,6 +768,11 @@ button.vault-name:hover:not(:disabled) {
   border-radius: var(--radius);
   box-shadow: var(--shadow-lift);
   animation: pop 160ms var(--ease-out) both;
+}
+
+.menu-list.up {
+  top: auto;
+  bottom: calc(100% + 6px);
 }
 
 .menu-list [role="menuitem"] {
@@ -1181,8 +1195,9 @@ button.vault-name:hover:not(:disabled) {
   margin: 0;
 }
 
-.notice.keep button {
+.notice.keep .actions {
   flex: 0 0 auto;
+  margin: 0;
 }
 
 .notice strong {
@@ -1237,114 +1252,243 @@ button.vault-name:hover:not(:disabled) {
   color: var(--gold-bright);
 }
 
-/* ── file browser ─────────────────────────────────────────────────────────── */
+/* ── files ────────────────────────────────────────────────────────────────── */
 
-.crumbs {
+.toolbar {
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.toolbar input[type="search"] {
+  flex: 1 1 200px;
+  width: auto;
+  min-width: 0;
+  max-width: 320px;
+  margin-left: auto;
+}
+
+.panel h2.crumbs {
+  min-height: 34px;
+  margin: 0 0 4px;
+  font-size: 15px;
+  outline: none;
+}
+
+.crumbs nav {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  font-size: 13.5px;
-  color: var(--text-faint);
-  flex: 1;
-  min-width: 150px;
-  overflow: hidden;
+  min-width: 0;
+}
+
+.crumb {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .crumbs button {
-  background: none;
-  border: 0;
-  box-shadow: none;
-  color: var(--text-dim);
-  font-weight: 550;
-  padding: 3px 6px;
-  border-radius: 6px;
+  min-height: 34px;
+  padding: 2px 7px;
+  margin-left: -7px;
+  border-color: transparent;
 }
 
-.crumbs button::after {
-  display: none;
-}
-
-.crumbs button:hover:not(:disabled) {
-  color: var(--gold-bright);
-  background: var(--gold-veil);
-  filter: none;
-  transform: none;
+.crumb button {
+  margin-left: 0;
 }
 
 .crumbs .sep {
-  opacity: 0.4;
+  padding: 0 3px;
+  color: var(--text-faint);
 }
 
-.crumbs .here {
-  color: var(--text);
-  font-weight: 600;
-  padding: 3px 6px;
+.crumb [aria-current] {
+  padding: 0 7px;
 }
 
 .entries {
   list-style: none;
   padding: 0;
-  margin: 16px 0 0;
-  border-top: 1px solid var(--line-soft);
+  margin: 0;
 }
 
 .entries li {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  padding: 11px 10px;
-  border-bottom: 1px solid var(--line-soft);
-  border-radius: var(--radius-sm);
-  transition: background var(--t-fast), transform var(--t-fast) var(--ease-out);
+  gap: 14px;
+  padding: 5px 0;
+  border-top: 1px solid var(--line-soft);
 }
 
 .entries li:hover {
-  background: rgb(255 255 255 / 3%);
-  transform: translateX(3px);
+  background: rgb(255 255 255 / 2.5%);
 }
 
 .entries .name {
   flex: 1;
+  display: flex;
+  align-items: center;
   justify-content: flex-start;
   gap: 11px;
   min-width: 0;
-  padding: 4px 8px 4px 4px;
+  min-height: 44px;
+  padding: 4px 8px;
   border-color: transparent;
+  color: var(--text);
+  font-weight: 450;
+  text-align: left;
+}
+
+.entries .label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.entries button.name:hover {
+  background: transparent;
+  border-color: transparent;
+}
+
+.glyph {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: var(--text-faint);
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.dir .glyph {
+  stroke: var(--gold);
+  fill: var(--gold-veil);
+}
+
+.entries button.name:hover .glyph {
+  stroke: var(--gold-bright);
+}
+
+.entries .details {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px 18px;
+  color: var(--text-faint);
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* In columns, so that sizes and dates line up. */
+.entries .details span {
+  min-width: 68px;
+  text-align: right;
+}
+
+.entries .details span + span {
+  min-width: 96px;
+}
+
+.entries .meta {
+  color: var(--text-faint);
+  font-size: 13.5px;
+}
+
+.row-actions {
+  display: flex;
+  gap: 6px;
+}
+
+button.quiet.bad {
+  color: var(--danger);
+}
+
+button.quiet.bad:hover:not(:disabled) {
+  background: var(--danger-veil);
+  border-color: transparent;
+}
+
+.folders {
+  max-height: 300px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.folders li + li {
+  border-top: 1px solid var(--line-soft);
+}
+
+.folders button {
+  width: 100%;
+  justify-content: flex-start;
+  border-color: transparent;
+  border-radius: 0;
   color: var(--text);
   font-weight: 450;
   text-align: left;
   overflow-wrap: anywhere;
 }
 
-.entries .glyph {
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: rgb(255 255 255 / 4%);
-  border: 1px solid var(--line-soft);
-  color: var(--text-faint);
-  transition: color var(--t-fast), border-color var(--t-fast), background var(--t-fast);
+.folders .hint {
+  margin: 0;
+  padding: 11px 17px;
 }
 
-.entries .name.dir .glyph {
-  color: var(--gold);
-  background: var(--gold-veil);
-  border-color: rgb(227 178 60 / 25%);
+/* ── one image ────────────────────────────────────────────────────────────── */
+
+.preview {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  color: var(--text);
+  background: var(--ink-950);
 }
 
-.entries li:hover .glyph {
-  color: var(--gold-bright);
-  border-color: rgb(227 178 60 / 40%);
+.preview[open] {
+  display: flex;
+  flex-direction: column;
 }
 
-.entries .meta {
-  color: var(--text-faint);
-  font-size: 12px;
+.preview header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+}
+
+.preview header strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.preview .stage {
+  flex: 1;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  min-height: 0;
+  padding: 0 14px 14px;
+}
+
+.preview img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
 }
 
 .dropzone {
@@ -1681,8 +1825,14 @@ button.vault-name:hover:not(:disabled) {
     display: block;
   }
 
-  .notice.keep button {
+  .notice.keep .actions {
+    justify-content: flex-start;
     margin-top: 10px;
+  }
+
+  /* One at a time. Three of them would cover half of the list. */
+  .toast:not(:last-child) {
+    display: none;
   }
 
   .masthead > .ghost,
@@ -1698,6 +1848,53 @@ button.vault-name:hover:not(:disabled) {
 
   .phrase-grid {
     grid-template-columns: repeat(2, 1fr);
+  }
+
+  .toolbar > .filebutton,
+  .toolbar > button {
+    flex: 1 1 auto;
+    padding: 8px 12px;
+  }
+
+  .toolbar input[type="search"] {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+
+  /* The name gets the width, and what is known about it goes below. */
+  .entries li {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0 4px;
+  }
+
+  .entries .name {
+    min-height: 38px;
+    padding: 4px;
+  }
+
+  .entries .details {
+    grid-row: 2;
+    justify-content: flex-start;
+    padding: 0 4px 5px 37px;
+    gap: 12px;
+    white-space: normal;
+  }
+
+  .entries .details span,
+  .entries .details span + span {
+    min-width: 0;
+    text-align: left;
+  }
+
+  .entries .menu {
+    grid-row: 1 / span 2;
+    grid-column: 2;
+  }
+
+  .entries .row-actions {
+    grid-row: 3;
+    grid-column: 1 / -1;
   }
 
   .toasts {

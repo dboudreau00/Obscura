@@ -33,7 +33,6 @@ import {
   StorageUnavailableError,
 } from "../errors.ts";
 import type { ByteStream, StorageBackend, StoredObject } from "../types.ts";
-import type { Revision, RevisionCapableBackend } from "../inplace.ts";
 
 const DRIVE_FILES = "https://www.googleapis.com/drive/v3/files";
 const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
@@ -175,7 +174,13 @@ class SessionLostError extends ObscuraError {
   }
 }
 
-export class GoogleDriveBackend implements StorageBackend, RevisionCapableBackend {
+/** An earlier or the current version of a file, as Drive keeps them. */
+interface Revision {
+  id: string;
+  isHead: boolean;
+}
+
+export class GoogleDriveBackend implements StorageBackend {
   readonly kind = "googleDrive";
 
   private readonly getAccessToken: (rejected?: string) => Promise<string>;
@@ -779,14 +784,8 @@ export class GoogleDriveBackend implements StorageBackend, RevisionCapableBacken
     return (await this.listRevisions(file.id)).filter((revision) => !revision.isHead).length;
   }
 
-  async getContent(fileId: string): Promise<Uint8Array> {
-    const data = await this.download(fileId);
-    if (!data) throw new NotFoundError(`no such file: ${fileId}`);
-    return data;
-  }
-
   /** `files.update` with media: replaces bytes, preserves fileId, links, and permissions. */
-  async updateContent(fileId: string, data: Uint8Array): Promise<void> {
+  private async updateContent(fileId: string, data: Uint8Array): Promise<void> {
     if (data.length > RESUMABLE_THRESHOLD) {
       this.checkSize(await this.upload(fileId, {}, data.length, [data]), data.length);
       return;
@@ -799,7 +798,7 @@ export class GoogleDriveBackend implements StorageBackend, RevisionCapableBacken
     this.checkSize(stored, data.length);
   }
 
-  async listRevisions(fileId: string): Promise<Revision[]> {
+  private async listRevisions(fileId: string): Promise<Revision[]> {
     const ids: string[] = [];
     let pageToken: string | undefined;
     do {
@@ -824,14 +823,13 @@ export class GoogleDriveBackend implements StorageBackend, RevisionCapableBacken
   /**
    * Delete a revision.
    *
-   * Only works for binary blob files. Drive refuses for Google Workspace documents and for the head
-   * revision — both are surfaced as clear errors rather than silent no-ops, because a caller that believes
-   * it removed something it did not is the worst possible failure here.
+   * Drive refuses for the current version. A refusal is an error and not a silent no-op, because a caller that
+   * believes it removed something it did not is the worst possible failure here.
    *
    * One page of Google's documentation says that a revision has to be marked "Keep Forever" before it can be
    * deleted, another says nothing of the kind. So it is tried plainly first and with the mark second.
    */
-  async deleteRevision(fileId: string, revisionId: string): Promise<void> {
+  private async deleteRevision(fileId: string, revisionId: string): Promise<void> {
     const url = `${DRIVE_FILES}/${fileId}/revisions/${revisionId}`;
     const remove = (accept: number[]) =>
       this.request("delete an earlier version", url, { method: "DELETE" }, readNothing, accept);

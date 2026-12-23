@@ -4,7 +4,7 @@ import { useState } from "react";
 
 import type { ImportSummary } from "@obscura/crypto-core";
 
-import type { ToastTone } from "./Toasts.tsx";
+import type { Notify } from "./Toasts.tsx";
 import { isGoodbye, messageOf } from "./actions.ts";
 import { count } from "./format.ts";
 import type { Jobs } from "./jobs.ts";
@@ -19,7 +19,7 @@ export function ImportPanel({
 }: {
   place: OpenPlace;
   jobs: Jobs;
-  notify: (message: string, tone?: ToastTone) => void;
+  notify: Notify;
 }) {
   const [outcomes, setOutcomes] = useState<Outcome[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -70,7 +70,7 @@ export function ImportPanel({
         Nothing is deleted from Google Photos.
       </p>
       <div className="actions">
-        <label className="filebutton">
+        <label className="filebutton primary">
           Choose .zip files
           <input
             type="file"

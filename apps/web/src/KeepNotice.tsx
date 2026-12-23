@@ -9,11 +9,15 @@ import { useEffect, useState } from "react";
 
 import { useAction } from "./actions.ts";
 
+/** Hidden for this visit. It comes back with the next one, because it goes on being true. */
+let hidden = false;
+
 export function KeepNotice() {
-  const [state, setState] = useState<"unknown" | "kept" | "not kept" | "refused">("unknown");
+  const [state, setState] = useState<"unknown" | "kept" | "not kept" | "refused">(hidden ? "kept" : "unknown");
   const action = useAction();
 
   useEffect(() => {
+    if (hidden) return;
     let current = true;
     navigator.storage.persisted().then(
       (kept) => current && setState(kept ? "kept" : "not kept"),
@@ -32,15 +36,27 @@ export function KeepNotice() {
         cleared. Export your files and save a key backup from time to time.
         {state === "refused" && " The browser did not agree to keep it."}
       </p>
-      {state === "not kept" && (
+      <div className="actions">
+        {state === "not kept" && (
+          <button
+            type="button"
+            disabled={action.busy}
+            onClick={() => void action.run(async () => setState((await navigator.storage.persist()) ? "kept" : "refused"))}
+          >
+            Ask the browser to keep it
+          </button>
+        )}
         <button
           type="button"
-          disabled={action.busy}
-          onClick={() => void action.run(async () => setState((await navigator.storage.persist()) ? "kept" : "refused"))}
+          className="link"
+          onClick={() => {
+            hidden = true;
+            setState("kept");
+          }}
         >
-          Ask the browser to keep it
+          Hide
         </button>
-      )}
+      </div>
     </div>
   );
 }

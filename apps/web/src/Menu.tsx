@@ -1,6 +1,6 @@
 /** A button with a list of things to do. Arrow keys, Escape and a click elsewhere work the way they do everywhere. */
 
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 export interface MenuItem {
   label: string;
@@ -22,8 +22,17 @@ export interface MenuProps {
 
 export function Menu({ label, children, items, className = "icon", footer }: MenuProps) {
   const [open, setOpen] = useState(false);
+  const [up, setUp] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+
+  // Measured before it is painted. In the last row of a list there is no room below.
+  useLayoutEffect(() => {
+    if (!open) return setUp(false);
+    const box = wrap.current?.querySelector(".menu-list")?.getBoundingClientRect();
+    const top = wrap.current?.getBoundingClientRect().top ?? 0;
+    if (box) setUp(box.bottom > window.innerHeight - 8 && top > box.height + 8);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -69,7 +78,7 @@ export function Menu({ label, children, items, className = "icon", footer }: Men
         {children}
       </button>
       {open && (
-        <div className="menu-list" onKeyDown={onKey}>
+        <div className={up ? "menu-list up" : "menu-list"} onKeyDown={onKey}>
           <div role="menu" aria-label={label}>
             {items.map((item) => (
               <button

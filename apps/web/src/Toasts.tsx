@@ -1,18 +1,15 @@
 /**
- * Transient messages.
+ * Transient messages: what just happened, including what you want to undo.
  *
- * The status bar at the bottom is a *state* line — what the app is doing right now.
- * Toasts are *events* — what just happened, including the ones you want to undo. The
- * two were the same thing before, which meant "Moved holiday.jpg to the trash" was
- * overwritten by "Ready" a second later, taking the undo with it.
- *
- * Anything with an action stays until it is dismissed. Anything without one leaves on
- * its own, more slowly if it is bad news.
+ * Anything with an action stays for a while, or until it is dismissed. Anything without one leaves on
+ * its own soon, more slowly if it is bad news.
  */
 
 import { useCallback, useRef, useState } from "react";
 
 export type ToastTone = "info" | "good" | "bad";
+
+export type Notify = (message: string, tone?: ToastTone, action?: { label: string; run: () => void }) => void;
 
 export interface Toast {
   id: number;
@@ -41,12 +38,9 @@ export function useToasts() {
   const notify = useCallback(
     (message: string, tone: ToastTone = "info", action?: Toast["action"]) => {
       const id = nextId++;
-      setToasts((current) => [...current.slice(-3), { id, message, tone, action }]);
-      if (!action) {
-        const life = tone === "bad" ? 7000 : 3800;
-        timers.current.set(id, window.setTimeout(() => dismiss(id), life));
-      }
-      return id;
+      setToasts((current) => [...current.slice(-2), { id, message, tone, action }]);
+      const life = action ? 20_000 : tone === "bad" ? 9000 : 4500;
+      timers.current.set(id, window.setTimeout(() => dismiss(id), life));
     },
     [dismiss],
   );
@@ -55,7 +49,7 @@ export function useToasts() {
 }
 
 export function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: number) => void }) {
-  if (toasts.length === 0) return null;
+  // Always there, also when empty: a screen reader only announces changes in a region it knows already.
   return (
     <div className="toasts" role="status" aria-live="polite">
       {toasts.map((toast) => (
@@ -66,6 +60,7 @@ export function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id:
           <span>{toast.message}</span>
           {toast.action && (
             <button
+              type="button"
               onClick={() => {
                 toast.action?.run();
                 onDismiss(toast.id);
@@ -74,8 +69,8 @@ export function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id:
               {toast.action.label}
             </button>
           )}
-          <button aria-label="Dismiss" onClick={() => onDismiss(toast.id)}>
-            ×
+          <button type="button" aria-label="Dismiss" onClick={() => onDismiss(toast.id)}>
+            <span aria-hidden>×</span>
           </button>
         </div>
       ))}

@@ -22,7 +22,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { Info } from "./Info.tsx";
-import type { ToastTone } from "./Toasts.tsx";
+import type { Notify } from "./Toasts.tsx";
 import { save } from "./format.ts";
 import type { NewPhrase } from "./protocol.ts";
 
@@ -30,7 +30,7 @@ export interface RecoveryPhraseProps extends NewPhrase {
   /** There was one before this, and it may be written down somewhere. */
   replaces: boolean;
   onDone: () => void;
-  onNotify: (message: string, tone?: ToastTone) => void;
+  onNotify: Notify;
 }
 
 /** Three distinct word positions, chosen from the CSPRNG rather than from Math.random. */

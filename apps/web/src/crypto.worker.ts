@@ -56,12 +56,13 @@ import {
   summariseWraps,
   throttleDelayRemaining,
   toRecoveryCode,
+  trashFolder,
   unlockWithPasskey,
   type StorageBackend,
 } from "@obscura/crypto-core";
 
 import { HandleBackend } from "./handleBackend.ts";
-import type { CallName, Failure, Home, NewPhrase, Params, Place, Progress, Reply, Request, Result } from "./protocol.ts";
+import type { CallName, Failure, Found, Home, NewPhrase, Params, Place, Progress, Reply, Request, Result } from "./protocol.ts";
 
 /** A refusal of this worker, as opposed to one of the vault. */
 class Refusal extends ObscuraError {
@@ -80,6 +81,8 @@ interface Open {
   vault: Vault | null;
   /** Long jobs that are running, by the id of their call. */
   jobs: Map<number, Job>;
+  /** All names, for searching. Read once and good until something changes. */
+  index: { made: number; entries: Promise<Found[]> } | null;
 }
 
 interface Job {
@@ -115,9 +118,13 @@ async function change<T>(at: Open, mode: LockMode, task: (vault: Vault) => Promi
     return (await navigator.locks.request(
       `obscura:vault:${vault.vaultId}`,
       { mode, signal: AbortSignal.timeout(LOCK_WAIT_MS) },
-      () => {
+      async () => {
         granted = true;
-        return task(vault);
+        try {
+          return await task(vault);
+        } finally {
+          at.index = null;
+        }
       },
     )) as T;
   } catch (error) {
@@ -189,6 +196,7 @@ function lock(at: Open): void {
   for (const job of at.jobs.values()) job.aborted = true;
   at.vault?.lock();
   at.vault = null;
+  at.index = null;
 }
 
 const otherVault = () => new Refusal("other-vault", "That vault is no longer open in this tab.");
@@ -273,6 +281,29 @@ function newPhrase(secret: Uint8Array): NewPhrase {
   return { phrase: secretToPhrase(secret), code: toRecoveryCode(secret), fingerprint: phraseFingerprint(secret) };
 }
 
+/** More than anybody reads through. The rest is a reason to type another letter. */
+const MAX_HITS = 200;
+
+/** "É" typed as one character or as two is the same letter, and so is "é". */
+const foldCase = (text: string): string => text.normalize("NFC").toLowerCase();
+
+async function allEntries(vault: Vault): Promise<Found[]> {
+  const out: Found[] = [];
+  const walk = async (folder: string): Promise<void> => {
+    for (const { name, kind, size, modifiedAt } of await vault.list(folder)) {
+      if (folder === "" && name === INTERNAL_DIR) continue;
+      const path = folder ? `${folder}/${name}` : name;
+      out.push({ path, kind, size, modifiedAt });
+      // A folder that does not open is the check's business. It must not end the search in all others.
+      if (kind === "directory") await walk(path).catch((error: unknown) => {
+        if (stopsTheBatch(error)) throw error;
+      });
+    }
+  };
+  await walk("");
+  return out;
+}
+
 type Handlers = { [K in CallName]: (params: Params<K>, at: Open, job: Job) => Promise<Result<K>> };
 
 /** Calls that make sense without an open place. */
@@ -287,7 +318,7 @@ const handlers: Handlers = {
     }
     if (place) lock(place);
     place = null;
-    const next: Open = { session: ++sessions, home: home.kind, backend: await backendFor(home), vault: null, jobs: new Map() };
+    const next: Open = { session: ++sessions, home: home.kind, backend: await backendFor(home), vault: null, jobs: new Map(), index: null };
     const found = await look(next);
     // Two in a row: the later one counts, whichever is ready first.
     if (next.session !== sessions) throw otherVault();
@@ -381,6 +412,25 @@ const handlers: Handlers = {
     return { entries: path === "" ? entries.filter((entry) => entry.name !== INTERNAL_DIR) : entries, unreadable: unreadable.length };
   },
 
+  async search({ text }, at) {
+    const vault = need(at);
+    // Another tab may have changed something since. A minute old is good enough for finding a file.
+    if (!at.index || performance.now() - at.index.made > 60_000) {
+      const entries = allEntries(vault);
+      entries.catch(() => (at.index = null));
+      at.index = { made: performance.now(), entries };
+    }
+    const wanted = foldCase(text);
+    const hits = (await at.index.entries).filter(({ path }) => foldCase(path.slice(path.lastIndexOf("/") + 1)).includes(wanted));
+    return { hits: hits.slice(0, MAX_HITS), more: hits.length > MAX_HITS };
+  },
+
+  async move({ from, to, kind }, at) {
+    if (kind === "directory") await change(at, "exclusive", (vault) => vault.moveFolder(from, to));
+    else await change(at, "shared", (vault) => vault.moveFile(from, to));
+    return null;
+  },
+
   async mkdir({ path }, at) {
     await change(at, "shared", (vault) => vault.mkdirp(path));
     return null;
@@ -456,10 +506,12 @@ const handlers: Handlers = {
     return { blob: await finish("application/octet-stream") };
   },
 
-  async remove({ path }, at) {
-    // Trash, not destroy. The entry comes back so the UI can offer an immediate undo, which is
+  async remove({ path, kind }, at) {
+    // Trash, not destroy. The ids come back so the UI can offer an immediate undo, which is
     // the only affordance that makes deleting in an unrecoverable vault feel safe.
-    return { entry: await change(at, "shared", (vault) => moveToTrash(vault, path)) };
+    if (kind === "file") return { ids: [(await change(at, "shared", (vault) => moveToTrash(vault, path))).id], keptFolders: [] };
+    const { entries, keptFolders } = await change(at, "exclusive", (vault) => trashFolder(vault, path));
+    return { ids: entries.map((entry) => entry.id), keptFolders };
   },
 
   // ── trash ───────────────────────────────────────────────────────────────────
@@ -468,8 +520,10 @@ const handlers: Handlers = {
     return { entries: await listTrash(need(at)) };
   },
 
-  async trashRestore({ id }, at) {
-    return { path: await change(at, "shared", (vault) => restoreFromTrash(vault, id)) };
+  async trashRestore({ ids }, at) {
+    const paths: string[] = [];
+    for (const id of ids) paths.push(await change(at, "shared", (vault) => restoreFromTrash(vault, id)));
+    return { paths };
   },
 
   async trashPurge({ id }, at) {

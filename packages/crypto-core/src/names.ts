@@ -66,7 +66,7 @@ export function kindOf(storedName: string): EntryKind | null {
 function assertUsableName(name: string): void {
   if (name.length === 0) throw new FormatError("name must not be empty");
   if (name === "." || name === ".." || name.includes("/") || name.includes("\\")) {
-    throw new FormatError(`illegal name: ${name}`);
+    throw new FormatError(`"${name}" cannot be used as a name.`);
   }
   // A NUL terminates the string in most filesystem APIs, so "report.pdf\0.exe" is one name here and
   // a different one to the thing that eventually writes it.
@@ -105,7 +105,7 @@ export function assertStorableName(name: string, kind: EntryKind = "file"): Uint
   const nameBytes = utf8(name);
   if (nameBytes.length > limit) {
     throw new FormatError(
-      `name is too long: ${nameBytes.length} bytes, limit is ${limit}. Shorten it and try again.`,
+      `The name is too long (${nameBytes.length} bytes, and ${limit} is the most). Shorten it and try again.`,
     );
   }
   return nameBytes;

@@ -10,8 +10,13 @@ export function formatBytes(bytes: number): string {
   return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
 }
 
+const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+export const formatDate = (when: number | string): string => day.format(new Date(when));
+
 /** "3 files", "1 file". */
 export const count = (n: number, one: string, many = `${one}s`): string => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+export const today = (): string => new Date().toISOString().slice(0, 10);
 
 /** Hand a file to the browser's downloads. */
 export function save(blob: Blob, name: string): void {

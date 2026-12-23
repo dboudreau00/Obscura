@@ -28,6 +28,7 @@ describe("settings", () => {
     assert.equal(config.trustedProxies, 0);
     assert.deepEqual([config.googleClientId, config.metricsToken, config.secretKey], [null, null, null]);
     assert.match(config.warnings.join(), /gone when this process ends/);
+    assert.deepEqual(readConfig({ OBSCURA_DB: ":memory:" }).warnings, [], "asked for, so nobody needs to be told");
   });
 
   it("treat an empty value as not set, which is how compose passes one", () => {

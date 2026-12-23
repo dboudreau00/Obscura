@@ -363,22 +363,14 @@ describe("GoogleDriveBackend specifics", () => {
     assert.equal(before, after, "overwrite must preserve identity, not recreate the file");
   });
 
-  it("exposes revisions and refuses to delete the head", async () => {
+  it("drops earlier versions of an object and never the current one", async () => {
     const { drive, backend } = makeBackend();
-    await backend.put("rev.obs", new Uint8Array([1]));
-    const fileId = [...drive.files.values()].find((f) => f.name === "rev.obs")?.id as string;
-    await backend.updateContent(fileId, new Uint8Array([2]));
-
-    const revisions = await backend.listRevisions(fileId);
-    assert.equal(revisions.length, 2);
-    const [head, old] = [revisions.find((r) => r.isHead), revisions.find((r) => !r.isHead)];
-    assert.equal(head?.id, drive.files.get(fileId)?.revisions[1]?.id);
-
-    await backend.deleteRevision(fileId, old!.id);
-    assert.equal((await backend.listRevisions(fileId)).length, 1);
-    // The head holds the current ciphertext and must never be removable.
-    await assert.rejects(() => backend.deleteRevision(fileId, head!.id), /refused to delete an earlier version/);
-    assert.equal((await backend.listRevisions(fileId)).length, 1);
+    for (const byte of [1, 2, 3]) await backend.put("rev.obs", new Uint8Array([byte]));
+    const [file] = drive.named("rev.obs");
+    assert.equal(file?.revisions.length, 3);
+    assert.equal(await backend.dropHistory("rev.obs"), 0);
+    assert.equal(file?.revisions.length, 1);
+    assert.deepEqual(await backend.get("rev.obs"), new Uint8Array([3]));
   });
 
   it("surfaces a quota error distinctly from a scope error", async () => {
