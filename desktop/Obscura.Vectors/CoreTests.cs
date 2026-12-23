@@ -41,6 +41,7 @@ internal static class CoreTests
         Section("trash (spec 7.6)", TrashTests);
         Section("renaming and deleting folders", FolderChanges);
         Section("key backup and restore", KeyBackups);
+        Section("waiting after wrong passwords", Throttling);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────
@@ -808,6 +809,19 @@ internal static class CoreTests
         backend.Delete("d/QQ/never.obs");
         Throws<NotFoundException>("reading what is not there", () => backend.Get("d/AA/never.obs"));
 
+        // Fifteen terabytes do not fit, and that shows before the first byte is written.
+        const long Huge = 15_000_000_000_000;
+        var read = 0L;
+        var full = NewVault(backend);
+        Throws<ObscuraException>("no room for a file", () => full.WriteFile("huge.bin", new PatternStream(Huge, at => read = at), Huge), "Free up space");
+        _check("nothing of it was read", "0", read.ToString());
+        _true("nothing of it is left", !Directory.EnumerateFiles(scratch.Path, "*.tmp", SearchOption.AllDirectories).Any(file => !file.EndsWith("0011.tmp") && !file.EndsWith("old.obs.tmp")));
+        full.WriteFile("huge.bin", Bytes("small after all"));
+        _check("its name is free again", "small after all", Read(full, "huge.bin"));
+        Directory.Delete(Path.Combine(scratch.Path, "d", "AA"), recursive: true);
+        backend.Put("d/AA/same.obs", Bytes("same"));
+        backend.Put("d/AA/deep/one.obs", Bytes("1"));
+
         // The root of a drive ends in a separator, and no other folder does.
         var root = Path.GetPathRoot(Path.GetFullPath(scratch.Path))!;
         _check($"a vault can live at {root}", "null", new FileSystemBackend(root).Stat("vault-that-is-not-there.json")?.ToString() ?? "null");
@@ -1120,5 +1134,35 @@ internal static class CoreTests
             var readme = string.Join(' ', JsonNode.Parse(text)!["readme"]!.AsArray().Select(line => (string)line!));
             _true($"the text in the file says how to restore it ({name})", readme.Contains("restore this key backup") && !readme.Contains('\u2014'));
         }
+    }
+
+    // ── throttle ─────────────────────────────────────────────────────────────
+
+    private sealed class HandClock : TimeProvider
+    {
+        public TimeSpan Now { get; set; } = TimeSpan.FromHours(1);
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Now.Ticks;
+    }
+
+    private static void Throttling()
+    {
+        var clock = new HandClock();
+        var throttle = new UnlockThrottle(clock);
+        var delays = new List<double>();
+        for (var i = 0; i < 12; i++)
+        {
+            throttle.RecordFailure();
+            delays.Add(throttle.Remaining.TotalSeconds);
+        }
+        _check("three free, then doubling to a minute", "0 0 0 1 2 4 8 16 32 60 60 60", string.Join(' ', delays));
+        clock.Now += TimeSpan.FromSeconds(45);
+        _check("the wait runs down", "15", throttle.Remaining.TotalSeconds.ToString(CultureInfo.InvariantCulture));
+        clock.Now += TimeSpan.FromSeconds(45);
+        _check("and ends", "0", throttle.Remaining.TotalSeconds.ToString(CultureInfo.InvariantCulture));
+        throttle.RecordFailure();
+        throttle.RecordSuccess();
+        throttle.RecordFailure();
+        _check("the right password starts it over", "0", throttle.Remaining.TotalSeconds.ToString(CultureInfo.InvariantCulture));
     }
 }

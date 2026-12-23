@@ -3,112 +3,100 @@ using Obscura.Core;
 namespace Obscura.Desktop;
 
 /// <summary>
-/// Holds the unlocked vault for the window.
+/// The chosen folder and the vault that is open in it.
 ///
 /// The master key lives here and nowhere else, which is the same rule the Android repository
 /// enforces and for the same reason: <see cref="Lock"/> must actually zero the key rather than drop
 /// the reference and hope for the collector.
 ///
-/// Everything here is synchronous and blocking. The UI calls it from <c>Task.Run</c> — threading is
-/// the application's business, not the vault's, and an async interface would push `await` through a
-/// library whose whole job is byte manipulation.
+/// Everything here is synchronous and blocking. The window calls it from <c>Task.Run</c>: threading is
+/// the application's business, not the vault's.
 /// </summary>
-public sealed class VaultSession
+internal sealed class VaultSession
 {
     private FileSystemBackend? _backend;
-    private Vault? _vault;
 
-    public string FolderPath => _backend?.Root ?? "(no folder chosen)";
+    public Vault? Vault { get; private set; }
 
-    public bool IsOpen => _vault is not null;
+    /// <summary>One per folder. Choosing another folder is not a way around the wait, because it comes back with it.</summary>
+    private readonly Dictionary<string, UnlockThrottle> _throttles = new(StringComparer.Ordinal);
 
-    /// <summary>True when the chosen folder already holds a manifest.</summary>
-    public bool HasVault => _backend?.Stat(VaultManifest.ManifestPath) is not null;
+    public string FolderPath => _backend?.Root ?? "";
 
-    public void UseFolder(string path) => _backend = new FileSystemBackend(path);
-
-    public sealed record Created(string Phrase, string Code, string Fingerprint);
-
-    /// <summary>
-    /// Create a vault and leave it unlocked.
-    ///
-    /// The recovery material is returned as words rather than bytes: the UI needs something to show,
-    /// and the raw secret is zeroed here so it does not linger in a string the window holds.
-    /// </summary>
-    public Created Create(string password)
+    public UnlockThrottle Throttle
     {
-        var backend = _backend ?? throw new ObscuraException("choose a folder first");
-        var created = Vault.Create(backend, password);
-        _vault = created.Vault;
+        get
+        {
+            if (!_throttles.TryGetValue(FolderPath, out var throttle)) _throttles[FolderPath] = throttle = new UnlockThrottle();
+            return throttle;
+        }
+    }
 
-        var secret = created.RecoverySecret;
+    private FileSystemBackend Backend => _backend ?? throw new ObscuraException("Choose a folder first.");
+
+    /// <summary>Use a folder that exists. One that has gone is an error, never an empty vault.</summary>
+    public void UseFolder(string path)
+    {
+        Lock();
+        _backend = new FileSystemBackend(path);
+    }
+
+    public VaultStatus Inspect() => Core.Vault.Inspect(Backend);
+
+    /// <summary>Create a vault, leave it unlocked, and return the words to write down.</summary>
+    public string Create(string password)
+    {
+        var created = Core.Vault.Create(Backend, password);
+        Vault = created.Vault;
         try
         {
-            return new Created(
-                RecoveryPhrase.Encode(secret),
-                RecoveryPhrase.ToShortCode(secret),
-                RecoveryPhrase.Fingerprint(secret));
+            return RecoveryPhrase.Encode(created.RecoverySecret);
         }
         finally
         {
-            System.Security.Cryptography.CryptographicOperations.ZeroMemory(secret);
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(created.RecoverySecret);
         }
     }
 
-    public bool Unlock(string password)
-    {
-        var backend = _backend ?? throw new ObscuraException("choose a folder first");
-        _vault = Vault.UnlockWithPassword(backend, password);
-        return _vault is not null;
-    }
+    public bool Unlock(string password) => Keep(Core.Vault.UnlockWithPassword(Backend, password));
 
     /// <summary>
-    /// Unlock from the 24 words.
-    ///
-    /// The phrase decodes to exactly the recovery secret the wrap was sealed under, so this is the
-    /// ordinary recovery path — not a second key type. The decoded bytes are zeroed as soon as the
-    /// wrap has been opened; they are as good as the master key while they exist.
+    /// Unlock from the 24 words. They decode to exactly the recovery secret the wrap was sealed under. The decoded
+    /// bytes are as good as the master key while they exist, so they are zeroed as soon as the wrap is open.
     /// </summary>
-    public bool UnlockWithPhrase(string phrase)
+    public bool UnlockWithPhrase(string phrase) =>
+        WithSecret(phrase, secret => Keep(Core.Vault.UnlockWithRecovery(Backend, Core.Vault.ReadManifest(Backend), secret)));
+
+    /// <summary>Put the manifest from a key backup back and open the vault with it. False when the password is wrong.</summary>
+    public bool Restore(string backup, string? passphrase, string? password, string? phrase) =>
+        phrase is null
+            ? Keep(Core.Vault.RestoreWithPassword(Backend, VaultExporter.OpenKeyBackup(backup, passphrase), password!))
+            : WithSecret(phrase, secret =>
+                Keep(Core.Vault.RestoreWithRecovery(Backend, VaultExporter.OpenKeyBackup(backup, passphrase, secret), secret)));
+
+    public static T WithSecret<T>(string phrase, Func<byte[], T> use)
     {
-        var backend = _backend ?? throw new ObscuraException("choose a folder first");
         var secret = RecoveryPhrase.Decode(phrase);
         try
         {
-            _vault = Vault.UnlockWithRecovery(backend, Vault.ReadManifest(backend), secret);
-            return _vault is not null;
+            return use(secret);
         }
         finally
         {
             System.Security.Cryptography.CryptographicOperations.ZeroMemory(secret);
         }
+    }
+
+    private bool Keep(Vault? vault)
+    {
+        if (vault is null) return false;
+        Vault = vault;
+        return true;
     }
 
     public void Lock()
     {
-        _vault?.Lock();
-        _vault = null;
+        Vault?.Lock();
+        Vault = null;
     }
-
-    private Vault Require() => _vault ?? throw new ObscuraException("the vault is locked");
-
-    public IReadOnlyList<Vault.Entry> List(string path)
-    {
-        try
-        {
-            return Require().List(path);
-        }
-        catch (NotFoundException)
-        {
-            return [];
-        }
-    }
-
-    public void Write(string path, byte[] data) => Require().WriteFile(path, data);
-
-    public byte[] Read(string path) => Require().ReadFile(path);
-
-    public VaultExporter.Summary Export(Stream destination) => VaultExporter.Export(Require(), destination);
-
-    public string KeyBackup() => VaultExporter.KeyBackup(Require());
 }

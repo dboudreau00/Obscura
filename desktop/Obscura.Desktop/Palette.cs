@@ -30,7 +30,7 @@ internal static class Palette
 
     public static readonly Color Text = Color.Parse("#F4EFE4");
     public static readonly Color TextDim = Color.Parse("#B6AE9C");
-    public static readonly Color TextFaint = Color.Parse("#7D7768");
+    public static readonly Color TextFaint = Color.Parse("#8F8877");
 
     public static readonly Color Bad = Color.Parse("#E56B73");
     public static readonly Color Good = Color.Parse("#86C98D");

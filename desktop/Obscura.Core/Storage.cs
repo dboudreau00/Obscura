@@ -160,15 +160,7 @@ public sealed class FileSystemBackend : IStorageBackend
         var temp = Path.Combine(folder, $".tmp-{Enc.ToHex(ObscuraCrypto.RandomBytes(8))}{TempSuffix}");
         try
         {
-            using (var file = new FileStream(temp, new FileStreamOptions
-            {
-                Mode = FileMode.CreateNew,
-                Access = FileAccess.Write,
-                Share = FileShare.None,
-                BufferSize = 0,
-                // Finds out about a full disk now rather than twenty gigabytes later.
-                PreallocationSize = length,
-            }))
+            using (var file = Reserve(temp, length))
             {
                 source.CopyTo(file, CopyBuffer);
                 if (file.Position != length) throw new SourceChangedException();
@@ -180,6 +172,37 @@ public sealed class FileSystemBackend : IStorageBackend
         {
             TryDelete(temp);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// A new file with room for all of its content, to find out about a full disk now rather than twenty gigabytes
+    /// later.
+    /// </summary>
+    private static FileStream Reserve(string file, long length)
+    {
+        // How .NET reports that there is no room: the first three on Windows, for a full disk, a file larger than the
+        // disk allows and one larger than any disk, and on Linux with no code of its own.
+        const int DiskFull = unchecked((int)0x80070070);
+        const int FileTooLarge = unchecked((int)0x800700DF);
+        const int InvalidParameter = unchecked((int)0x80070057);
+        const int NoCode = unchecked((int)0x80131620);
+        try
+        {
+            return new FileStream(file, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                BufferSize = 0,
+                PreallocationSize = length,
+            });
+        }
+        catch (IOException error) when (error.HResult is DiskFull or FileTooLarge or InvalidParameter or NoCode)
+        {
+            throw new ObscuraException(
+                $"There is no room for this on the vault's disk: it needs {Math.Max(1, length / 1_000_000)} MB. Free up space and try again." +
+                (length > uint.MaxValue ? " A disk formatted as FAT32 cannot hold files over 4 GB." : ""));
         }
     }
 
