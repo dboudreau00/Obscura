@@ -38,3 +38,6 @@ android/libs/
 *.user
 .DS_Store
 Thumbs.db
+
+# Output of tools/verify.ps1
+tools/logs/
