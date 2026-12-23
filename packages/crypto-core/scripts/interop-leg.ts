@@ -10,7 +10,7 @@
  *   Kotlin      --interop        opens it, reads what both wrote, re-seals, writes
  *   C#          --read-interop   reads everything back
  *
- * Usage: node --experimental-strip-types scripts/interop-leg.ts <dir>
+ * Usage: node scripts/interop-leg.ts <dir>
  */
 
 import { readFileSync, writeFileSync } from "node:fs";

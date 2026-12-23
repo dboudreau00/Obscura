@@ -10,7 +10,7 @@
  * runtime code has no dependency on it). Its integrity is pinned here by hash: the canonical list
  * has been distributed with this digest since 2013 and is checked on every run.
  *
- *   node --experimental-strip-types scripts/gen-wordlist.ts
+ *   node scripts/gen-wordlist.ts
  */
 
 import { createHash } from "node:crypto";

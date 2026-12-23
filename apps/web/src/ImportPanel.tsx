@@ -15,6 +15,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { PhotosPickerClient } from "@obscura/crypto-core";
+
 import { Info } from "./Info.tsx";
 import { LockMark } from "./LockMark.tsx";
 import { vaultClient, type ImportProgress, type ImportSummary } from "./vaultClient.ts";
@@ -65,7 +67,6 @@ export function ImportPanel({ onStatus }: { onStatus: (message: string) => void 
     setSummaries([]);
     try {
       onStatus("Opening the Google Photos picker…");
-      const { PhotosPickerClient } = await import("@obscura/crypto-core");
       const picker = new PhotosPickerClient({ getAccessToken: async () => photosToken });
 
       const session = await picker.createSession();
