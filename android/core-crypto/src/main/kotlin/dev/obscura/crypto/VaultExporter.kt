@@ -164,12 +164,13 @@ object VaultExporter {
     val EXPORT_ARGON2 = ObscuraVault.Argon2Profile(524288, 4, 1)
 
     /**
-     * The same on a phone: 64 MiB, and as many passes as the format allows.
+     * The same on a phone: 64 MiB and eight passes.
      *
-     * A phone gives an app a few hundred megabytes in all, so the cost above does not fit and closed the app.
-     * Passes make up part of the difference. The cost is stored in the file, so every client opens it.
+     * A phone gives an app a few hundred megabytes in all, so the cost above does not fit and closed the app. This is
+     * four times the work of the phone's own password wrap, and a few seconds. The cost is stored in the file, so
+     * every client opens it.
      */
-    val PHONE_EXPORT_ARGON2 = ObscuraVault.Argon2Profile(65536, 16, 1)
+    val PHONE_EXPORT_ARGON2 = ObscuraVault.Argon2Profile(65536, 8, 1)
 
     private const val BACKUP_FORMAT = "obscura-key-backup"
 
@@ -342,7 +343,15 @@ object VaultExporter {
             // the file says" a way to hand someone a document that kills the app opening it.
             val (m, t, p) = listOf("m", "t", "p").map { (kdf[it] as Number).toInt() }
             VaultManifest.assertArgon2Params(m, t, p, "This key backup")
-            ObscuraCrypto.deriveKekFromPassword(pass, salt, m, t, p)
+            try {
+                ObscuraCrypto.deriveKekFromPassword(pass, salt, m, t, p)
+            } catch (_: NotEnoughMemoryException) {
+                throw NotEnoughMemoryException(
+                    m,
+                    "This key backup needs ${m / 1024} MB of memory to open, more than this device gives an app. " +
+                        "Open it on a computer, or use one that is sealed with your recovery phrase.",
+                )
+            }
         }
 
         return try {

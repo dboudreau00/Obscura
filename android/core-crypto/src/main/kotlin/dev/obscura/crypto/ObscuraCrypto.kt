@@ -27,7 +27,7 @@ import javax.crypto.spec.SecretKeySpec
  * enforces it. A mismatch means a vault written on the phone will not open on the web.
  *
  * Deliberately free of Android dependencies so it runs under plain JUnit/JVM in CI without an
- * emulator. Anything Android-specific (Keystore, biometrics) belongs in the `app` module.
+ * emulator. Anything Android-specific (the media index, picked folders) belongs in the `app` module.
  *
  * Normative spec: docs/CRYPTO-SPEC.md
  */
@@ -194,6 +194,9 @@ object ObscuraCrypto {
         iterations: Int,
         parallelism: Int,
     ): ByteArray {
+        // Refused before it starts. Once the heap is full, whichever thread asks for the next byte dies, and that is
+        // as likely the one drawing the screen as this one.
+        if (!hasRoomFor(memoryKiB)) throw NotEnoughMemoryException(memoryKiB)
         val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
             .withVersion(Argon2Parameters.ARGON2_VERSION_13)
             .withSalt(salt)
@@ -209,12 +212,23 @@ object ObscuraCrypto {
         return try {
             ByteArray(SUBKEY_LEN).also { Argon2BytesGenerator().apply { init(params) }.generateBytes(normalized, it) }
         } catch (_: OutOfMemoryError) {
-            // On a phone the cost can be more than the app is allowed. This is an Error and not an Exception, so
-            // it went past every handler and closed the app.
+            // There was room a moment ago. This is an Error and not an Exception, so it went past every handler and
+            // closed the app.
             throw NotEnoughMemoryException(memoryKiB)
         } finally {
             normalized.fill(0)
         }
+    }
+
+    /** Whether Argon2 with this cost fits, and leaves the app enough to go on. */
+    internal fun hasRoomFor(memoryKiB: Int, runtime: Runtime = Runtime.getRuntime()): Boolean {
+        // Each block of 1 KiB is an array of its own, with some overhead.
+        val needed = memoryKiB * 1024L * 11 / 10 + 16 * 1024 * 1024
+        fun free() = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+        if (needed <= free()) return true
+        // What is no longer used counts as used until someone cleans up.
+        runtime.gc()
+        return needed <= free()
     }
 
     fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: String, length: Int = SUBKEY_LEN): ByteArray {
@@ -241,13 +255,12 @@ object ObscuraCrypto {
      *
      * Copies [raw]. The caller still owns it and should zero it, or use [take].
      */
-    class MasterKey(raw: ByteArray) {
-        init {
-            require(raw.size == MASTER_KEY_LEN) { "master key must be $MASTER_KEY_LEN bytes" }
-        }
+    class MasterKey private constructor(private val enc: ByteArray, private val mac: ByteArray) {
+        constructor(raw: ByteArray) : this(
+            raw.also { require(it.size == MASTER_KEY_LEN) { "master key must be $MASTER_KEY_LEN bytes" } }.copyOfRange(0, SUBKEY_LEN),
+            raw.copyOfRange(SUBKEY_LEN, MASTER_KEY_LEN),
+        )
 
-        private val enc: ByteArray = raw.copyOfRange(0, SUBKEY_LEN)
-        private val mac: ByteArray = raw.copyOfRange(SUBKEY_LEN, MASTER_KEY_LEN)
         private val names: ByteArray = hkdfSha256(enc, mac, "obscura/v1/filename")
         private val gate = Any()
 
@@ -287,6 +300,12 @@ object ObscuraCrypto {
 
         companion object {
             fun generate(): MasterKey = take(randomBytes(MASTER_KEY_LEN))
+
+            /**
+             * What was left of a key after an early version locked the vault: all three subkeys zero, the filename key
+             * included, which 64 zero bytes would not give. Only for finding what was stored under it.
+             */
+            internal fun ofZeros(): MasterKey = MasterKey(ByteArray(SUBKEY_LEN), ByteArray(SUBKEY_LEN)).apply { names.fill(0) }
 
             /** Take over [raw]: the bytes are zeroed once the key has its own copy. */
             fun take(raw: ByteArray): MasterKey = try {

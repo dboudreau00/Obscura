@@ -3,7 +3,7 @@
  *
  * That is what lets the OBSCURA-1 implementation, the vault layer, the manifest parser, and the
  * Drive client all run under plain JUnit on the JVM, in CI, without an emulator or the Android SDK.
- * Anything Android-specific (Keystore, biometrics, MediaStore, Compose) belongs in :app, not here.
+ * Anything Android-specific (MediaStore, picked folders, Compose) belongs in :app, not here.
  */
 plugins {
     id("org.jetbrains.kotlin.jvm")

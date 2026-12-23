@@ -65,7 +65,8 @@ class SourceChangedException : ObscuraException(
 class WrongPasswordException : ObscuraException("That is not the current password.")
 
 /** Deriving a key needs more memory than the app gets. Not a wrong password, and no retry will help here. */
-class NotEnoughMemoryException(memoryKiB: Int) : ObscuraException(
-    "Opening this needs ${memoryKiB / 1024} MB of memory, and this device does not give the app that much. " +
-        "Open it on a computer.",
-)
+class NotEnoughMemoryException(
+    memoryKiB: Int,
+    message: String = "This password needs ${memoryKiB / 1024} MB of memory to check, more than this device gives an app. " +
+        "Use your recovery phrase, or open the vault on a computer.",
+) : ObscuraException(message)

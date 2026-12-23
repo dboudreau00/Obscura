@@ -235,11 +235,22 @@ class FileSystemBackend(root: File, create: Boolean = false) : StorageBackend {
     }
 
     /** Total bytes stored, for a settings screen. */
+    /**
+     * Delete what writes that never ended have left behind, such as most of a long video when the phone was switched
+     * off. Only files last touched before [before], in epoch milliseconds: anything newer may still be written to.
+     */
+    fun removeUnfinished(before: Long) {
+        root.walkTopDown().filter { UNFINISHED.matches(it.name) && it.isFile && it.lastModified() < before }.forEach { it.delete() }
+    }
+
     fun usedBytes(): Long = listObjects("").sumOf { it.size }
 
     private companion object {
         /** Ending of a file that is still being written. Never listed, in any client. */
         const val TEMP_SUFFIX = ".tmp"
+
+        /** Our own temporary names and nobody else's. Sync tools have theirs in the same folder. */
+        val UNFINISHED = Regex("""\.tmp-[0-9a-f]{16}\.tmp""")
         const val COPY_BUFFER = 1 shl 18
         const val MAX_ARRAY = Int.MAX_VALUE - 8L
         val WINDOWS = File.separatorChar == '\\'

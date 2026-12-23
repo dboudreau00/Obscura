@@ -102,4 +102,19 @@ class FolderBackendTest {
         failsWith<ManifestMissingException>("list an emptied folder") { vault.list() }
         assertEquals(0, home.list()!!.size)
     }
+
+    @Test
+    fun `what a killed app left behind is cleared away, and nothing else`() = withFolder { folder ->
+        val backend = FileSystemBackend(folder)
+        newVault(backend).write("a.txt", "a")
+        val objects = backend.list("")
+        fun leave(name: String, at: Long) = java.io.File(folder, "d/$name").apply { writeText("half of a video"); setLastModified(at) }
+        val old = leave(".tmp-0123456789abcdef.tmp", 1_000_000)
+        val fresh = leave(".tmp-fedcba9876543210.tmp", 9_000_000)
+        val foreign = leave("~syncthing~a.obs.tmp", 1_000_000)
+        backend.removeUnfinished(before = 5_000_000)
+        assertEquals(listOf(false, true, true), listOf(old, fresh, foreign).map { it.exists() })
+        assertEquals(objects, backend.list(""))
+        assertEquals("a", reopen(backend).text("a.txt"))
+    }
 }

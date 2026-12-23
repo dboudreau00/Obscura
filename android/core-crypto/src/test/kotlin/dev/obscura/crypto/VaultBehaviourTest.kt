@@ -253,9 +253,14 @@ class VaultBehaviourTest {
         val needed = 1048576
         val available = Runtime.getRuntime().maxMemory() / 1024
         org.junit.Assume.assumeTrue("this machine gives the test more than a gigabyte", available < needed)
-        failsWith<NotEnoughMemoryException>("derive") {
+        val threads = java.lang.management.ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        val from = threads.currentThreadAllocatedBytes
+        failsWith<NotEnoughMemoryException>("derive", "Use your recovery phrase") {
             ObscuraCrypto.deriveKekFromPassword("x", ByteArray(32), needed, 1, 1)
         }
+        // Not even tried. On a phone a full heap ends the app wherever it happens to be, so catching it is too late.
+        assertTrue("it took memory before it gave up", threads.currentThreadAllocatedBytes - from < 1_000_000)
+        assertTrue("the phone's own costs always fit", ObscuraCrypto.hasRoomFor(VaultExporter.PHONE_EXPORT_ARGON2.memoryKiB))
     }
 
     @Test

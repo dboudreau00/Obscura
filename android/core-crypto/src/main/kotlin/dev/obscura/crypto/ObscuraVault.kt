@@ -285,7 +285,7 @@ class ObscuraVault private constructor(
             return vault
         }
 
-        /** Attach an already-unwrapped master key (biometric Keystore unlock, device handoff). */
+        /** A vault around a master key that was opened in some other way. */
         fun attach(
             manifest: VaultManifest,
             masterKey: ObscuraCrypto.MasterKey,
@@ -379,6 +379,19 @@ class ObscuraVault private constructor(
 
     fun lock() = masterKey.destroy()
 
+    /**
+     * The same vault at another place, opened with the key this one has. Fails when that is not a copy of this vault, or
+     * cannot be read. It is locked on its own.
+     */
+    fun at(place: StorageBackend): ObscuraVault {
+        val there = readManifest(place)
+        if (there.vaultId != vaultId) throw VaultExistsException("That folder holds another vault.")
+        return ObscuraVault(there, ObscuraCrypto.MasterKey.take(masterKey.raw), place).also { copy ->
+            val here = listDetailed().entries.map { it.name to it.size }
+            if (copy.listDetailed().entries.map { it.name to it.size } != here) throw IntegrityException("The copy does not hold the same files.")
+        }
+    }
+
     // ── key wraps ───────────────────────────────────────────────────────────────────────────────
 
     /**
@@ -439,7 +452,7 @@ class ObscuraVault private constructor(
 
     // ── paths ───────────────────────────────────────────────────────────────────────────────────
 
-    private fun folderPrefix(dirId: String): String = "${ObscuraCrypto.directoryPath(masterKey.macKey, dirId)}/"
+    internal fun folderPrefix(dirId: String): String = "${ObscuraCrypto.directoryPath(masterKey.macKey, dirId)}/"
 
     private fun objectPath(dirId: String, name: String, isDirectory: Boolean = false): String =
         folderPrefix(dirId) + ObscuraCrypto.encryptName(masterKey, dirId, name, isDirectory)
@@ -925,6 +938,32 @@ class ObscuraVault private constructor(
             // The chunks hang from the file's own key, so nothing else would stop a player that outlives the lock.
             masterKey.assertLive()
             return readRange(path, stored, header, start, length)
+        }
+
+        /** The content from its start, for code that pulls it instead of having it pushed by [readTo]. */
+        fun stream(): InputStream = object : InputStream() {
+            private var piece = ByteArray(0)
+            private var next = 0
+            private var position = 0L
+
+            override fun read(into: ByteArray, off: Int, len: Int): Int {
+                if (len == 0) return 0
+                if (next == piece.size) {
+                    piece = read(position, chunkSize.toLong())
+                    next = 0
+                    position += piece.size
+                    if (piece.isEmpty()) return -1
+                }
+                val take = minOf(len, piece.size - next)
+                piece.copyInto(into, off, next, next + take)
+                next += take
+                return take
+            }
+
+            override fun read(): Int {
+                val one = ByteArray(1)
+                return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xff
+            }
         }
     }
 
