@@ -640,8 +640,12 @@ internal static class Journeys
         var vault = app.Seed(("a.txt", "a"), ("Sub/b.txt", "b"));
         var stored = Directory.EnumerateFiles(app.VaultFolder, vault.List("Sub").Single().StoredName, SearchOption.AllDirectories).Single();
         File.Copy(stored, stored.Replace(".obs", "-DESKTOP-AB12.obs"));
+        var unfinished = Path.Combine(Path.GetDirectoryName(stored)!, ".tmp-0123456789abcdef.tmp");
+        File.WriteAllText(unfinished, "half of a video");
+        File.SetLastWriteTimeUtc(unfinished, DateTime.UtcNow.AddDays(-2));
         await app.Start();
         await app.Unlock();
+        await app.Until(() => !File.Exists(unfinished), "the end of what a crash left behind");
         // This closed the app: one name that does not decrypt, left there by a sync tool.
         await app.DoubleClick("Sub");
         Expect("the folder opens", "b.txt", app.Rows);

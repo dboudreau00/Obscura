@@ -809,6 +809,22 @@ internal static class CoreTests
         backend.Delete("d/QQ/never.obs");
         Throws<NotFoundException>("reading what is not there", () => backend.Get("d/AA/never.obs"));
 
+        // What a program that was ended left behind goes, and nothing that is in use or belongs to someone else.
+        string Leave(string name, int hoursAgo)
+        {
+            var file = Path.Combine(scratch.Path, "d", "AA", name);
+            File.WriteAllText(file, "half of a video");
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddHours(-hoursAgo));
+            return file;
+        }
+        var (left, busy2, foreign) = (Leave(".tmp-0123456789abcdef.tmp", 30), Leave(".tmp-fedcba9876543210.tmp", 1), Leave("~syncthing~a.obs.tmp", 30));
+        var kept = string.Join(" | ", backend.List(""));
+        backend.RemoveUnfinished(DateTime.UtcNow.AddDays(-1));
+        _check("cleaning up after a program that was ended", "False True True", $"{File.Exists(left)} {File.Exists(busy2)} {File.Exists(foreign)}");
+        _check("takes no object", kept, string.Join(" | ", backend.List("")));
+        File.Delete(busy2);
+        File.Delete(foreign);
+
         // Fifteen terabytes do not fit, and that shows before the first byte is written.
         const long Huge = 15_000_000_000_000;
         var read = 0L;

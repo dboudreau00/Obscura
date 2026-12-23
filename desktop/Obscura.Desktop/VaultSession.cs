@@ -91,6 +91,9 @@ internal sealed class VaultSession
     {
         if (vault is null) return false;
         Vault = vault;
+        // It takes up room and does no harm, so nobody waits for it and nobody hears when it fails.
+        var backend = Backend;
+        _ = Task.Run(() => backend.RemoveUnfinished(DateTime.UtcNow.AddDays(-1)));
         return true;
     }
 

@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Obscura.Core;
 
 /// <summary>An object as a listing sees it, without opening it.</summary>
@@ -82,7 +84,7 @@ public interface IStorageBackend
 /// up, sync with something they trust, or keep on an encrypted drive. It needs no account, no
 /// network, and no permission from anyone.
 /// </summary>
-public sealed class FileSystemBackend : IStorageBackend
+public sealed partial class FileSystemBackend : IStorageBackend
 {
     /// <summary>Ending of a file that is still being written. Never listed, in any client.</summary>
     private const string TempSuffix = ".tmp";
@@ -236,6 +238,24 @@ public sealed class FileSystemBackend : IStorageBackend
             }
         }
     }
+
+    /// <summary>
+    /// Delete what writes that never ended have left behind, such as most of a long video when the power went. Only
+    /// files last written before <paramref name="beforeUtc"/>: the folder may be shared, and anything newer may be
+    /// another program at work.
+    /// </summary>
+    public void RemoveUnfinished(DateTime beforeUtc)
+    {
+        AssertRoot();
+        foreach (var file in Directory.EnumerateFiles(_root, $".tmp-*{TempSuffix}", SearchOption.AllDirectories))
+        {
+            // Our own names and nobody else's. Sync tools have theirs in the same folder.
+            if (Unfinished().IsMatch(Path.GetFileName(file)) && File.GetLastWriteTimeUtc(file) < beforeUtc) TryDelete(file);
+        }
+    }
+
+    [GeneratedRegex(@"^\.tmp-[0-9a-f]{16}\.tmp$")]
+    private static partial Regex Unfinished();
 
     private static void TryDelete(string file)
     {
