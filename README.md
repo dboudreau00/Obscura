@@ -237,8 +237,8 @@ runs everything below but that last journey, and so does CI on every push.
 |---|---|
 | Format and vault in TypeScript | 394 tests |
 | Server | 123 tests, among them an upgrade from a 0.5 database |
-| Console | 184 tests in a real Chrome, against the real server |
-| Kotlin core | 191 tests |
+| Console | 185 tests in a real Chrome, against the real server |
+| Kotlin core | 192 tests |
 | C# core | 423 checks |
 | Desktop app | 21 journeys through the real window, without a display |
 | Android app | both variants built and checked with lint. Its journey needs a device: `pwsh tools/verify.ps1 -Phone` |
