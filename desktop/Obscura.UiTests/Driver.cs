@@ -135,6 +135,35 @@ internal sealed class Driver : IDisposable
 
     private IEnumerable<T> All<T>() where T : Control => Window.GetVisualDescendants().OfType<T>().Where(control => control.IsEffectivelyVisible);
 
+    /// <summary>A text on the page, as it is drawn: in how many lines, and whether letters are missing without dots that say so.</summary>
+    public (int Lines, bool IsCut) Drawn(string text)
+    {
+        var block = All<TextBlock>().Single(block => block.Text == text);
+        return (block.TextLayout.TextLines.Count, IsCut(block));
+    }
+
+    public void ExpectWholeTexts(string page)
+    {
+        // What has only just come onto the page has no size yet.
+        Window.UpdateLayout();
+        var cut = All<TextBlock>().Where(IsCut).Select(block => $"\"{block.Text}\" needs {block.TextLayout.TextLines.Max(line => line.Width):F0} and has {block.Bounds.Width:F0}").ToArray();
+        if (cut.Length > 0) throw new Failed($"{page}: cut off without a sign: {string.Join(", ", cut)}");
+    }
+
+    private static bool IsCut(TextBlock block)
+    {
+        if (string.IsNullOrEmpty(block.Text) || block.TextTrimming != TextTrimming.None) return false;
+        if (block.TextLayout.TextLines.Max(line => line.Width) > block.Bounds.Width + 1 || block.TextLayout.Height > block.Bounds.Height + 1) return true;
+        // What sticks out of its box is cut by something around that, or it lies under the next box. Up and down it can be
+        // scrolled.
+        foreach (var around in block.GetVisualAncestors().OfType<Control>().Where(around => around is not Avalonia.Controls.Primitives.AdornerLayer))
+        {
+            if (block.TranslatePoint(default, around) is not { } at) continue;
+            if (at.X < -1 || at.X + block.Bounds.Width > around.Bounds.Width + 1) return true;
+        }
+        return false;
+    }
+
     /// <summary>A button by its text. While a dialog is open the ones in it come first, as they do for a person.</summary>
     public Button? Find(string text) => Window.FindControl<Panel>("Overlay")!.GetVisualDescendants().OfType<Button>()
         .Concat(All<Button>()).FirstOrDefault(button => TextOf(button) == text || button.Content as string == text);
@@ -476,6 +505,7 @@ internal sealed class Driver : IDisposable
 
     public async Task Shot(string name)
     {
+        if (Window is not null && name != "failed") ExpectWholeTexts(name);
         if (Shots is null || Window is null) return;
         // Let the page fade in, its panels come up and the lock arrive.
         await Task.Delay(1000);
@@ -488,6 +518,7 @@ internal sealed class Driver : IDisposable
     /// <summary>A picture for people to look at, without the mouse on anything.</summary>
     public async Task Picture(string name, bool settled = true, Control? under = null)
     {
+        ExpectWholeTexts(name);
         Window.MouseMove(under is null ? new Point(1, 1) : CentreOf(under), RawInputModifiers.None);
         await Task.Delay(settled ? 1100 : 150);
         Directory.CreateDirectory(Shots!);

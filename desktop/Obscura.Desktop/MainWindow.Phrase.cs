@@ -56,14 +56,14 @@ public partial class MainWindow
         ShowPhrase(words, replaces: true);
     }
 
-    private void ShowPhrase(string words, bool replaces)
+    internal void ShowPhrase(string words, bool replaces)
     {
         _phrase = new Unconfirmed(words, replaces);
         HideNotice();
         var list = words.Split(' ');
         var fingerprint = VaultSession.WithSecret(words, RecoveryPhrase.Fingerprint);
 
-        var grid = new UniformGrid { Columns = 4, ColumnSpacing = 12, RowSpacing = 9 };
+        var grid = new WordGrid();
         for (var i = 0; i < list.Length; i++)
         {
             grid.Children.Add(new Border
@@ -80,8 +80,6 @@ public partial class MainWindow
                 },
             });
         }
-        // Eight letters is the longest word there is, and none of them may be cut off.
-        grid.SizeChanged += (_, e) => grid.Columns = e.NewSize.Width >= 680 ? 4 : e.NewSize.Width >= 500 ? 3 : 2;
 
         // Three positions, chosen once. Drawing new ones after each try would let someone guess their way past.
         var positions = RecoveryPhrase.ConfirmationPositions(3);

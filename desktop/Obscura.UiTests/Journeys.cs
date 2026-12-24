@@ -25,6 +25,7 @@ internal static partial class Journeys
         ("a sync conflict, a folder that goes away, a vault from a newer version", Folders),
         ("some thousands of files do not freeze the window", ManyFiles),
         ("choose with the mouse, the keyboard, the marks and the menu", Choosing),
+        ("the words of a phrase have all their letters", EveryLetter),
         ("where the keyboard is can be seen everywhere", FocusIsVisible),
         ("nothing moves when the system asks for less motion", Stillness),
         ("photos, documents and counts of the whole vault", WholeVault),

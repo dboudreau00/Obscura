@@ -42,6 +42,42 @@ internal sealed class Ends : Panel
 }
 
 /// <summary>
+/// The words of a phrase in up to four columns: as many as the widest of them has room in, with all its letters. They are
+/// copied by hand, and nobody sees that a letter is missing.
+/// </summary>
+internal sealed class WordGrid : Panel
+{
+    private const double Gap = 12;
+    private const double LineGap = 9;
+    private const double Narrowest = 160;
+    private const int Most = 4;
+
+    private int _columns = 1;
+    private double _height;
+
+    private double CellOf(double width) => (width - Gap * (_columns - 1)) / _columns;
+
+    protected override Size MeasureOverride(Size available)
+    {
+        var width = double.IsFinite(available.Width) ? available.Width : 880;
+        foreach (var child in Children) child.Measure(Size.Infinity);
+        var widest = Math.Max(Narrowest, Children.Max(child => child.DesiredSize.Width));
+        _columns = Math.Clamp((int)((width + Gap) / (widest + Gap)), 1, Most);
+        _height = Children.Max(child => child.DesiredSize.Height);
+        foreach (var child in Children) child.Measure(new Size(CellOf(width), _height));
+        var lines = (Children.Count + _columns - 1) / _columns;
+        return new Size(width, lines * (_height + LineGap) - LineGap);
+    }
+
+    protected override Size ArrangeOverride(Size size)
+    {
+        var width = CellOf(size.Width);
+        for (var i = 0; i < Children.Count; i++) Children[i].Arrange(new Rect(i % _columns * (width + Gap), i / _columns * (_height + LineGap), width, _height));
+        return size;
+    }
+}
+
+/// <summary>
 /// Folders at the left and files at the right, or under one another when the window is narrow. As tall as what is in them
 /// and no taller than there is room, and where there is more, each of them scrolls.
 /// </summary>
