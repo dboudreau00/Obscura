@@ -76,7 +76,7 @@ failed and moves on to the next, which skips the whole rest of the library. "Loc
   content.
 - **Android's folder picker** gives a document tree and not a file system. Renaming onto a name that exists does not replace: it
   makes `name (2)`. Mode `"w"` does not truncate, `"wt"` does. `DocumentFile.findFile` took 2.4 seconds per lookup in a folder of a
-  thousand files. There is no atomic replace at all.
+  thousand files. There is no atomic replace at all. Android 9 renames a document and then reports that it is missing.
 - **Browser storage and picked folders** need a queue and a lock shared by all tabs. Without them, two tabs that upload at once lose
   files, and an object can be seen at 0 bytes while it is being written.
 - **Drive** answers with 429, 403 and 503 in ordinary use, returns listings in pages and allows two files with one name. It keeps old
@@ -122,12 +122,18 @@ therefore blocking, and the app moves the calls off the main thread. The vectors
 changed vector left the task "up to date" and nothing ran.
 
 **Android build.** AGP applies Kotlin itself, so adding `org.jetbrains.kotlin.android` is an error. The Compose compiler comes from
-`org.jetbrains.kotlin.plugin.compose`. `core-crypto` must not declare a toolchain: it compiles with the JDK at hand and targets 17
+`org.jetbrains.kotlin.plugin.compose`. The SDK package `platforms;android-37.1` has to be installed. `core-crypto` must not declare a toolchain: it compiles with the JDK at hand and targets 17
 through `options.release`. There is no `local.properties`. Set `ANDROID_HOME`.
+
+**Android at run time.** Reading originals (`setRequireOriginal`) throws without the permission for places, and without it Android wipes the place from every
+photo it hands out. A worker must not replace its own unique work, or it cancels itself. Compose hands the text of a covered password field to
+screen readers unless it is told not to. The whole journey through the app runs on a device, outside of the gate:
+`pwsh tools/verify.ps1 -Phone`.
 
 **C#.** `Obscura.Vectors` and `Obscura.UiTests` are console programs that return an exit code. Smart App Control on Windows can stop `dotnet
 test` from finding any test, and it then reports success. In a window, call `InitializeComponent()` and not `AvaloniaXamlLoader.Load(this)`:
-the loader does not connect the named controls. Avalonia 12 draws placeholder text too faintly for this background, and a style puts it back.
+the loader does not connect the named controls. Avalonia 12 draws placeholder text too faintly for this background, and a style puts it back. Without a display it needs `Avalonia.HarfBuzz` to draw text. On Linux the app
+needs libicu, and .NET reports a full disk there without an error code.
 
 ## The Reactive UI
 

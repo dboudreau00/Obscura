@@ -86,7 +86,9 @@ jobs:
           rm -f "$OBSCURA_KEYSTORE"
           apk=$(find android/app/build/outputs/apk/foss/release -name '*.apk' ! -name '*unsigned*')
           test -n "$apk"
-          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs "$apk"
+          # The one key there is. An app signed with another one could not update what people have.
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs "$apk" | tee certs.txt
+          grep -q 1030ee6b047ef2ae505b13b9def4996b991f87238ea85ffa2b389283ba2236dc certs.txt
           cp "$apk" "dist/obscura-android-${GITHUB_REF_NAME#v}.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

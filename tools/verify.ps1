@@ -17,13 +17,19 @@
     pwsh tools/verify.ps1 -Install           # npm ci first, for a fresh clone
     pwsh tools/verify.ps1 -SkipAndroid       # no Android SDK here (also skips interop)
     pwsh tools/verify.ps1 -SkipE2E           # no Chrome here
+    pwsh tools/verify.ps1 -Phone             # and the journey through the app on a connected device
+
+.NOTES
+    -Phone wants exactly one device or emulator (or ANDROID_SERIAL), in English, Android 8 or newer, without
+    an Obscura vault on it. It installs the app and REMOVES it at the end, with everything in it.
 #>
 [CmdletBinding()]
 param(
     [switch]$Install,
     [switch]$SkipAndroid,
     [switch]$SkipDesktop,
-    [switch]$SkipE2E
+    [switch]$SkipE2E,
+    [switch]$Phone
 )
 
 $ErrorActionPreference = 'Stop'
@@ -108,6 +114,7 @@ if ($SkipAndroid) { $skipped += 'android' }
 if ($SkipDesktop) { $skipped += 'desktop' }
 if ($SkipAndroid -or $SkipDesktop) { $skipped += 'interop' }
 if ($SkipE2E) { $skipped += 'browser' }
+if (-not $Phone) { $skipped += 'phone' }
 
 $npm = $IsWindows ? 'npm.cmd' : 'npm'
 $gradle = Join-Path $repo ($IsWindows ? 'android/gradlew.bat' : 'android/gradlew')
@@ -156,6 +163,11 @@ Invoke-Legs $legs
 $broken = @($results | Where-Object { -not $_.Ok -and $_.Name -in 'android', 'desktop' })
 if (-not $SkipAndroid -and -not $SkipDesktop -and $broken.Count -eq 0) {
     Invoke-Legs @(@{ Name = 'interop'; Steps = @((New-Step 'C#, TypeScript, Kotlin, C#' '.' 'node' @('tools/interop.mjs'))) })
+}
+
+# -- 4. The app on a device, only when asked ------------------------------------------------------
+if ($Phone) {
+    Invoke-Legs @(@{ Name = 'phone'; Steps = @((New-Step 'journey through the app' 'android' $gradle @(':app:connectedFossDebugAndroidTest', '--console=plain'))) })
 }
 
 Complete-Gate
