@@ -135,6 +135,17 @@ test` from finding any test, and it then reports success. In a window, call `Ini
 the loader does not connect the named controls. Avalonia 12 draws placeholder text too faintly for this background, and a style puts it back. Without a display it needs `Avalonia.HarfBuzz` to draw text. On Linux the app
 needs libicu, and .NET reports a full disk there without an error code.
 
+## Pictures
+
+- **Read the size before decoding.** A decoder trusts what the file says about itself. All clients read the header first and refuse
+  above the limits in `ARCHITECTURE.md` section 4. For a GIF the first frame counts as well, and for AVIF and HEIC the largest of all sizes
+  in the file.
+- **Turn it the way the camera says.** Decoders differ in whether they do that themselves. Doing it twice looks like not doing it.
+- **Drop them before the vault counts as locked.** That includes those still being drawn. In the console every address of a picture is
+  handed out and taken back in one place (`pictures.ts`), because an address works for as long as nobody takes it back.
+- **Nothing on disk.** No cache folder, no temporary file. A small picture gives away as much as the photo.
+- **They wait for everything else.** Opening, storing and locking come first.
+
 ## The Reactive UI
 
 An optional mode of the console with more motion, off by default. Every rule in `reactive.css` sits under `[data-ui="reactive"]`, so

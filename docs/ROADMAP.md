@@ -33,7 +33,9 @@ Each of these changes the format or weakens a promise, so none of them happens i
 
 ## Next
 
-- Thumbnails in all three apps, encrypted and stored in the vault.
+- Small pictures that stay. They are made again after every unlock, from the whole photo each time, which is slow for a vault in Google
+  Drive. Encrypted ones in the vault would fix that and add to the format.
+- Pictures of videos. A video has a sign and no frame.
 - Unlocking with a fingerprint on the phone, handled properly when the enrolled fingers change.
 - A QR code for adding the two-factor secret to an authenticator, and a page for account passkeys. The server supports both.
 - Adding a device by scanning a code. The server has the relay for it, and no app uses it.

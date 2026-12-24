@@ -83,6 +83,22 @@ A directory is an encrypted pointer to an id, and the contents of a directory si
 in memory while a vault is open. There is no index on disk, so there is nothing to get out of step with
 the vault and nothing else that needs encrypting.
 
+**What needs the whole vault** is made from one walk through it, in memory: the search, the latest photos, the
+pages with all photos and all documents, and the number of files in a folder. The walk starts after the files
+are on the screen. After a change the client looks again, and once a minute at most it looks for what other
+devices have done. A damaged folder is left out of these pages. The check is there to say what is wrong with it.
+
+The month of a photo comes from the folders for year and month that an import and the camera backup make, or
+else from the time at which the storage received the file. A vault keeps no other time.
+
+**Small pictures** are made on the device from the decrypted file. They are kept in memory only, 64 MB at most,
+and are gone when the vault is locked, together with those still being made. The size of a picture is read from the
+first bytes of its file before anything is decoded: a file of a few kilobytes can claim to be 60,000 pixels wide
+and high. Above 100 megapixels or 40 MB there is no small picture. Videos get a sign and no frame.
+
+**"Hide photos"** is for whoever else can see the screen. It takes away pictures and names, and nothing is decrypted
+for them. It protects nothing else, and it is remembered on the device, for all vaults.
+
 ---
 
 ## 5. Writing without losing anything
