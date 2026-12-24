@@ -433,8 +433,15 @@ describe("the automatic lock", () => {
     await stillOpen(page, "never in the middle of an upload");
     await release();
     await page.getByRole("progressbar").waitFor({ state: "detached" });
-    await page.clock.runFor(16 * 60_000);
-    await page.getByLabel("Password", { exact: true }).waitFor();
+    // Slowly towards the end: the message goes away by itself, and a clock that runs on would take it along.
+    await page.clock.runFor(14 * 60_000);
+    await stillOpen(page, "14 minutes are not 15");
+    const password = page.getByLabel("Password", { exact: true });
+    for (let second = 0; second < 90 && (await password.count()) === 0; second++) {
+      await page.clock.runFor(1_000);
+      await page.waitForTimeout(50);
+    }
+    await password.waitFor();
     await page.getByText("Locked, because it was not used for a while.").waitFor();
   });
 
