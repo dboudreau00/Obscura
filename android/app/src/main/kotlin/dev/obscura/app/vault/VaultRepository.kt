@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.SystemClock
 import androidx.core.net.toUri
+import dev.obscura.app.media.Thumbnails
 import dev.obscura.app.quietly
 import dev.obscura.crypto.DriveBackend
 import dev.obscura.crypto.FileSystemBackend
@@ -66,6 +67,14 @@ class VaultRepository private constructor(private val context: Context) {
     /** Called on a background thread each time the vault has been opened. */
     var onOpened: () -> Unit = {}
 
+    /** Whether photos are being stored at the moment. Small pictures leave the memory to that. */
+    var isBackupRunning: () -> Boolean = { false }
+
+    /** Small pictures of the open vault, or null while it is locked. */
+    @Volatile
+    var thumbnails: Thumbnails? = null
+        private set
+
     private suspend fun <T> io(act: () -> T): T = withContext(Dispatchers.IO) { act() }
 
     // ── storage ──────────────────────────────────────────────────────────────
@@ -127,6 +136,7 @@ class VaultRepository private constructor(private val context: Context) {
             }
             settings.setHome(folder)
             vault = moved
+            showPicturesOf(moved)
             open.lock()
         }
         true
@@ -252,6 +262,7 @@ class VaultRepository private constructor(private val context: Context) {
         synchronized(gate) {
             vault?.lock()
             vault = opened
+            showPicturesOf(opened)
             _locked.value = false
         }
         touch()
@@ -261,6 +272,12 @@ class VaultRepository private constructor(private val context: Context) {
             onOpened()
             cleanFolder(opened)
         }
+    }
+
+    /** Those of the vault before are dropped. */
+    private fun showPicturesOf(opened: ObscuraVault?) {
+        thumbnails?.close()
+        thumbnails = opened?.let { Thumbnails(it, { isBackupRunning() }) }
     }
 
     private var isFolderClean = false
@@ -334,10 +351,14 @@ class VaultRepository private constructor(private val context: Context) {
 
     // ── locking ──────────────────────────────────────────────────────────────
 
-    /** Wipe the key. Whatever is still running fails at its next step and stores nothing. */
+    /**
+     * Wipe the key, and every small picture, before anything says that the vault is locked. Whatever is still running fails
+     * at its next step and stores nothing.
+     */
     fun lock() = synchronized(gate) {
         vault?.lock()
         vault = null
+        showPicturesOf(null)
         _phrase.value = null
         _locked.value = true
     }

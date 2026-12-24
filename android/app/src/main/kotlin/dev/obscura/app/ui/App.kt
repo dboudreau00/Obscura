@@ -59,10 +59,10 @@ import kotlinx.coroutines.delay
 private enum class Place { CHOOSE_HOME, STARTING, GONE, RESTORE, CREATE, UNLOCK, UNUSABLE, PHRASE, OPEN }
 
 enum class Section(val label: String, val icon: ImageVector) {
-    Files("Files", SectionIcons.files),
-    Backup("Backup", SectionIcons.backup),
-    Trash("Trash", SectionIcons.trash),
-    Settings("Settings", SectionIcons.settings),
+    Files("Files", ObscuraIcons.files),
+    Backup("Backup", ObscuraIcons.backup),
+    Trash("Trash", ObscuraIcons.trash),
+    Settings("Settings", ObscuraIcons.settings),
 }
 
 @Composable
@@ -108,9 +108,10 @@ fun ObscuraApp(model: AppModel) {
     BackHandler(enabled = place == Place.PHRASE) { model.say("Write the words down first. They are shown only now.") }
     BackHandler(enabled = place == Place.CHOOSE_HOME && home != null) { model.chooseHome(false) }
     BackHandler(enabled = place == Place.RESTORE) { model.restoring(false) }
-    BackHandler(enabled = place == Place.OPEN && (section != Section.Files || model.path.isNotEmpty() || model.searched != null)) {
+    BackHandler(enabled = place == Place.OPEN && (section != Section.Files || model.canGoUp)) {
         if (section != Section.Files) section = Section.Files else model.goUp()
     }
+    var renamed by remember { mutableStateOf<AppModel.Row?>(null) }
 
     val viewed = model.viewed
     if (viewed != null && place == Place.OPEN) {
@@ -123,14 +124,17 @@ fun ObscuraApp(model: AppModel) {
         lockState = if (model.work != null) LockState.Working else if (locked) LockState.Locked else LockState.Unlocked,
         section = section.takeIf { place == Place.OPEN },
         onSection = { section = it },
+        actions = if (place != Place.OPEN || section != Section.Files || model.chosen.isEmpty()) null else ({
+            ChoiceBar(model, onSave = { row -> save(Saving.Copy(row), Kind.typeOf(row.entry.name)) }, onRename = { renamed = it }, Modifier.navigationBarsPadding())
+        }),
     ) { modifier ->
         AnimatedContent(
-            targetState = place to section,
+            targetState = Triple(place, section, model.isInPhotos),
             transitionSpec = { fadeIn(tween(240, delayMillis = 60)) togetherWith fadeOut(tween(160)) },
-            contentKey = { (place, section) -> if (place == Place.OPEN) section else place },
+            contentKey = { (place, section, isInPhotos) -> if (place == Place.OPEN) section to (isInPhotos && section == Section.Files) else place },
             label = "place",
             modifier = modifier,
-        ) { (shown, tab) ->
+        ) { (shown, tab, isInPhotos) ->
             when (shown) {
                 Place.CHOOSE_HOME -> StorageSetupScreen(
                     onUsePhone = model::keepOnPhone,
@@ -153,11 +157,16 @@ fun ObscuraApp(model: AppModel) {
                     )
                 }
                 Place.OPEN -> when (tab) {
-                    Section.Files -> FilesScreen(
-                        model,
-                        onAdd = { model.ask { filePicker.launch(arrayOf("*/*")) } },
-                        onSave = { row -> save(Saving.Copy(row), Kind.typeOf(row.entry.name)) },
-                    )
+                    Section.Files -> if (isInPhotos) {
+                        PhotosScreen(model, onSave = { row -> save(Saving.Copy(row), Kind.typeOf(row.entry.name)) })
+                    } else {
+                        FilesScreen(
+                            model,
+                            onAdd = { model.ask { filePicker.launch(arrayOf("*/*")) } },
+                            onSave = { row -> save(Saving.Copy(row), Kind.typeOf(row.entry.name)) },
+                            onRename = { renamed = it },
+                        )
+                    }
                     Section.Trash -> TrashScreen(model)
                     Section.Backup -> BackupScreen(model, backup)
                     Section.Settings -> SettingsScreen(
@@ -169,6 +178,10 @@ fun ObscuraApp(model: AppModel) {
                 }
             }
         }
+    }
+
+    renamed?.let { row ->
+        NameDialog("Rename", row.entry.name, "Rename", isFile = !row.entry.isDirectory, onDismiss = { renamed = null }) { name, done -> model.rename(row, name, done) }
     }
 }
 
@@ -185,7 +198,10 @@ fun KeepScreenOn(on: Boolean) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Frame(
-    model: AppModel, lockState: LockState, section: Section?, onSection: (Section) -> Unit, content: @Composable (Modifier) -> Unit,
+    model: AppModel, lockState: LockState, section: Section?, onSection: (Section) -> Unit,
+    /** In the place of the sections while something is chosen. */
+    actions: (@Composable () -> Unit)?,
+    content: @Composable (Modifier) -> Unit,
 ) {
     Scaffold(
         topBar = {
@@ -203,7 +219,7 @@ private fun Frame(
         bottomBar = {
             Column {
                 WorkBar(model.work, Modifier.then(if (section == null) Modifier.navigationBarsPadding() else Modifier))
-                if (section != null) Sections(section, onSection)
+                if (actions != null) actions() else if (section != null) Sections(section, onSection)
             }
         },
         containerColor = MaterialTheme.colorScheme.background,

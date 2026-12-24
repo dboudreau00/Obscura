@@ -4,7 +4,10 @@ import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.IntentSender
+import android.graphics.Bitmap
+import android.net.ConnectivityManager
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +37,7 @@ import dev.obscura.crypto.Trash
 import dev.obscura.crypto.TrashItem
 import dev.obscura.crypto.VaultExistsException
 import dev.obscura.crypto.VaultExporter
+import dev.obscura.crypto.VaultIndex
 import dev.obscura.crypto.VaultLockedException
 import dev.obscura.crypto.VaultState
 import dev.obscura.crypto.VaultStatus
@@ -41,7 +45,10 @@ import dev.obscura.crypto.WrongPasswordException
 import dev.obscura.crypto.WrongPhraseException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
@@ -157,7 +164,14 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
             }
         }
         // What a run has stored shows up in the open folder without anyone asking for it.
-        scope.launch { backup.state.map { it.running != null }.distinctUntilChanged().collect { if (!it) reload() } }
+        scope.launch {
+            backup.state.map { it.running != null }.distinctUntilChanged().collect {
+                if (it) return@collect
+                isIndexOld = true
+                reload()
+            }
+        }
+        repository.isBackupRunning = { backup.state.value.running != null }
     }
 
     // ── before the vault is open ─────────────────────────────────────────────
@@ -350,12 +364,17 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
     }
 
     private fun forgetWhatWasOpen() {
+        walk?.cancel()
+        index = null
+        isIndexOld = true
+        isInPhotos = false
+        chosen = emptyList()
         path = ""
         rows = emptyList()
         unreadable = emptyList()
         searched = null
         trash = null
-        viewed = null
+        look(null)
         saving = null
         problem = null
         notice?.takeIf { !it.isAboutLock }?.let {
@@ -469,11 +488,19 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
 
     fun open(folder: String) = run("Opening the folder") { load(folder) }
 
-    fun goUp() = open(if (searched != null) path else path.substringBeforeLast('/', ""))
+    /** One step back: from what is chosen, from the page of photos, from what was found, and else out of the folder. */
+    fun goUp() = when {
+        chosen.isNotEmpty() -> chosen = emptyList()
+        isInPhotos -> isInPhotos = false
+        else -> open(if (searched != null) path else path.substringBeforeLast('/', ""))
+    }
+
+    val canGoUp get() = chosen.isNotEmpty() || isInPhotos || path.isNotEmpty() || searched != null
 
     /** Look again, also at what other devices have put into the folder. */
     fun refresh() {
         repository.refresh()
+        isIndexOld = true
         open(path)
     }
 
@@ -486,8 +513,90 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
         val listing = repository.use { it.listDetailed(folder) }
         path = folder
         searched = null
+        chosen = emptyList()
         rows = listing.entries.filter { folder.isNotEmpty() || it.name != ObscuraVault.INTERNAL_FOLDER }.map { Row(it, join(folder, it.name)) }.sortedWith(ORDER)
         unreadable = listing.unreadable
+        // The files are on the screen. Now the photos, and how many files are in each folder.
+        if (folder.isEmpty() || index != null || settings.home.value !is Home.Drive) lookThrough()
+    }
+
+    // ── the whole vault ──────────────────────────────────────────────────────
+
+    /** The whole vault by name, or null until someone has walked through it. */
+    var index by mutableStateOf<VaultIndex<Row>?>(null)
+        private set
+
+    private var isIndexOld = true
+    private var indexedAt = 0L
+    private var walk: Job? = null
+
+    /**
+     * Walk through the vault behind what is on the screen, after a change and after a minute, in which another device may
+     * have put something into the folder.
+     *
+     * Nobody waits for this, and nobody hears when it fails: the photos and the numbers next to the folders stay as they
+     * are, and whatever is wrong is said when someone does something. In Google Drive each folder is a request, so there
+     * it is never done twice within a minute.
+     */
+    private fun lookThrough() {
+        if (repository.current() == null) return
+        val age = SystemClock.elapsedRealtime() - indexedAt
+        if (index != null && age < MINUTE) {
+            if (!isIndexOld) return
+            if (settings.home.value is Home.Drive) {
+                walk?.cancel()
+                walk = scope.launch {
+                    delay(MINUTE - age)
+                    lookThrough()
+                }
+                return
+            }
+        }
+        if (!isIndexOld && walk?.isActive == true) return
+        walk?.cancel()
+        isIndexOld = false
+        walk = scope.launch {
+            try {
+                val fresh = repository.use { vault -> VaultIndex.read(vault, { ensureActive() }, ::Row) }
+                indexedAt = SystemClock.elapsedRealtime()
+                index = fresh
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                isIndexOld = true
+            }
+        }
+    }
+
+    /** The page with all photos by month. */
+    var isInPhotos by mutableStateOf(false)
+        private set
+
+    fun openPhotos() {
+        chosen = emptyList()
+        isInPhotos = true
+        lookThrough()
+    }
+
+    /** The picture of a photo for a place of this size in pixels, or null when there is none to be had. */
+    suspend fun smallPicture(row: Row, width: Int, height: Int): Bitmap? {
+        // Each would be a download of the whole photo. Whoever keeps the backup off the mobile network means this as well.
+        val isCostly = settings.home.value is Home.Drive && settings.backup.value.wifiOnly && app.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+        return if (isCostly) null else repository.thumbnails?.make(row.path, row.entry.size, row.entry.modified, width, height)
+    }
+
+    fun hidePhotos(hidden: Boolean) {
+        chosen = emptyList()
+        settings.setHidePhotos(hidden)
+    }
+
+    /** What was chosen with a long press, for an action on all of it. */
+    var chosen by mutableStateOf(emptyList<Row>())
+        private set
+
+    /** Choose one more, or take it out again. */
+    fun choose(row: Row) {
+        chosen = if (chosen.any { it.path == row.path }) chosen.filter { it.path != row.path } else chosen + row
     }
 
     fun search(text: String) {
@@ -516,6 +625,7 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
             walk("")
         }
         searched = wanted
+        chosen = emptyList()
         rows = found.sortedWith(ORDER)
         unreadable = emptyList()
     }
@@ -557,6 +667,7 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
                     failures += Failure(name, explain(error))
                 }
             }
+            isIndexOld = true
             load(folder)
             report(added, "added", failures)
         }
@@ -617,21 +728,39 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
                 return@run
             }
             onDone(null)
+            isIndexOld = true
             showAgain(work)
         }
     }
 
-    fun delete(row: Row) = run("Deleting", canStop = true) { work ->
+    fun delete(gone: List<Row>) = run("Deleting", canStop = true) { work ->
         val items = mutableListOf<TrashItem>()
         val failures = mutableListOf<Failure>()
-        repository.use { vault ->
-            if (row.entry.isDirectory) {
-                val result = Trash.moveFolder(vault, row.path) { count -> work.next(files(count)) }
-                items += result.items
-                failures += result.failures
-            } else {
-                items += Trash.move(vault, row.path)
+        // Whatever ends this halfway, the photos that are in the trash by then are not shown any more.
+        val moved = mutableListOf<String>()
+        try {
+            repository.use { vault ->
+                for (row in gone) {
+                    work.next(files(items.size))
+                    try {
+                        if (row.entry.isDirectory) {
+                            val before = items.size
+                            val result = Trash.moveFolder(vault, row.path) { count -> work.next(files(before + count)) }
+                            items += result.items
+                            failures += result.failures
+                        } else {
+                            items += Trash.move(vault, row.path)
+                        }
+                        moved += row.path
+                    } catch (error: Exception) {
+                        if (gone.size == 1 || !isFileProblem(error)) throw error
+                        failures += Failure(row.path, explain(error))
+                    }
+                }
             }
+        } finally {
+            index = index?.without(moved)
+            isIndexOld = true
         }
         showAgain(work)
         trash = null
@@ -652,6 +781,7 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
 
     fun restore(items: List<TrashItem>) = run("Restoring", canStop = true) { work ->
         val failures = eachItem(items, work) { vault, item -> Trash.restore(vault, item.id) }
+        isIndexOld = true
         loadTrash()
         showAgain(work)
         report(items.size - failures.size, "restored", failures)
@@ -778,6 +908,16 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
 
     /** The picture or video on the screen. */
     var viewed by mutableStateOf<Row?>(null)
+        private set
+
+    /** What lies to the left and right of it: the others of the list it was opened from. */
+    var viewedAmong = emptyList<Row>()
+        private set
+
+    fun look(row: Row?, among: List<Row> = emptyList()) {
+        viewedAmong = among
+        viewed = row
+    }
 
     // ── camera-roll backup ───────────────────────────────────────────────────
 
@@ -829,6 +969,7 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
         /** From here on a file takes long enough to say how far it is. */
         private const val BIG = 20_000_000L
         private const val LARGEST_KEY_BACKUP = 10_000_000L
+        private const val MINUTE = 60_000L
 
         /** Folders first, then by name, 2 before 10, capitals or not. */
         private val ORDER = compareBy<Row> { !it.entry.isDirectory }.thenBy(NaturalOrder) { it.entry.name }.thenBy { it.path }

@@ -1,18 +1,13 @@
-// Lint would rather have a library of its own for reading photos. All that is read here is which way is up.
-@file:SuppressLint("ExifInterface")
-
 package dev.obscura.app.media
 
-import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.os.Build
 import dev.obscura.crypto.ObscuraException
 import dev.obscura.crypto.ObscuraVault
-import java.io.ByteArrayInputStream
+import dev.obscura.crypto.PictureHead
 import java.io.IOException
 import java.nio.ByteBuffer
 import kotlin.math.max
@@ -53,12 +48,27 @@ object Pictures {
         options.inSampleSize = Integer.highestOneBit(max(1, (longer + LONGEST_SIDE - 1) / LONGEST_SIDE)).let { if (longer / it > LONGEST_SIDE) it * 2 else it }
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
 
-        val turn = when (ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-            else -> return bitmap
+        val orientation = (PictureHead.read(bytes) as? PictureHead.Answer.Known)?.head?.orientation ?: 1
+        if (orientation == 1) return bitmap
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, turn(orientation, bitmap.width, bitmap.height), true)
+    }
+
+    /**
+     * What brings a picture of [width] by [height] into the position that the camera has noted, with its corner in the
+     * corner. Every second one of the eight is mirrored as well, which some front cameras do.
+     */
+    fun turn(orientation: Int, width: Int, height: Int): Matrix {
+        val (w, h) = width.toFloat() to height.toFloat()
+        val rows = when (orientation) {
+            2 -> floatArrayOf(-1f, 0f, w, 0f, 1f, 0f)
+            3 -> floatArrayOf(-1f, 0f, w, 0f, -1f, h)
+            4 -> floatArrayOf(1f, 0f, 0f, 0f, -1f, h)
+            5 -> floatArrayOf(0f, 1f, 0f, 1f, 0f, 0f)
+            6 -> floatArrayOf(0f, -1f, h, 1f, 0f, 0f)
+            7 -> floatArrayOf(0f, -1f, h, -1f, 0f, w)
+            8 -> floatArrayOf(0f, 1f, 0f, -1f, 0f, w)
+            else -> return Matrix()
         }
-        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(turn) }, true)
+        return Matrix().apply { setValues(rows + floatArrayOf(0f, 0f, 1f)) }
     }
 }

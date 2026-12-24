@@ -1,8 +1,9 @@
 package dev.obscura.app.ui
 
 import android.text.format.Formatter
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,8 +34,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,10 +53,9 @@ import java.time.format.FormatStyle
 /** The vault's files: looking through them, putting some in, taking one out, and tidying up. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FilesScreen(model: AppModel, onAdd: () -> Unit, onSave: (Row) -> Unit, modifier: Modifier = Modifier) {
+fun FilesScreen(model: AppModel, onAdd: () -> Unit, onSave: (Row) -> Unit, onRename: (Row) -> Unit, modifier: Modifier = Modifier) {
     var searching by remember { mutableStateOf(false) }
     var naming by remember { mutableStateOf(false) }
-    var renamed by remember { mutableStateOf<Row?>(null) }
 
     Column(modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -80,6 +82,7 @@ fun FilesScreen(model: AppModel, onAdd: () -> Unit, onSave: (Row) -> Unit, modif
 
         PullToRefreshBox(isRefreshing = false, onRefresh = model::refresh, modifier = Modifier.weight(1f)) {
             LazyColumn(Modifier.fillMaxSize()) {
+                if (model.path.isEmpty() && model.searched == null) item(key = "latest photos") { LatestPhotos(model, onSave, Modifier.padding(horizontal = 16.dp)) }
                 if (model.rows.isEmpty()) {
                     item {
                         EmptyState(
@@ -94,16 +97,20 @@ fun FilesScreen(model: AppModel, onAdd: () -> Unit, onSave: (Row) -> Unit, modif
                     FileRow(
                         row,
                         showFolder = model.searched != null,
+                        count = if (row.entry.isDirectory) model.index?.countIn(row.path) else null,
+                        isChosen = model.chosen.any { it.path == row.path },
                         onOpen = {
-                            when (row.kind) {
-                                Kind.FOLDER -> model.open(row.path)
-                                Kind.PICTURE, Kind.VIDEO -> model.viewed = row
-                                Kind.OTHER -> onSave(row)
+                            when {
+                                model.chosen.isNotEmpty() -> model.choose(row)
+                                row.kind == Kind.FOLDER -> model.open(row.path)
+                                row.kind == Kind.OTHER -> onSave(row)
+                                else -> model.look(row, model.rows.filter { it.kind == Kind.PICTURE || it.kind == Kind.VIDEO })
                             }
                         },
+                        onChoose = { model.choose(row) },
                         onSave = { onSave(row) }.takeIf { row.kind != Kind.FOLDER },
-                        onRename = { renamed = row },
-                        onDelete = { model.delete(row) },
+                        onRename = { onRename(row) },
+                        onDelete = { model.delete(listOf(row)) },
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
@@ -115,9 +122,6 @@ fun FilesScreen(model: AppModel, onAdd: () -> Unit, onSave: (Row) -> Unit, modif
     }
 
     if (naming) NameDialog("New folder", "", "Create", onDismiss = { naming = false }) { name, done -> model.newFolder(name, done) }
-    renamed?.let { row ->
-        NameDialog("Rename", row.entry.name, "Rename", isFile = !row.entry.isDirectory, onDismiss = { renamed = null }) { name, done -> model.rename(row, name, done) }
-    }
     model.clash?.let { ClashDialog(it) }
 }
 
@@ -156,18 +160,25 @@ private fun Unreadable(names: List<String>) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FileRow(row: Row, showFolder: Boolean, onOpen: () -> Unit, onSave: (() -> Unit)?, onRename: () -> Unit, onDelete: () -> Unit) {
+private fun FileRow(
+    row: Row, showFolder: Boolean, count: Int?, isChosen: Boolean, onOpen: () -> Unit, onChoose: () -> Unit, onSave: (() -> Unit)?, onRename: () -> Unit, onDelete: () -> Unit,
+) {
     var menu by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+        Modifier.fillMaxWidth()
+            .combinedClickable(onLongClickLabel = "Choose", onLongClick = onChoose, onClick = onOpen)
+            .semantics { selected = isChosen }
+            .background(if (isChosen) Gold.veil else Color.Transparent)
+            .padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Mark(row.kind)
         Column(Modifier.weight(1f)) {
             Text(row.entry.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val detail = if (showFolder) row.folder.ifEmpty { "Vault" } else detailOf(row)
+            val detail = if (showFolder) row.folder.ifEmpty { "Vault" } else count?.let(AppModel::files) ?: detailOf(row)
             if (detail.isNotEmpty()) Muted(detail)
         }
         Box {

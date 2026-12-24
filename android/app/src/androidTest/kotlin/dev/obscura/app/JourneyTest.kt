@@ -29,6 +29,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.util.regex.Pattern
 import java.util.zip.ZipInputStream
 import kotlin.random.Random
@@ -231,6 +233,53 @@ class JourneyTest {
         find(By.text("Lock"), 40)
     }
 
+    /** Those of this test and any that were on the phone before. */
+    private fun photosOnTheScreen() = texts().filter { it.endsWith(".jpg", ignoreCase = true) }
+
+    /** The latest ones over the files, all of them by month, hidden from others, and some of them deleted and back. */
+    private fun lookAtThePhotos() {
+        tap("Files")
+        see("Latest photos", 60)
+        assertTrue("the newest are there: ${texts()}", photosOnTheScreen().size >= 3)
+        see("files") // how many are in the folder of the backup
+        tap("View all")
+        see(DateTimeFormatter.ofPattern("LLLL yyyy").format(LocalDate.now()))
+        assertTrue("a page of them: ${texts()}", photosOnTheScreen().size > 5)
+
+        tap("Hide photos")
+        see("Show photos")
+        assertEquals("no name of a photo", emptyList<String>(), photosOnTheScreen())
+        device.pressBack()
+        see("Latest photos")
+        assertEquals("not here either", emptyList<String>(), photosOnTheScreen())
+        tap("Show photos")
+        tap("View all")
+
+        // Two of them into the trash and back.
+        val before = checkNotNull(model.index).photos.size
+        until("the photos") { photosOnTheScreen().size > 5 }
+        val (one, other) = photosOnTheScreen()
+        steady { find(By.text(one)).longClick() }
+        see("Rename")
+        steady { find(By.text(other)).click() }
+        see("2 chosen")
+        tap("Delete")
+        see("2 files moved to the trash")
+        assertTrue("they are gone from the page", one !in texts() && other !in texts())
+        tap("Undo")
+        see("2 files restored")
+        until("all of them again") { model.index?.photos?.size == before }
+
+        // One of them large, and Back leads to where it was opened.
+        steady { find(By.text(one)).click() }
+        see("Save a copy")
+        device.pressBack()
+        see(DateTimeFormatter.ofPattern("LLLL yyyy").format(LocalDate.now()))
+        device.pressBack()
+        see("Latest photos")
+        assertPhotosAreStored(checkNotNull(model.repository.current()))
+    }
+
     // ── the way ──────────────────────────────────────────────────────────────
 
     @Test
@@ -279,6 +328,8 @@ class JourneyTest {
         assertTrue("it was locked in the middle: $stored", stored < model.backup.state.value.stored)
         assertPhotosAreStored(checkNotNull(model.repository.current()))
         see("Everything is stored")
+
+        lookAtThePhotos()
 
         // The screen going dark locks as well.
         device.sleep()

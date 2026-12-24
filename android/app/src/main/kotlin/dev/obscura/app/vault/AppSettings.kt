@@ -35,6 +35,16 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean(LOCK_ON_BACKGROUND, true)
         set(value) = prefs.edit { putBoolean(LOCK_ON_BACKGROUND, value) }
 
+    private val _hidePhotos = MutableStateFlow(prefs.getBoolean(HIDE_PHOTOS, false))
+
+    /** No pictures and no names of photos where they would be shown. For whoever else looks at this phone. */
+    val hidePhotos: StateFlow<Boolean> = _hidePhotos
+
+    fun setHidePhotos(hidden: Boolean) {
+        prefs.edit { putBoolean(HIDE_PHOTOS, hidden) }
+        _hidePhotos.value = hidden
+    }
+
     // ── recovery phrase ──────────────────────────────────────────────────────
 
     /**
@@ -111,6 +121,7 @@ class AppSettings(context: Context) {
     private companion object {
         const val AUTO_LOCK = "vault.autolock.minutes"
         const val LOCK_ON_BACKGROUND = "vault.lock.on.background"
+        const val HIDE_PHOTOS = "photos.hidden"
         const val UNCONFIRMED = "phrase.unconfirmed"
         const val NEW_VAULT = "new"
         const val BACKUP_ENABLED = "backup.enabled"

@@ -65,14 +65,14 @@ import kotlinx.coroutines.awaitCancellation
 /** One picture or video over the whole screen, with the others of the list to the left and right. */
 @Composable
 fun ViewerScreen(model: AppModel, first: Row, onSave: (Row) -> Unit) {
-    val rows = remember(model.rows) { model.rows.filter { it.kind == Kind.PICTURE || it.kind == Kind.VIDEO } }
+    val rows = remember(first) { model.viewedAmong.ifEmpty { listOf(first) } }
     val pager = rememberPagerState(initialPage = rows.indexOfFirst { it.path == first.path }.coerceAtLeast(0)) { rows.size }
     val current = rows.getOrNull(pager.currentPage) ?: return
-    BackHandler { model.viewed = null }
+    BackHandler { model.look(null) }
 
     Surface(color = Color.Black, contentColor = MaterialTheme.colorScheme.onSurface) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            ViewerBar(current.entry.name, onSave = { onSave(current) }, onClose = { model.viewed = null })
+            ViewerBar(current.entry.name, onSave = { onSave(current) }, onClose = { model.look(null) })
             NoticeCard(model.notice, model::closeNotice)
             WorkBar(model.work, Modifier)
             HorizontalPager(pager, Modifier.weight(1f), key = { rows[it].path }) { page ->
