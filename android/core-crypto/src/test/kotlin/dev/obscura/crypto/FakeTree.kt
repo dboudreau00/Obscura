@@ -18,9 +18,10 @@ internal class Killed : Error()
  *  - ids are paths, so they change with the name, and an old one leads nowhere. Other providers have [numbers], and a
  *    new file under an old name is another document there
  *  - writing empties the document first
+ *  - Android 9 [lies]: it renames and moves, and then reports that the old document is missing
  */
-internal class FakeTree private constructor(private val top: Doc, private val numbers: Boolean) : DocumentTree {
-    constructor(numbers: Boolean = false) : this(Doc("Vault", isFolder = true, parent = null), numbers)
+internal class FakeTree private constructor(private val top: Doc, private val numbers: Boolean, private val lies: Boolean) : DocumentTree {
+    constructor(numbers: Boolean = false, lies: Boolean = false) : this(Doc("Vault", isFolder = true, parent = null), numbers, lies)
 
     private class Doc(var name: String, val isFolder: Boolean, var parent: Doc?, val number: String = "#${counter++}") {
         var bytes = ByteArray(0)
@@ -67,7 +68,7 @@ internal class FakeTree private constructor(private val top: Doc, private val nu
     private var clock = 1_000L
 
     /** The same folder as another moment in time, to try something else with it. */
-    fun copy(): FakeTree = FakeTree(top.copy(null), numbers).also { it.clock = clock }
+    fun copy(): FakeTree = FakeTree(top.copy(null), numbers, lies).also { it.clock = clock }
 
     private fun step(call: String, id: String) {
         if (isDead) throw Killed()
@@ -122,6 +123,8 @@ internal class FakeTree private constructor(private val top: Doc, private val nu
         return Doc(parent.freeName(name), isFolder, parent).also { it.modified = clock++; parent.children += it }.node()
     }
 
+    private fun Doc.afterwards(before: String) = if (lies) throw FileNotFoundException("Missing file for $before") else node()
+
     override fun rename(id: String, name: String): DocumentTree.Node {
         step("rename", id)
         val doc = locate(id)
@@ -129,7 +132,7 @@ internal class FakeTree private constructor(private val top: Doc, private val nu
         parent.children -= doc
         doc.name = parent.freeName(name)
         parent.children += doc
-        return doc.node()
+        return doc.afterwards(id)
     }
 
     override fun move(id: String, from: String, to: String): DocumentTree.Node {
@@ -140,7 +143,7 @@ internal class FakeTree private constructor(private val top: Doc, private val nu
         doc.parent!!.children -= doc
         doc.parent = target
         target.children += doc
-        return doc.node()
+        return doc.afterwards(id)
     }
 
     override fun delete(id: String) {

@@ -266,6 +266,26 @@ class TreeBackend(
     }
 
     /**
+     * Rename or move a document, and look for it when the provider says that this failed. [folder] and [name] are where
+     * it is to be afterwards.
+     *
+     * Android 9 does as it is told and then reports that the old document is missing. Taken at its word, each object
+     * would stay under a name that nothing looks for.
+     */
+    private fun relocate(id: String, folder: Folder, name: String, act: () -> DocumentTree.Node): DocumentTree.Node = try {
+        act()
+    } catch (error: FileNotFoundException) {
+        if (tree.find(id) != null) throw error
+        val known = folder.entries.values.mapTo(HashSet()) { it.id }
+        // If the name was taken it got a number, and what has the name itself is not ours.
+        tree.children(folder.id).filter { it.id !in known && ObscuraCrypto.isVariant(it.name, name) }.maxByOrNull { it.name.length } ?: throw error
+    }
+
+    private fun rename(node: DocumentTree.Node, folder: Folder, name: String) = relocate(node.id, folder, name) { tree.rename(node.id, name) }
+
+    private fun move(node: DocumentTree.Node, from: Folder, to: Folder) = relocate(node.id, to, node.name) { tree.move(node.id, from.id, to.id) }
+
+    /**
      * Give a finished object its real name.
      *
      * The name it asks for is not always the one it gets, so that is looked at each time. An object under another name
@@ -277,10 +297,10 @@ class TreeBackend(
         try {
             repeat(3) {
                 if (replace) folder.entries.remove(name)?.let { tree.delete(it.id) }
-                current = tree.rename(current.id, name)
+                current = rename(current, folder, name)
                 if (current.name == name) return current
                 // Another device has the name since the listing was made.
-                current = tree.rename(current.id, tempName(name))
+                current = rename(current, folder, tempName(name))
                 folder.entries.clear()
                 tree.children(folder.id).filter { it.id != current.id }.associateByTo(folder.entries) { it.name }
                 if (!replace) throw AlreadyExistsException("There is already an object at $path.")
@@ -332,14 +352,15 @@ class TreeBackend(
         synchronized(folders) {
             if (nameOf(to) in target.entries) throw AlreadyExistsException("There is already an object at $to.")
             val source = folder(folderOf(from), fresh = false) ?: throw FileNotFoundException(from)
-            var current = if (source.id == target.id) node else tree.move(node.id, source.id, target.id)
+            var current = if (source.id == target.id) node else move(node, source, target)
             try {
-                current = tree.rename(current.id, nameOf(to))
+                current = rename(current, target, nameOf(to))
                 if (current.name != nameOf(to)) throw AlreadyExistsException("There is already an object at $to.")
             } catch (error: Throwable) {
                 // Back to where it was. This is someone's only copy, not one of ours to throw away.
-                current = tree.rename(current.id, node.name)
-                if (source.id != target.id) tree.move(current.id, target.id, source.id)
+                source.entries.remove(nameOf(from))
+                current = rename(current, target, node.name)
+                if (source.id != target.id) move(current, target, source)
                 refresh()
                 throw error
             }
@@ -407,6 +428,27 @@ class TreeBackend(
         true
     }
 
+    // ── trying a place out ───────────────────────────────────────────────────
+
+    /**
+     * Make sure that this place can hold a vault, before one is put there. Some providers let an app make files and not
+     * rename them, and that would show halfway through the first one.
+     */
+    fun tryOut() {
+        val test = byteArrayOf(1, 2, 3)
+        try {
+            put(TEST_NAME, ByteArrayInputStream(test), test.size.toLong(), replace = true)
+            if (!get(TEST_NAME).contentEquals(test)) throw StorageException("What was written is not what is there.")
+            delete(TEST_NAME)
+        } catch (error: StorageGoneException) {
+            throw error
+        } catch (error: ObscuraException) {
+            throw StorageException("This place does not let Obscura do everything a vault needs. Choose another folder.", error)
+        } catch (error: IOException) {
+            throw StorageException("This place does not let Obscura do everything a vault needs. Choose another folder.", error)
+        }
+    }
+
     // ── what was left unfinished ─────────────────────────────────────────────
 
     /** Delete what writes that never ended have left behind. Only what was last touched before [before], in epoch milliseconds. */
@@ -423,6 +465,7 @@ class TreeBackend(
 
     private companion object {
         const val TEMP_SUFFIX = ".tmp"
+        const val TEST_NAME = "obscura-test$TEMP_SUFFIX"
         const val COPY_BUFFER = 1 shl 18
 
         /** Longer names are cut without a word, and the longest object names come close to that. */

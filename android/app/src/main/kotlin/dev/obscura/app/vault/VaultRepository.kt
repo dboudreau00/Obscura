@@ -99,8 +99,9 @@ class VaultRepository private constructor(private val context: Context) {
 
     /** The same for a place that was just chosen. Fails when a vault could not live there. */
     suspend fun lookAt(home: Home): VaultStatus = io {
-        if (home is Home.Folder) PickedFolder(context, home.tree.toUri()).tryOut()
-        ObscuraVault.inspect(backend(home))
+        val place = backend(home)
+        (place as? TreeBackend)?.tryOut()
+        ObscuraVault.inspect(place)
     }
 
     /** See what other devices have done since the last time. */

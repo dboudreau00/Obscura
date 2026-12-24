@@ -90,8 +90,8 @@ fun ObscuraApp(model: AppModel) {
     val savePicker = rememberLauncherForActivityResult(CreateFile(), model::saveTo)
     fun save(what: Saving, type: String) = model.askWhereToSave(what) { savePicker.launch(CreateFile.Wanted(what.name, type)) }
 
-    val homePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree(), model::useFolder)
-    val movePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree(), model::moveToFolder)
+    val homePicker = rememberLauncherForActivityResult(PickFolder(), model::useFolder)
+    val movePicker = rememberLauncherForActivityResult(PickFolder(), model::moveToFolder)
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), model::addFiles)
     val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), model::pickedKeyBackup)
 

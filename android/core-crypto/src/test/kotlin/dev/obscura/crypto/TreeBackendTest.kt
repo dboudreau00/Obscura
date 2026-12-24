@@ -5,20 +5,24 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 
 @RunWith(Parameterized::class)
-class TreeBackendTest(numbers: Boolean) {
+class TreeBackendTest(private val kind: Kind) {
+    enum class Kind { IDS_ARE_PATHS, IDS_ARE_NUMBERS, ANDROID_9 }
+
     companion object {
         @JvmStatic
-        @Parameterized.Parameters(name = "ids are numbers: {0}")
-        fun kinds() = listOf(false, true)
+        @Parameterized.Parameters(name = "{0}")
+        fun kinds() = Kind.entries
     }
 
-    private val tree = FakeTree(numbers)
+    private val tree = FakeTree(numbers = kind == Kind.IDS_ARE_NUMBERS, lies = kind == Kind.ANDROID_9)
     private val backend = TreeBackend(tree, "Vault")
 
     /** The app after a restart, or another device with the same folder. */
@@ -322,7 +326,20 @@ class TreeBackendTest(numbers: Boolean) {
     }
 
     @Test
+    fun `a place that cannot rename is refused before a vault is put there`() {
+        backend.tryOut()
+        assertEquals("nothing is left behind", emptyList<String>(), tree.names())
+        tree.before = { call, _ -> if (call == "rename") throw IOException("Not here") }
+        failsWith<StorageException>("no renaming", "Choose another folder") { other().tryOut() }
+        tree.before = { _, _ -> }
+        tree.isGone = true
+        failsWith<StorageGoneException>("no folder", "Vault") { other().tryOut() }
+    }
+
+    @Test
     fun `a thousand files do not mean a thousand listings`() {
+        // It has to look after each file. That is the price for not believing it.
+        assumeTrue(kind != Kind.ANDROID_9)
         val vault = newVault(backend)
         vault.write("Camera Roll/2026/12/first.jpg", "x")
         tree.calls.clear()

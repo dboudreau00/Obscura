@@ -3,6 +3,7 @@ package dev.obscura.app.vault
 import android.content.Context
 import android.database.Cursor
 import android.net.Uri
+import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
@@ -121,25 +122,6 @@ class PickedFolder(context: Context, private val tree: Uri) : DocumentTree {
         }
     }
 
-    /**
-     * Make sure that this place can hold a vault, before one is put there: some providers let an app make files and not
-     * rename them, and that would show halfway through the first one.
-     */
-    fun tryOut() {
-        val root = root() ?: throw FileNotFoundException("$tree")
-        val first = create(root.id, "obscura-test.tmp", isFolder = false)
-        var current = first
-        try {
-            write(first.id) { it.write(TEST) }
-            current = rename(first.id, "obscura-test-2.tmp")
-            if (!read(current.id).use { it.readBytes() }.contentEquals(TEST)) throw IOException("What was written is not what is there.")
-        } catch (error: IOException) {
-            throw StorageException("This place does not let Obscura do everything a vault needs. Choose another folder.", error)
-        } finally {
-            delete(current.id)
-        }
-    }
-
     companion object {
         /**
          * Whether [document] lies in the picked folder. Known only where the two come from the same provider and that
@@ -154,12 +136,15 @@ class PickedFolder(context: Context, private val tree: Uri) : DocumentTree {
         private val COLUMNS = arrayOf(
             Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED,
         )
-        private val TEST = byteArrayOf(1, 2, 3)
 
         /** What to call the folder in the app: its path where the provider has one, such as `Documents/Obscura`. */
         fun nameOf(context: Context, tree: Uri): String {
             val id = DocumentsContract.getTreeDocumentId(tree)
-            if (tree.authority == "com.android.externalstorage.documents") return id.substringAfter(':').ifEmpty { id }
+            if (tree.authority == "com.android.externalstorage.documents") {
+                // Up to Android 9 the documents have a root of their own.
+                val path = if (id.startsWith("home:")) "${Environment.DIRECTORY_DOCUMENTS}/${id.substringAfter(':')}" else id.substringAfter(':')
+                return path.removeSuffix("/").ifEmpty { id }
+            }
             return PickedFolder(context, tree).root()?.name ?: id
         }
     }

@@ -26,6 +26,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,8 +74,12 @@ fun RecoveryPhraseScreen(
         if (asked.all(::isRight)) onDone()
     }
 
+    // The button is at the end of the words. The questions after it begin at the top, and on a small screen out of sight.
+    val scroll = rememberScrollState()
+    LaunchedEffect(confirming) { scroll.scrollTo(0) }
+
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(20.dp),
+        modifier.fillMaxSize().verticalScroll(scroll).imePadding().padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

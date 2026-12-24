@@ -630,6 +630,14 @@ object ObscuraCrypto {
         throw FormatException("There is no free name left for $wanted.")
     }
 
+    /** Whether [name] is [wanted] or what a name clash made of it, such as `IMG_0001 (2).jpg`. */
+    internal fun isVariant(name: String, wanted: String): Boolean {
+        if (name == wanted) return true
+        val dot = wanted.lastIndexOf('.').takeIf { it > 0 } ?: wanted.length
+        return name.startsWith(wanted.take(dot)) && name.endsWith(wanted.drop(dot)) &&
+            Regex(""" \(\d+\)""").matches(name.substring(dot, maxOf(dot, name.length - (wanted.length - dot))))
+    }
+
     fun encryptName(key: MasterKey, dirId: String, name: String, isDirectory: Boolean = false): String {
         assertUsableName(name)
 

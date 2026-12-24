@@ -149,7 +149,7 @@ object CameraRoll {
         // In the vault already, when the app was stopped between storing an item and noting it down, was installed
         // anew, or kept no list at all, like version 0.5. When it is stored once more for its location, that can be
         // the only difference and lie anywhere in the file, so then all of it is compared.
-        val variants = names.filterKeys { isVariant(it, item.name) }
+        val variants = names.filterKeys { ObscuraCrypto.isVariant(it, item.name) }
         val size = if (variants.isEmpty()) -1 else opened(item, source) { it.size }
         val alike = variants.filterValues { it == size }.keys
         val isThere = alike.any { isSame(vault, "$folder/$it", item, source, all = repeat) }
@@ -166,14 +166,6 @@ object CameraRoll {
         }
         names[path.first.substringAfterLast('/')] = path.second
         ledger.recordStored(item.key, withLocation)
-    }
-
-    /** Whether [name] is [wanted] or what a name clash made of it, such as `IMG_0001 (2).jpg`. */
-    private fun isVariant(name: String, wanted: String): Boolean {
-        if (name == wanted) return true
-        val dot = wanted.lastIndexOf('.').takeIf { it > 0 } ?: wanted.length
-        return name.startsWith(wanted.take(dot)) && name.endsWith(wanted.drop(dot)) &&
-            Regex(""" \(\d+\)""").matches(name.substring(dot, maxOf(dot, name.length - (wanted.length - dot))))
     }
 
     private fun isSame(vault: ObscuraVault, path: String, item: MediaItem, source: MediaSource, all: Boolean): Boolean =
