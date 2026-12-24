@@ -101,4 +101,4 @@ const refused = await Vault.unlockWithPassword(backend, FIRST_PASSWORD).then(
   (error: unknown) => error instanceof UnlockError,
 );
 check("the first password no longer opens it", refused, true);
-console.log("  PASS  wrote, trashed, re-sealed and changed the password");
+console.log("  PASS  wrote, trashed, re-sealed and replaced the first way in");
