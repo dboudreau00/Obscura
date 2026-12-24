@@ -94,11 +94,8 @@ fun RecoveryPhraseScreen(
             )
         }
         Muted(
-            if (phrase.replaces) {
-                "Nobody has confirmed the last one. Write these 24 words down, in order. They open the vault if you forget the password."
-            } else {
-                "Write these 24 words down, in order. They open the vault if you forget the password, and they are shown only now."
-            },
+            "Write these 24 words down, in order. They open the vault if you forget the password, and they are shown only now." +
+                if (phrase.replaces) " The old phrase works until you have confirmed them." else "",
         )
 
         AnimatedContent(confirming, transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) }, label = "stage") { quiz ->

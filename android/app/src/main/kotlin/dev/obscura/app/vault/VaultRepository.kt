@@ -7,6 +7,7 @@ import androidx.core.net.toUri
 import dev.obscura.app.quietly
 import dev.obscura.crypto.FileSystemBackend
 import dev.obscura.crypto.Keyring
+import dev.obscura.crypto.NotEnoughMemoryException
 import dev.obscura.crypto.ObscuraException
 import dev.obscura.crypto.ObscuraVault
 import dev.obscura.crypto.RecoveryPhrase
@@ -19,6 +20,7 @@ import dev.obscura.crypto.VaultExporter
 import dev.obscura.crypto.VaultLockedException
 import dev.obscura.crypto.VaultManifest
 import dev.obscura.crypto.VaultStatus
+import dev.obscura.crypto.WrongPasswordException
 import dev.obscura.crypto.ZeroKeyRescue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -173,6 +175,38 @@ class VaultRepository private constructor(private val context: Context) {
                 keep(opened)
             }
             opened != null
+        }
+    }
+
+    /** Put the manifest from a key backup back and open the vault with it. False when the password or phrase is wrong. */
+    suspend fun restore(backup: String, passphrase: String, password: String, words: String): Boolean = io {
+        val opened = if (words.isBlank()) {
+            ObscuraVault.restoreWithPassword(backend(), VaultExporter.openKeyBackup(backup, passphrase), password)
+        } else {
+            withSecret(words) { ObscuraVault.restoreWithRecovery(backend(), VaultExporter.openKeyBackup(backup, passphrase, it), it) }
+        }
+        if (opened != null) {
+            if (words.isNotBlank()) settings.phraseConfirmed(opened.vaultId)
+            keep(opened)
+        }
+        opened != null
+    }
+
+    /**
+     * Replace the password. As costly as on a computer where the phone has the memory for it, because the same vault may
+     * be opened there, and never cheaper than what a phone uses for a new vault.
+     */
+    suspend fun changePassword(current: String, next: String) {
+        try {
+            try {
+                use { Keyring.changePassword(it, current, next, ObscuraVault.Argon2Profile.DEFAULT) }
+            } catch (_: NotEnoughMemoryException) {
+                use { Keyring.changePassword(it, current, next, ObscuraVault.Argon2Profile.MOBILE) }
+            }
+            throttle.recordSuccess()
+        } catch (error: WrongPasswordException) {
+            throttle.recordFailure()
+            throw error
         }
     }
 

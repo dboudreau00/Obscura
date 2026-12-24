@@ -1,9 +1,7 @@
 package dev.obscura.app.ui
 
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -14,7 +12,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -44,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -51,13 +50,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.obscura.app.AppModel
 import dev.obscura.app.AppModel.Saving
+import dev.obscura.app.Kind
 import dev.obscura.crypto.VaultState
 import kotlinx.coroutines.delay
 
 /** The places in the app. Derived from what is the case and never stored, so the two cannot disagree. */
-private enum class Place { CHOOSE_HOME, STARTING, GONE, CREATE, UNLOCK, UNUSABLE, PHRASE, OPEN }
+private enum class Place { CHOOSE_HOME, STARTING, GONE, RESTORE, CREATE, UNLOCK, UNUSABLE, PHRASE, OPEN }
 
-enum class Section(val label: String) { Files("Files"), Backup("Backup"), Settings("Settings") }
+enum class Section(val label: String, val icon: ImageVector) {
+    Files("Files", SectionIcons.files),
+    Backup("Backup", SectionIcons.backup),
+    Trash("Trash", SectionIcons.trash),
+    Settings("Settings", SectionIcons.settings),
+}
 
 @Composable
 fun ObscuraApp(model: AppModel) {
@@ -72,6 +77,7 @@ fun ObscuraApp(model: AppModel) {
         !locked -> Place.OPEN
         home == null || model.isChoosingHome -> Place.CHOOSE_HOME
         model.gone != null -> Place.GONE
+        model.isRestoring -> Place.RESTORE
         else -> when (model.found?.state) {
             null -> Place.STARTING
             VaultState.NONE -> Place.CREATE
@@ -81,26 +87,28 @@ fun ObscuraApp(model: AppModel) {
     }
 
     val savePicker = rememberLauncherForActivityResult(CreateFile(), model::saveTo)
-    fun save(what: Saving, type: String) {
-        model.aboutToSave(what)
-        savePicker.launch(CreateFile.Wanted(what.name, type))
-    }
-
-    fun pick(picker: ActivityResultLauncher<Uri?>) {
-        model.aboutToPickFolder()
-        picker.launch(null)
-    }
+    fun save(what: Saving, type: String) = model.askWhereToSave(what) { savePicker.launch(CreateFile.Wanted(what.name, type)) }
 
     val homePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree(), model::useFolder)
     val movePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree(), model::moveToFolder)
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), model::addFiles)
+    val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), model::pickedKeyBackup)
+
     // The screen going dark locks the vault. So it stays on while words are copied from it, and for as long as someone
     // watches something that needs the vault open.
     KeepScreenOn(place == Place.PHRASE || model.work != null || (section == Section.Backup && place == Place.OPEN && backup.running != null))
 
     BackHandler(enabled = place == Place.PHRASE) { model.say("Write the words down first. They are shown only now.") }
-    BackHandler(enabled = place == Place.CHOOSE_HOME && home != null) { model.isChoosingHome = false }
-    BackHandler(enabled = place == Place.OPEN && (section != Section.Files || model.path.isNotEmpty())) {
+    BackHandler(enabled = place == Place.CHOOSE_HOME && home != null) { model.chooseHome(false) }
+    BackHandler(enabled = place == Place.RESTORE) { model.restoring(false) }
+    BackHandler(enabled = place == Place.OPEN && (section != Section.Files || model.path.isNotEmpty() || model.searched != null)) {
         if (section != Section.Files) section = Section.Files else model.goUp()
+    }
+
+    val viewed = model.viewed
+    if (viewed != null && place == Place.OPEN) {
+        ViewerScreen(model, viewed, onSave = { row -> save(Saving.Copy(row), Kind.typeOf(row.entry.name)) })
+        return
     }
 
     Frame(
@@ -117,22 +125,35 @@ fun ObscuraApp(model: AppModel) {
             modifier = modifier,
         ) { (shown, tab) ->
             when (shown) {
-                Place.CHOOSE_HOME -> StorageSetupScreen(onUsePhone = model::keepOnPhone, onPickFolder = { pick(homePicker) })
-                Place.GONE -> GoneScreen(model, onPickFolder = { pick(homePicker) })
+                Place.CHOOSE_HOME -> StorageSetupScreen(onUsePhone = model::keepOnPhone, onPickFolder = { model.ask { homePicker.launch(null) } })
+                Place.GONE -> GoneScreen(model, onPickFolder = { model.ask { homePicker.launch(null) } })
                 Place.STARTING -> SplashScreen()
                 Place.CREATE -> CreateScreen(model)
                 Place.UNLOCK -> UnlockScreen(model)
+                Place.RESTORE -> RestoreScreen(model, onPick = { model.ask { backupPicker.launch(arrayOf("*/*")) } })
                 Place.UNUSABLE -> UnusableScreen(model)
                 // The last frame of a page on its way out is drawn after the words are gone.
-                Place.PHRASE -> phrase?.let { RecoveryPhraseScreen(it, onNotify = { text -> model.say(text) }, onDone = model::phraseWrittenDown) }
+                Place.PHRASE -> phrase?.let {
+                    RecoveryPhraseScreen(
+                        it,
+                        onNotify = { text -> model.say(text) },
+                        onDone = model::phraseWrittenDown,
+                        onKeepOld = model.repository::dropPhrase.takeIf { _ -> it.replaces },
+                    )
+                }
                 Place.OPEN -> when (tab) {
-                    Section.Files -> FilesScreen(model, onExport = { save(model.newExport(), "application/zip") })
+                    Section.Files -> FilesScreen(
+                        model,
+                        onAdd = { model.ask { filePicker.launch(arrayOf("*/*")) } },
+                        onSave = { row -> save(Saving.Copy(row), Kind.typeOf(row.entry.name)) },
+                    )
+                    Section.Trash -> TrashScreen(model)
                     Section.Backup -> BackupScreen(model, backup)
                     Section.Settings -> SettingsScreen(
                         model,
                         onExport = { save(model.newExport(), "application/zip") },
                         onKeyBackup = { seal -> save(Saving.KeyBackup(seal), "application/json") },
-                        onMove = { pick(movePicker) },
+                        onMove = { model.ask { movePicker.launch(null) } },
                     )
                 }
             }
@@ -141,7 +162,7 @@ fun ObscuraApp(model: AppModel) {
 }
 
 @Composable
-private fun KeepScreenOn(on: Boolean) {
+fun KeepScreenOn(on: Boolean) {
     val view = LocalView.current
     DisposableEffect(on) {
         view.keepScreenOn = on
@@ -187,21 +208,16 @@ private fun Frame(
 private fun Sections(current: Section, onSection: (Section) -> Unit) {
     NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
         Section.entries.forEach { item ->
-            val selected = item == current
             NavigationBarItem(
-                selected = selected,
+                selected = item == current,
                 onClick = { onSection(item) },
-                icon = {
-                    Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-                        LockGlyph(
-                            size = if (selected) 20.dp else 17.dp,
-                            tint = if (selected) Gold.bright else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
+                // The label next to it says what it is.
+                icon = { Icon(item.icon, contentDescription = null) },
                 label = { Text(item.label) },
                 colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = Gold.bright,
                     selectedTextColor = Gold.bright,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     indicatorColor = Gold.veil,
                 ),
@@ -212,7 +228,7 @@ private fun Sections(current: Section, onSection: (Section) -> Unit) {
 
 /** What happened, and what to do about it. It stays until it is closed: a sentence that matters needs more than four seconds. */
 @Composable
-private fun NoticeCard(notice: AppModel.Notice?, onClose: () -> Unit) {
+fun NoticeCard(notice: AppModel.Notice?, onClose: () -> Unit) {
     AnimatedVisibility(visible = notice != null) {
         // Kept while it fades out.
         val shown = remember { mutableStateOf(notice) }.also { if (notice != null) it.value = notice }.value ?: return@AnimatedVisibility
@@ -234,7 +250,7 @@ private fun NoticeCard(notice: AppModel.Notice?, onClose: () -> Unit) {
 }
 
 @Composable
-private fun WorkBar(work: AppModel.Work?, modifier: Modifier) {
+fun WorkBar(work: AppModel.Work?, modifier: Modifier) {
     // Most things are over before anyone could read what they were called.
     var takesLong by remember(work) { mutableStateOf(false) }
     LaunchedEffect(work) {

@@ -5,7 +5,6 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.security.MessageDigest
 
 /**
  * A folder the person picked, as Android's storage access framework hands it out.

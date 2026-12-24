@@ -1,6 +1,7 @@
 package dev.obscura.app
 
 import android.app.Application
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -18,14 +19,23 @@ import dev.obscura.app.vault.Home
 import dev.obscura.app.vault.PickedFolder
 import dev.obscura.app.vault.VaultRepository
 import dev.obscura.app.vault.VaultRepository.Seal
+import dev.obscura.crypto.AlreadyExistsException
 import dev.obscura.crypto.Failure
+import dev.obscura.crypto.IfExists
+import dev.obscura.crypto.IntegrityException
 import dev.obscura.crypto.ManifestMissingException
+import dev.obscura.crypto.NaturalOrder
+import dev.obscura.crypto.ObscuraException
 import dev.obscura.crypto.ObscuraVault
 import dev.obscura.crypto.StorageGoneException
+import dev.obscura.crypto.Trash
+import dev.obscura.crypto.TrashItem
 import dev.obscura.crypto.VaultExistsException
+import dev.obscura.crypto.VaultExporter
 import dev.obscura.crypto.VaultLockedException
 import dev.obscura.crypto.VaultState
 import dev.obscura.crypto.VaultStatus
+import dev.obscura.crypto.WrongPasswordException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -33,10 +43,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.OutputStream
 import java.time.LocalDate
+import kotlin.coroutines.resume
 
 /**
  * What the screens show, and what happens on a tap.
@@ -77,14 +89,21 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
     var work by mutableStateOf<Work?>(null)
         private set
 
-    /** What happened, and what to do about it. Stays until it is closed or something else happens. */
-    class Notice(val text: String, val isBad: Boolean, val action: String? = null, val act: () -> Unit = {})
+    /**
+     * What happened, and what to do about it. Stays until it is closed or something else happens.
+     *
+     * It can name files, so a lock hides it until the vault is open again, unless it [isAboutLock].
+     */
+    class Notice(val text: String, val isBad: Boolean, val action: String?, val isAboutLock: Boolean, val act: () -> Unit)
 
     var notice by mutableStateOf<Notice?>(null)
         private set
 
-    fun say(text: String, isBad: Boolean = false, action: String? = null, act: () -> Unit = {}) {
-        notice = Notice(text, isBad, action, act)
+    /** What a lock has hidden, and of which vault. An export can end with files missing while nobody is looking. */
+    private var hidden: Pair<String?, Notice>? = null
+
+    fun say(text: String, isBad: Boolean = false, action: String? = null, isAboutLock: Boolean = false, act: () -> Unit = {}) {
+        notice = Notice(text, isBad, action, isAboutLock, act)
     }
 
     fun closeNotice() {
@@ -101,14 +120,15 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Stopped) {
+                // Part of it is done, and the list has to show that part.
+                if (searched == null && repository.current() != null) quietly { load(path) }
                 say("Stopped.")
             } catch (_: VaultLockedException) {
-                say("The vault was locked. What was not finished by then was not saved.", isBad = true)
+                say("The vault was locked. What was not finished by then was not saved.", isBad = true, isAboutLock = true)
             } catch (error: StorageGoneException) {
-                // Nothing in this vault can work now, and leaving its files on the screen would suggest otherwise.
-                goneSince(error)
+                lockBecauseOf(error)
             } catch (error: ManifestMissingException) {
-                goneSince(error)
+                lockBecauseOf(error)
             } catch (error: Exception) {
                 say(explain(error), isBad = true)
             } finally {
@@ -152,31 +172,58 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
             try {
                 found = repository.look()
                 gone = null
+                // Back already. Then nothing on the screen would say why the vault is locked.
+                if (found?.state == VaultState.READY) lockedBy?.let { say(explain(it), isBad = true, isAboutLock = true) }
             } catch (error: Exception) {
                 gone = explain(error)
             }
+            lockedBy = null
         }
     }
 
-    private fun goneSince(error: Exception) {
+    private var lockedBy: Exception? = null
+
+    /** Nothing in this vault can work now, and leaving its files on the screen would suggest otherwise. */
+    private fun lockBecauseOf(error: Exception) {
+        lockedBy = error
         repository.lock()
-        say(explain(error), isBad = true)
     }
 
     // ── where the vault is ───────────────────────────────────────────────────
 
     /** Someone wants another place than the one that is set. */
     var isChoosingHome by mutableStateOf(false)
+        private set
+
+    fun chooseHome(choosing: Boolean) {
+        problem = null
+        isChoosingHome = choosing
+    }
 
     fun keepOnPhone() {
         settings.setHome(Home.Phone)
-        isChoosingHome = false
+        chooseHome(false)
         found = null
         look()
     }
 
-    /** Call before the system's folder dialog opens, and one of the two below with its answer. */
-    fun aboutToPickFolder() = autoLock.goingOut()
+    /**
+     * Open one of the system's dialogs with [open]. Its answer has to come to one of the functions here that take one,
+     * because until then the app is not locked for being in the background.
+     *
+     * Not while something is running. Its answer could not be acted on.
+     */
+    fun ask(open: () -> Unit) {
+        if (work != null) return
+        autoLock.goingOut()
+        try {
+            open()
+        } catch (_: ActivityNotFoundException) {
+            autoLock.cameBack()
+            saving = null
+            say("This phone has no app for choosing files.", isBad = true)
+        }
+    }
 
     /** Take over a folder for good. Without this the leave to use it ends with the app. */
     private fun take(uri: Uri): Home.Folder {
@@ -192,7 +239,7 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
             val folder = withContext(Dispatchers.IO) { take(uri) }
             val status = repository.lookAt(folder)
             settings.setHome(folder)
-            isChoosingHome = false
+            chooseHome(false)
             gone = null
             found = status
         }
@@ -261,49 +308,328 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
     private suspend fun enter() {
         problem = null
         load("")
+        hidden?.let { (vault, before) -> if (vault == settings.vaultId) notice = before }
+        hidden = null
     }
 
     private fun forgetWhatWasOpen() {
         path = ""
         rows = emptyList()
         unreadable = emptyList()
+        searched = null
+        trash = null
+        viewed = null
         saving = null
+        problem = null
+        notice?.takeIf { !it.isAboutLock }?.let {
+            hidden = settings.vaultId to it
+            notice = null
+        }
+        // Whoever asked still waits for an answer, and finds out right after it that the vault is locked.
+        clash?.answer?.invoke(Clash.SKIP, false)
         look()
     }
 
     // ── recovery phrase ──────────────────────────────────────────────────────
 
     fun phraseWrittenDown() = run("Saving") {
+        val replaced = repository.phrase.value?.replaces == true
         repository.confirmPhrase()
+        if (replaced) say("The new recovery phrase is set. The old one no longer opens this vault.")
+    }
+
+    fun changePassword(current: String, next: String, again: String, onDone: () -> Unit) {
+        val wait = repository.throttle.remainingMs
+        problem = when {
+            wait > 0 -> "Too many wrong passwords. Wait ${(wait + 999) / 1000} s and try again."
+            current.isEmpty() -> "Type the current password."
+            next.length < MIN_PASSWORD -> "Use at least $MIN_PASSWORD characters."
+            next != again -> "The two new passwords are not the same."
+            else -> null
+        }
+        if (problem != null) return
+        run("Changing the password") {
+            try {
+                repository.changePassword(current, next)
+            } catch (error: WrongPasswordException) {
+                problem = explain(error)
+                return@run
+            }
+            onDone()
+            say("The password is changed. A key backup made before still opens with the old one, so make a new backup.")
+        }
+    }
+
+    // ── restoring the manifest ───────────────────────────────────────────────
+
+    /** A key backup that was picked: what it is called, what is in it, and what opens it. */
+    class KeyBackup(val name: String, val text: String, val protection: VaultExporter.Protection)
+
+    var isRestoring by mutableStateOf(false)
+        private set
+
+    fun restoring(on: Boolean) {
+        problem = null
+        isRestoring = on
+        if (!on) keyBackup = null
+    }
+
+    var keyBackup by mutableStateOf<KeyBackup?>(null)
+        private set
+
+    fun pickedKeyBackup(uri: Uri?) {
+        autoLock.cameBack()
+        if (uri == null) return
+        run("Reading the key backup") {
+            keyBackup = withContext(Dispatchers.IO) {
+                val file = IncomingFile.look(app, uri)
+                if (file.size > LARGEST_KEY_BACKUP) throw ObscuraException("This file is not an Obscura key backup.")
+                val text = file.open(app).use { String(it.readBytes()) }
+                KeyBackup(file.name, text, VaultExporter.protectionOf(text))
+            }
+        }
+    }
+
+    /** Put the manifest from the key backup back and open the vault with it. */
+    fun restoreVault(passphrase: String, password: String, words: String) {
+        val backup = keyBackup ?: return
+        run("Restoring") {
+            if (!repository.restore(backup.text, passphrase, password, words)) {
+                problem = if (words.isBlank()) "Wrong password. Nothing was changed." else "This phrase is not the one in the key backup. Nothing was changed."
+                return@run
+            }
+            restoring(false)
+            enter()
+            say("The vault is restored. Its password and phrase are the ones from the day of the key backup.")
+        }
     }
 
     // ── files ────────────────────────────────────────────────────────────────
 
+    /** One line of the list, and where it is in the vault. */
+    data class Row(val entry: ObscuraVault.Entry, val path: String) {
+        val folder get() = path.substringBeforeLast('/', "")
+        val kind = if (entry.isDirectory) Kind.FOLDER else Kind.of(entry.name)
+    }
+
     var path by mutableStateOf("")
         private set
-    var rows by mutableStateOf(emptyList<ObscuraVault.Entry>())
+    var rows by mutableStateOf(emptyList<Row>())
         private set
 
     /** Entries of the open folder whose names could not be read, as they are called in storage. */
     var unreadable by mutableStateOf(emptyList<String>())
         private set
 
+    /** What was searched for, or null while a folder is shown. */
+    var searched by mutableStateOf<String?>(null)
+        private set
+
     fun open(folder: String) = run("Opening the folder") { load(folder) }
 
-    fun goUp() = open(path.substringBeforeLast('/', ""))
+    fun goUp() = open(if (searched != null) path else path.substringBeforeLast('/', ""))
 
-    fun refresh() = open(path)
+    /** Look again, also at what other devices have put into the folder. */
+    fun refresh() {
+        repository.refresh()
+        open(path)
+    }
 
     /** Read the open folder again without a word. If that fails, the next tap says why. */
     private suspend fun reload() {
-        if (work == null && repository.current() != null) quietly { load(path) }
+        if (work == null && searched == null && repository.current() != null) quietly { load(path) }
     }
 
     private suspend fun load(folder: String) {
         val listing = repository.use { it.listDetailed(folder) }
         path = folder
-        rows = listing.entries.filter { folder.isNotEmpty() || it.name != ObscuraVault.INTERNAL_FOLDER }
+        searched = null
+        rows = listing.entries.filter { folder.isNotEmpty() || it.name != ObscuraVault.INTERNAL_FOLDER }.map { Row(it, join(folder, it.name)) }.sortedWith(ORDER)
         unreadable = listing.unreadable
+    }
+
+    fun search(text: String) {
+        val wanted = text.trim()
+        if (wanted.isNotEmpty()) run("Searching", canStop = true) { find(wanted, it) }
+    }
+
+    private suspend fun find(wanted: String, work: Work) {
+        val found = mutableListOf<Row>()
+        repository.use { vault ->
+            fun walk(folder: String) {
+                work.next("${found.size} found")
+                val entries = try {
+                    vault.list(folder)
+                } catch (_: IntegrityException) {
+                    // One damaged folder does not end the search. Opening it says what is wrong with it.
+                    return
+                }
+                for (entry in entries) {
+                    if (folder.isEmpty() && entry.name == ObscuraVault.INTERNAL_FOLDER) continue
+                    val row = Row(entry, join(folder, entry.name))
+                    if (entry.name.contains(wanted, ignoreCase = true)) found += row
+                    if (entry.isDirectory) walk(row.path)
+                }
+            }
+            walk("")
+        }
+        searched = wanted
+        rows = found.sortedWith(ORDER)
+        unreadable = emptyList()
+    }
+
+    /** Show what is there now: the same search again, or the open folder. */
+    private suspend fun showAgain(work: Work) = searched?.let { find(it, work) } ?: load(path)
+
+    // ── putting files in ─────────────────────────────────────────────────────
+
+    /** What to do with a file whose name is taken. */
+    enum class Clash { KEEP_BOTH, REPLACE, SKIP }
+
+    /** The question about a taken name, while it is open. */
+    class ClashQuestion(val name: String, val hasMore: Boolean, val answer: (Clash, forAll: Boolean) -> Unit)
+
+    var clash by mutableStateOf<ClashQuestion?>(null)
+        private set
+
+    /** Encrypt files into the open folder. One that cannot be read does not stop the others. */
+    fun addFiles(uris: List<Uri>) {
+        autoLock.cameBack()
+        if (uris.isEmpty()) return
+        val folder = path
+        run("Adding", canStop = true) { work ->
+            var added = 0
+            var forAll: Clash? = null
+            val failures = mutableListOf<Failure>()
+            for ((index, uri) in uris.withIndex()) {
+                var name = "$uri"
+                try {
+                    val file = withContext(Dispatchers.IO) { IncomingFile.look(app, uri) }.also { name = it.name }
+                    val target = join(folder, file.name)
+                    val answer = if (!repository.use { it.exists(target) }) Clash.KEEP_BOTH else forAll ?: ask(file.name, uris.size - index > 1) { forAll = it }
+                    if (answer == Clash.SKIP) continue
+                    repository.use { vault -> add(vault, file, target, answer == Clash.REPLACE, work, "${index + 1} of ${files(uris.size)}") }
+                    added++
+                } catch (error: Exception) {
+                    if (!isFileProblem(error)) throw error
+                    failures += Failure(name, explain(error))
+                }
+            }
+            load(folder)
+            report(added, "added", failures)
+        }
+    }
+
+    private fun add(vault: ObscuraVault, file: IncomingFile, target: String, replace: Boolean, work: Work, count: String) {
+        val stored = file.open(app).use { source ->
+            vault.writeFile(target, file.size, Metered(source) { done -> work.next(if (file.size > BIG) "$count, ${done * 100 / file.size} %" else count) }, IfExists.RENAME)
+        }
+        if (!replace) return
+        // The new one is in the vault before the old one leaves its place. Stopped at any point, both are there.
+        Trash.move(vault, target)
+        vault.moveFile(stored, target)
+    }
+
+    private suspend fun ask(name: String, hasMore: Boolean, keep: (Clash) -> Unit): Clash = try {
+        suspendCancellableCoroutine { waiting ->
+            clash = ClashQuestion(name, hasMore) { answer, forAll ->
+                if (forAll) keep(answer)
+                clash = null
+                waiting.resume(answer)
+            }
+        }
+    } finally {
+        clash = null
+    }
+
+    /** A problem with one file, after which the next one may still work. */
+    private fun isFileProblem(error: Exception) =
+        error !is CancellationException && error !is Stopped && error !is VaultLockedException && error !is StorageGoneException && error !is ManifestMissingException
+
+    // ── changing things ──────────────────────────────────────────────────────
+
+    /** Give a folder or a file a name. [onProblem] gets what is wrong with it, and null once it is done. */
+    fun newFolder(name: String, onDone: (problem: String?) -> Unit) = named(name, onDone) { vault ->
+        if (rows.any { it.entry.isDirectory && it.entry.name == name }) throw AlreadyExistsException("There is already a folder called $name.")
+        vault.mkdirp(join(path, name))
+    }
+
+    fun rename(row: Row, name: String, onDone: (problem: String?) -> Unit) {
+        if (name == row.entry.name) return onDone(null)
+        named(name, onDone) { vault ->
+            if (row.entry.isDirectory) vault.renameFolder(row.path, join(row.folder, name)) else vault.moveFile(row.path, join(row.folder, name))
+        }
+    }
+
+    private fun named(name: String, onDone: (String?) -> Unit, act: (ObscuraVault) -> Unit) {
+        if ('/' in name) return onDone("A name cannot contain a slash.")
+        run("Saving") { work ->
+            try {
+                repository.use(act)
+            } catch (error: Exception) {
+                if (!isFileProblem(error)) throw error
+                onDone(explain(error))
+                return@run
+            }
+            onDone(null)
+            showAgain(work)
+        }
+    }
+
+    fun delete(row: Row) = run("Deleting", canStop = true) { work ->
+        val items = mutableListOf<TrashItem>()
+        val failures = mutableListOf<Failure>()
+        repository.use { vault ->
+            if (row.entry.isDirectory) {
+                val result = Trash.moveFolder(vault, row.path) { count -> work.next(files(count)) }
+                items += result.items
+                failures += result.failures
+            } else {
+                items += Trash.move(vault, row.path)
+            }
+        }
+        showAgain(work)
+        trash = null
+        report(items.size, "moved to the trash", failures, "Undo".takeIf { items.isNotEmpty() }) { restore(items) }
+    }
+
+    // ── trash ────────────────────────────────────────────────────────────────
+
+    /** What is in the trash, or null until someone has looked. */
+    var trash by mutableStateOf<List<TrashItem>?>(null)
+        private set
+
+    private suspend fun loadTrash() {
+        trash = repository.use { Trash.list(it) }
+    }
+
+    fun openTrash() = run("Opening the trash") { loadTrash() }
+
+    fun restore(items: List<TrashItem>) = run("Restoring", canStop = true) { work ->
+        val failures = eachItem(items, work) { vault, item -> Trash.restore(vault, item.id) }
+        loadTrash()
+        showAgain(work)
+        report(items.size - failures.size, "restored", failures)
+    }
+
+    /** Delete for good. The question was asked before. */
+    fun purge(items: List<TrashItem>) = run("Deleting for good", canStop = true) { work ->
+        val failures = eachItem(items, work) { vault, item -> Trash.purge(vault, item.id) }
+        loadTrash()
+        report(items.size - failures.size, "deleted for good", failures)
+    }
+
+    private suspend fun eachItem(items: List<TrashItem>, work: Work, act: (ObscuraVault, TrashItem) -> Unit): List<Failure> = repository.use { vault ->
+        items.withIndex().mapNotNull { (index, item) ->
+            work.next("${index + 1} of ${items.size}")
+            try {
+                act(vault, item)
+                null
+            } catch (error: Exception) {
+                if (!isFileProblem(error)) throw error
+                Failure(item.originalPath ?: item.id, explain(error))
+            }
+        }
     }
 
     // ── saving something outside the vault ───────────────────────────────────
@@ -319,6 +645,9 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
         val name: String
 
         class Export(override val name: String) : Saving
+        class Copy(val row: Row) : Saving {
+            override val name = row.entry.name
+        }
         class KeyBackup(val seal: Seal) : Saving {
             override val name = "obscura-key-backup.json"
         }
@@ -326,10 +655,11 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
 
     private var saving: Saving? = null
 
-    /** Remember what is about to be saved, and hold the lock off while the picker is open. */
-    fun aboutToSave(what: Saving) {
+    /** Remember what is about to be saved, and [ask] where. */
+    fun askWhereToSave(what: Saving, open: () -> Unit) {
+        if (work != null) return
         saving = what
-        autoLock.goingOut()
+        ask(open)
     }
 
     fun newExport() = Saving.Export("obscura-export-${LocalDate.now()}.zip")
@@ -342,7 +672,7 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
         if (what == null) {
             // The picker has made the file already.
             discard(uri)
-            say("Nothing was saved, because the vault was locked in the meantime. Unlock it and try again.", isBad = true)
+            say("Nothing was saved, because the vault was locked in the meantime. Unlock it and try again.", isBad = true, isAboutLock = true)
             return
         }
         val home = settings.home.value
@@ -351,8 +681,16 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
             say("That is inside the vault's own folder. What is saved there is not encrypted, and it goes wherever the vault goes. Choose another place.", isBad = true)
             return
         }
-        run("Saving", canStop = what is Saving.Export) { work ->
+        run("Saving", canStop = what !is Saving.KeyBackup) { work ->
             when (what) {
+                is Saving.Copy -> {
+                    val size = what.row.entry.size ?: 0
+                    write(uri) { out ->
+                        repository.use { vault -> vault.readTo(what.row.path, Metered(out) { done -> work.next(if (size > BIG) "${done * 100 / size} %" else "") }) }
+                    }
+                    say("Saved. This copy is not encrypted.")
+                }
+
                 is Saving.Export -> {
                     val summary = write(uri) { out -> repository.exportTo(out) { count -> work.next(files(count)) } }
                     report(summary.files, "exported", summary.failures)
@@ -381,15 +719,20 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
     }
 
     /** Say how it went. What did not work is named, up to a handful. */
-    private fun report(done: Int, verb: String, failures: List<Failure>) {
+    private fun report(done: Int, verb: String, failures: List<Failure>, action: String? = null, act: () -> Unit = {}) {
         val lines = mutableListOf("${files(done)} $verb.")
         if (failures.isNotEmpty()) {
             lines[0] += " ${failures.size} not $verb:"
             failures.take(5).mapTo(lines) { "${it.path.substringAfterLast('/')}: ${it.reason}" }
             if (failures.size > 5) lines += "and ${failures.size - 5} more."
         }
-        say(lines.joinToString("\n"), isBad = failures.isNotEmpty())
+        say(lines.joinToString("\n"), isBad = failures.isNotEmpty(), action, act = act)
     }
+
+    // ── looking at a file ────────────────────────────────────────────────────
+
+    /** The picture or video on the screen. */
+    var viewed by mutableStateOf<Row?>(null)
 
     // ── camera-roll backup ───────────────────────────────────────────────────
 
@@ -438,6 +781,15 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
         /** An empty folder, or one that an attempt that was cut off has begun to fill. */
         private val MOVABLE_INTO = setOf(VaultState.NONE, VaultState.MANIFEST_MISSING)
 
+        /** From here on a file takes long enough to say how far it is. */
+        private const val BIG = 20_000_000L
+        private const val LARGEST_KEY_BACKUP = 10_000_000L
+
+        /** Folders first, then by name, 2 before 10, capitals or not. */
+        private val ORDER = compareBy<Row> { !it.entry.isDirectory }.thenBy(NaturalOrder) { it.entry.name }.thenBy { it.path }
+
         fun files(count: Int): String = if (count == 1) "1 file" else "$count files"
+
+        private fun join(folder: String, name: String) = if (folder.isEmpty()) name else "$folder/$name"
     }
 }

@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.obscura.app.AppModel
+import dev.obscura.crypto.VaultExporter
 import dev.obscura.crypto.VaultState
 import kotlinx.coroutines.delay
 
@@ -100,7 +101,7 @@ fun CreateScreen(model: AppModel, modifier: Modifier = Modifier) {
 /** The way out of a wrong turn: another folder than the one with the vault, or the phone. */
 @Composable
 private fun AnotherPlace(model: AppModel) {
-    TextButton(onClick = { model.isChoosingHome = true }, enabled = model.work == null) { Text("Use another place") }
+    TextButton(onClick = { model.chooseHome(true) }, enabled = model.work == null) { Text("Use another place") }
 }
 
 /** The folder is not there, or may not be used any more. Says which one, and takes nothing else in its place. */
@@ -161,6 +162,7 @@ fun UnlockScreen(model: AppModel, modifier: Modifier = Modifier) {
                 Text(if (wait > 0) "Wait ${(wait + 999) / 1000} s" else "Unlock")
             }
         }
+        TextButton(onClick = { model.restoring(true) }, enabled = idle) { Text("Restore from a key backup") }
         AnotherPlace(model)
     }
 }
@@ -172,6 +174,54 @@ fun UnusableScreen(model: AppModel, modifier: Modifier = Modifier) {
     val title = if (found.state == VaultState.NEWER) "This vault needs a newer Obscura" else "This vault cannot be opened"
     LockedPage(LockState.Denied, title, modifier) {
         Explanation(found.problem?.message.orEmpty())
+        // A newer version's vault is not damaged, and an old manifest over it would do that.
+        if (found.state != VaultState.NEWER) {
+            Button(onClick = { model.restoring(true) }, modifier = Modifier.fillMaxWidth()) { Text("Restore from a key backup") }
+        }
         AnotherPlace(model)
+    }
+}
+
+/** Put a lost or damaged manifest back. Nothing in the folder changes before the vault has opened with it. */
+@Composable
+fun RestoreScreen(model: AppModel, onPick: () -> Unit, modifier: Modifier = Modifier) {
+    val backup = model.keyBackup
+    val passphrase = rememberSecret()
+    val password = rememberSecret()
+    var words by remember { mutableStateOf("") }
+    val check = remember(words) { PhraseCheck(words) }
+    val idle = model.work == null
+
+    LockedPage(stateOf(model), "Restore from a key backup", modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Muted(backup?.name ?: "A key backup is a small file that you saved from the settings.", Modifier.weight(1f))
+            InfoBubble(
+                title = "What a restore does",
+                label = "about restoring",
+                body = listOf(
+                    "A key backup holds the file that opens the vault. Obscura checks that it belongs to the encrypted files, opens the vault with it, " +
+                        "and only then puts it in place.",
+                    "If the password was changed after the backup was made, the old password works again and the newer one does not.",
+                ),
+            )
+        }
+        if (backup == null) {
+            Button(onClick = onPick, enabled = idle, modifier = Modifier.fillMaxWidth()) { Text("Choose the key backup") }
+        } else {
+            val byPhrase = backup.protection == VaultExporter.Protection.RECOVERY_PHRASE
+            if (backup.protection == VaultExporter.Protection.PASSPHRASE) {
+                SecretField(passphrase, "Passphrase of the key backup", enabled = idle, onTyped = model::typedAgain)
+            }
+            if (!byPhrase) SecretField(password, "Password of the vault", enabled = idle && words.isBlank(), isWrong = model.problem != null, onTyped = model::typedAgain)
+            PhraseField(words, { words = it; model.typedAgain() }, if (byPhrase) "Your 24 words" else "Or your 24 words", check, enabled = idle)
+            Problem(model.problem)
+            Button(
+                onClick = { model.restoreVault(passphrase.text.toString(), password.text.toString(), words) },
+                enabled = idle && if (words.isBlank()) !byPhrase && password.text.isNotEmpty() else check.isComplete,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Restore and unlock") }
+            TextButton(onClick = onPick, enabled = idle) { Text("Choose another file") }
+        }
+        TextButton(onClick = { model.restoring(false) }, enabled = idle) { Text("Back") }
     }
 }

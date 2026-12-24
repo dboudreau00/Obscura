@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -32,6 +34,7 @@ import dev.obscura.app.vault.VaultRepository.Seal
 @Composable
 fun SettingsScreen(model: AppModel, onExport: () -> Unit, onKeyBackup: (Seal) -> Unit, onMove: () -> Unit, modifier: Modifier = Modifier) {
     var sealing by remember { mutableStateOf(false) }
+    var renewing by remember { mutableStateOf(false) }
 
     Column(
         modifier.verticalScroll(rememberScrollState()).padding(16.dp),
@@ -40,6 +43,13 @@ fun SettingsScreen(model: AppModel, onExport: () -> Unit, onKeyBackup: (Seal) ->
         LockCard(model)
 
         HomeCard(model, onMove)
+        PasswordCard(model)
+
+        ObscuraCard {
+            SectionTitle("Recovery phrase")
+            Muted("The words cannot be shown again. If you do not have them any more, make new ones.")
+            OutlinedButton(onClick = { renewing = true }, modifier = Modifier.fillMaxWidth()) { Text("Make a new phrase") }
+        }
 
         ObscuraCard {
             SectionTitle(
@@ -60,6 +70,16 @@ fun SettingsScreen(model: AppModel, onExport: () -> Unit, onKeyBackup: (Seal) ->
         }
     }
 
+    if (renewing) {
+        ConfirmDialog(
+            title = "Make a new recovery phrase?",
+            text = "You get 24 new words to write down. Once you have confirmed them, the old phrase no longer opens this vault.",
+            confirm = "Make a new phrase",
+            keep = "Cancel",
+            onDismiss = { renewing = false },
+            onConfirm = model.repository::makePhrase,
+        )
+    }
     if (sealing) {
         SealDialog(onDismiss = { sealing = false }) { seal ->
             sealing = false
@@ -99,13 +119,44 @@ private fun HomeCard(model: AppModel, onMove: () -> Unit) {
         }
     }
     if (removing) {
-        AlertDialog(
-            onDismissRequest = { removing = false },
-            title = { Text("Remove the old copy?") },
-            text = { Text("The vault in the folder stays. Make sure that it opens there on your other devices first.") },
-            confirmButton = { TextButton(onClick = { removing = false; model.removeOldCopy() }) { Text("Remove") } },
-            dismissButton = { TextButton(onClick = { removing = false }) { Text("Keep") } },
+        ConfirmDialog(
+            title = "Remove the old copy?",
+            text = "The vault in the folder stays. Make sure that it opens there on your other devices first.",
+            confirm = "Remove",
+            onDismiss = { removing = false },
+            onConfirm = model::removeOldCopy,
         )
+    }
+}
+
+@Composable
+private fun PasswordCard(model: AppModel) {
+    val current = rememberSecret()
+    val next = rememberSecret()
+    val again = rememberSecret()
+    var isOpen by remember { mutableStateOf(false) }
+    fun change() = model.changePassword(current.text.toString(), next.text.toString(), again.text.toString()) {
+        listOf(current, next, again).forEach { it.clearText() }
+        isOpen = false
+    }
+    ObscuraCard {
+        SectionTitle(
+            "Password",
+            infoTitle = "What a new password does not do",
+            infoBody = listOf(
+                "It protects this vault from now on. Whoever copied the vault before can still open that copy with the old password.",
+                "If you think that has happened, make a new vault and move your files there.",
+            ),
+        )
+        if (!isOpen) {
+            OutlinedButton(onClick = { model.typedAgain(); isOpen = true }, modifier = Modifier.fillMaxWidth()) { Text("Change the password") }
+        } else {
+            SecretField(current, "Current password", isWrong = model.problem != null, onTyped = model::typedAgain)
+            SecretField(next, "New password", isWrong = model.problem != null, onTyped = model::typedAgain)
+            SecretField(again, "The new password again", isWrong = model.problem != null, onTyped = model::typedAgain, onDone = ::change)
+            Problem(model.problem)
+            Button(onClick = ::change, enabled = model.work == null, modifier = Modifier.fillMaxWidth()) { Text("Change the password") }
+        }
     }
 }
 

@@ -21,6 +21,7 @@ android {
         targetSdk = 37
         versionCode = 2
         versionName = "0.6.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     /**
@@ -124,4 +125,9 @@ dependencies {
     // device with no Play services these libraries are dead weight at best, and their presence is
     // exactly what someone auditing the APK would object to.
     "playImplementation"("com.google.android.gms:play-services-auth:22.0.0")
+
+    // Only for the journey on a device, src/androidTest.
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.4.1")
 }
