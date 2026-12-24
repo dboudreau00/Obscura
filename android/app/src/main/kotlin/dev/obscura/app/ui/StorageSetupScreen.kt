@@ -17,7 +17,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 /** Where should the vault live? The first thing asked, and again when someone wants another place. */
 @Composable
@@ -34,7 +33,7 @@ fun StorageSetupScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         LockMark(state = LockState.Locked, size = 84.dp, modifier = Modifier.padding(top = 8.dp))
-        Wordmark(21.sp)
+        Wordmark(21.dp)
         Text("Where should your vault live?", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp).semantics { heading() })
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Muted("Your files are encrypted on this phone before they are written anywhere.", Modifier.weight(1f))

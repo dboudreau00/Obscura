@@ -230,6 +230,7 @@ fun runVectors(vectorDir: File): Int {
     )
     checkTrue("wordlist has 2048 words", RecoveryPhrase.words.size == 2048)
     checkTrue("word count", RecoveryPhrase.WORD_COUNT == mnemonic.getInt("wordCount"))
+        checkTrue("no word is longer than the pages have room for", RecoveryPhrase.words.maxOf { it.length } == RecoveryPhrase.LONGEST_WORD)
     checkTrue("entropy size", RecoveryPhrase.ENTROPY_BYTES == mnemonic.getInt("entropyBytes"))
 
     val phraseCases = mnemonic.getJSONArray("cases")

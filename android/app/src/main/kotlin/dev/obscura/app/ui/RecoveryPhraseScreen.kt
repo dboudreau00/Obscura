@@ -10,7 +10,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,8 +35,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -132,17 +137,20 @@ fun RecoveryPhraseScreen(
                 } else {
                     ObscuraCard {
                         PhraseGrid(words)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // One below the other when they have no room side by side. The four characters stay together.
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                             Text("Check value", style = MaterialTheme.typography.bodyMedium)
-                            Text(remember(phrase) { RecoveryPhrase.fingerprint(RecoveryPhrase.decode(phrase.words)) }, style = MonoStyle, color = Gold.bright, fontSize = 20.sp)
-                            InfoBubble(
-                                title = "What the check value is for",
-                                label = "about the check value",
-                                body = listOf(
-                                    "Type the phrase in later, and Obscura shows the same four characters if your copy is right. They give " +
-                                        "away nothing about the phrase.",
-                                ),
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(remember(phrase) { RecoveryPhrase.fingerprint(RecoveryPhrase.decode(phrase.words)) }, style = MonoStyle, color = Gold.bright, fontSize = 20.sp)
+                                InfoBubble(
+                                    title = "What the check value is for",
+                                    label = "about the check value",
+                                    body = listOf(
+                                        "Type the phrase in later, and Obscura shows the same four characters if your copy is right. They give " +
+                                            "away nothing about the phrase.",
+                                    ),
+                                )
+                            }
                             Spacer(Modifier.weight(1f))
                             Link("Copy", {
                                 copy(context, phrase.words)
@@ -165,34 +173,49 @@ fun RecoveryPhraseScreen(
  * soon as someone uses a larger font.
  */
 @Composable
-private fun PhraseGrid(words: List<String>) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        words.chunked(2).forEachIndexed { row, pair ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                pair.forEachIndexed { column, word -> PhraseWord(row * 2 + column + 1, word, Modifier.weight(1f)) }
+private fun PhraseGrid(words: List<String>) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    // These are copied by hand, and nobody sees that a letter is missing. So the room is measured with the letters as
+    // large as they are set in the system, for as many of the widest letter as the longest word has. No word is wider.
+    val measurer = rememberTextMeasurer()
+    fun width(text: String, style: TextStyle) = measurer.measure(text, style, softWrap = false).size.width
+    fun widest(style: TextStyle) = maxOf(width("m".repeat(RecoveryPhrase.LONGEST_WORD), style), width("w".repeat(RecoveryPhrase.LONGEST_WORD), style))
+    val beside = with(LocalDensity.current) { maxOf(NUMBER.roundToPx(), width("24", NumberStyle)) + 2 * SIDE.roundToPx() + GAP.roundToPx() }
+    val gap = with(LocalDensity.current) { GAP.roundToPx() }
+    fun room(columns: Int) = (constraints.maxWidth - gap * (columns - 1)) / columns - beside - 1
+
+    val columns = if (room(2) >= widest(WordStyle)) 2 else 1
+    // In a window narrower than any phone the letters get smaller, until all of them have room in one line. Tried and not
+    // calculated: neither the system nor the typeface makes everything smaller by the same factor.
+    var style = WordStyle
+    while (widest(style) > room(columns) && style.fontSize > 2.sp) style = style.copy(fontSize = style.fontSize * 0.95f, letterSpacing = style.letterSpacing * 0.95f)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(GAP)) {
+        words.chunked(columns).forEachIndexed { row, line ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GAP)) {
+                line.forEachIndexed { column, word -> PhraseWord(row * columns + column + 1, word, style, Modifier.weight(1f)) }
             }
         }
     }
 }
 
+private val WordStyle = MonoStyle.copy(fontSize = 17.sp)
+private val NumberStyle = MonoStyle.copy(fontSize = 13.sp)
+private val NUMBER = 18.dp
+private val SIDE = 10.dp
+private val GAP = 8.dp
+
 @Composable
-private fun PhraseWord(number: Int, word: String, modifier: Modifier) {
+private fun PhraseWord(number: Int, word: String, style: TextStyle, modifier: Modifier) {
     Row(
         modifier
             .background(Color(0xFF0A0A10), MaterialTheme.shapes.extraSmall)
             .heightIn(min = 44.dp)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = SIDE),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(GAP),
     ) {
-        Text(
-            "$number",
-            style = MonoStyle, fontSize = 13.sp,
-            color = Words.quiet,
-            textAlign = TextAlign.End,
-            modifier = Modifier.widthIn(min = 18.dp),
-        )
-        Text(word, style = MonoStyle, fontSize = 17.sp, color = Gold.bright, maxLines = 1)
+        Text("$number", style = NumberStyle, color = Words.quiet, textAlign = TextAlign.End, modifier = Modifier.widthIn(min = NUMBER))
+        // Without a limit on lines, which would cut off what has no room.
+        Text(word, style = style, color = Gold.bright)
     }
 }
 

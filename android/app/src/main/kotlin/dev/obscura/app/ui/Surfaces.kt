@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -63,7 +64,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -143,18 +143,18 @@ fun Caution(text: String, modifier: Modifier = Modifier) = Row(
 
 // ── text ─────────────────────────────────────────────────────────────────────
 
-/** The name of the app, in metal. */
+/** The name of the app, in metal. It is a sign and not a text, so it has one size, whatever the size of the letters is. */
 @Composable
-fun Wordmark(size: TextUnit, modifier: Modifier = Modifier) = Text(
+fun Wordmark(size: Dp, modifier: Modifier = Modifier) = Text(
     "OBSCURA",
     style = TextStyle(
-        fontFamily = FontFamily.Serif, fontSize = size, letterSpacing = 0.2.em,
+        fontFamily = FontFamily.Serif, fontSize = with(LocalDensity.current) { size.toSp() }, letterSpacing = 0.2.em,
         brush = Brush.horizontalGradient(0f to Color(0xFFC79736), 0.45f to Color(0xFFFFEEBC), 0.73f to Gold.primary, 1f to Color(0xFFC69740)),
     ),
     maxLines = 1,
     softWrap = false,
     // The space after the last letter would push the word out of the middle.
-    modifier = modifier.padding(start = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.2f).toDp() }),
+    modifier = modifier.padding(start = size * 0.2f),
 )
 
 /** What a page is called. */
@@ -294,7 +294,7 @@ fun EmptyState(title: String, modifier: Modifier = Modifier) = ObscuraCard(modif
 fun SplashScreen(modifier: Modifier = Modifier) = Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         LockMark(state = LockState.Locked, size = 120.dp)
-        Wordmark(28.sp)
+        Wordmark(28.dp)
         Muted("Opening your storage")
     }
 }

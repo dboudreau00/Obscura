@@ -33,7 +33,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.obscura.app.AppModel
 import dev.obscura.app.vault.Home
 import dev.obscura.crypto.VaultExporter
@@ -58,7 +57,7 @@ private fun LockedPage(state: LockState, title: String, modifier: Modifier, cont
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             LockMark(state = state, size = mark, modifier = Modifier.padding(top = mark / 5))
-            Wordmark(28.sp)
+            Wordmark(28.dp)
             Text(
                 title, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = mark / 6, bottom = 4.dp).semantics { heading() },

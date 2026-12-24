@@ -1,5 +1,6 @@
 package dev.obscura.app
 
+import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -7,6 +8,8 @@ import android.os.Build
 import android.os.Environment
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Configurator
@@ -184,6 +187,7 @@ class JourneyTest {
     @After
     fun cleanUp() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) shell("cmd uimode night auto") else device.setOrientationNatural()
+        resetTheScreen()
         shell("rm -rf $folder $photos")
         shell("rm -f ${Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)}/$ARCHIVE")
         // Takes what is gone out of the phone's list of photos.
@@ -233,6 +237,43 @@ class JourneyTest {
         find(By.text("Lock"), 40)
     }
 
+    private fun drawn(): List<DrawnText> {
+        var activity: Activity? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { activity = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).firstOrNull() }
+        return DrawnText.all(checkNotNull(activity) { "the app is not on the screen" })
+    }
+
+    /** What has no room on this page has dots, or it goes on in the next line. */
+    private fun assertNothingIsCut(page: String) = assertEquals("cut without a sign on $page", emptyList<DrawnText>(), steady { drawn() }.filter { it.isCut })
+
+    /**
+     * The words are copied by hand, and nobody sees that a letter is missing. Here on the real page, on the narrowest
+     * phone and with the system's own setting for large letters. [LettersTest] has the widest words.
+     */
+    private fun everyLetterIsThere(words: List<String>) {
+        shell("wm density ${device.displayWidth / 2}")
+        for (scale in listOf("1.15", "1.5", "2.0")) {
+            shell("settings put system font_scale $scale")
+            Thread.sleep(2_500)
+            find(By.text("Your recovery phrase"))
+            val page = drawn()
+            for (word in words) {
+                val all = page.filter { it.text == word }
+                assertTrue("$word is on the page with letters of $scale", all.isNotEmpty())
+                assertEquals("with letters of $scale", emptyList<DrawnText>(), all.filter { it.isCut || it.layout.lineCount > 1 })
+            }
+            assertNothingIsCut("the page with the words, with letters of $scale")
+        }
+        resetTheScreen()
+        find(By.text("Your recovery phrase"))
+    }
+
+    private fun resetTheScreen() {
+        shell("settings put system font_scale 1.0")
+        shell("wm density reset")
+        Thread.sleep(1_500)
+    }
+
     /** Those of this test and any that were on the phone before. */
     private fun photosOnTheScreen() = texts().filter { it.endsWith(".jpg", ignoreCase = true) }
 
@@ -242,9 +283,11 @@ class JourneyTest {
         see("Latest photos", 60)
         assertTrue("the newest are there: ${texts()}", photosOnTheScreen().size >= 3)
         see("files") // how many are in the folder of the backup
+        assertNothingIsCut("the page of files")
         tap("View all")
         see(DateTimeFormatter.ofPattern("LLLL yyyy").format(LocalDate.now()))
         assertTrue("a page of them: ${texts()}", photosOnTheScreen().size > 5)
+        assertNothingIsCut("the page of photos")
 
         tap("Hide photos")
         see("Show photos")
@@ -316,6 +359,7 @@ class JourneyTest {
             assertTrue("the words are still there", device.wait(Until.hasObject(By.text(words[0])), 5_000))
             assertEquals(words.joinToString(" "), model.repository.phrase.value?.words)
         }
+        everyLetterIsThere(words)
         tap("I have written them down")
         see("Type three of them")
         val asked = steady { device.findObjects(By.textStartsWith("Word ")).map { it.text.removePrefix("Word ").toInt() } }
@@ -345,6 +389,7 @@ class JourneyTest {
         assertTrue("it was locked in the middle: $stored", stored < model.backup.state.value.stored)
         assertPhotosAreStored(checkNotNull(model.repository.current()))
         see("Everything is stored")
+        assertNothingIsCut("the page of the backup")
 
         lookAtThePhotos()
 
@@ -357,6 +402,8 @@ class JourneyTest {
 
         // Move the vault into a folder, through the system's dialog.
         tap("Settings")
+        see("Lock when not in use")
+        assertNothingIsCut("the settings")
         tap("Move it to a folder")
         // The dialog opens in Documents. Older versions have the new folder in a menu.
         find(By.res(Pattern.compile(".*documentsui.*")))

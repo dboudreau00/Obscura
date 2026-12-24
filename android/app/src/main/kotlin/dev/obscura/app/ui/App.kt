@@ -67,6 +67,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -282,7 +283,7 @@ private fun Header(name: String?, state: LockState, onLock: () -> Unit) = Row(
 ) {
     LockMark(state = state, size = 44.dp, modifier = Modifier.padding(end = 12.dp))
     if (name == null) {
-        Wordmark(18.sp)
+        Wordmark(18.dp)
     } else {
         Text(
             name, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -298,10 +299,13 @@ fun RowScope.BarItem(icon: ImageVector, label: String, color: Color, modifier: M
     modifier.weight(1f).heightIn(min = 64.dp).padding(horizontal = 2.dp, vertical = 8.dp),
     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
 ) {
-    // The label under it says what it is.
+    // The label under it says what it is. There are up to four side by side, so its letters grow only as far as all of
+    // them have room on a narrow phone.
     Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
+    val density = LocalDensity.current
     Text(
-        label, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1, softWrap = false,
+        label, style = MaterialTheme.typography.labelMedium, color = color, textAlign = TextAlign.Center,
+        fontSize = with(density) { minOf(13.sp.toPx(), 17.dp.toPx()).toSp() }, lineHeight = with(density) { minOf(17.sp.toPx(), 22.dp.toPx()).toSp() },
         fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
         // Not by its color alone.
         modifier = Modifier.drawBehind { if (isCurrent) drawRect(color, Offset(0f, size.height + 2.dp.toPx()), Size(size.width, 1.5.dp.toPx())) },

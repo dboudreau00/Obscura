@@ -25,6 +25,9 @@ object RecoveryPhrase {
     /** (256 entropy bits + 8 checksum bits) / 11 bits per word. */
     const val WORD_COUNT = 24
 
+    /** No word of the list has more letters than this. A page that shows a phrase has to have room for as many. */
+    const val LONGEST_WORD = 8
+
     /** Shortest abbreviation accepted. The list guarantees four letters are unambiguous. */
     private const val MIN_PREFIX = 4
 
