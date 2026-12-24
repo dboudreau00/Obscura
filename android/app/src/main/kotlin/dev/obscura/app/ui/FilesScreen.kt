@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -188,7 +187,7 @@ private fun FileRow(row: Row, showFolder: Boolean, onOpen: () -> Unit, onSave: (
 fun Mark(kind: Kind) {
     val isFolder = kind == Kind.FOLDER
     Box(
-        Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(if (isFolder) Gold.veil else MaterialTheme.colorScheme.surfaceVariant),
+        Modifier.size(40.dp).clip(MaterialTheme.shapes.small).background(if (isFolder) Gold.veil else MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
         val sign = when (kind) {

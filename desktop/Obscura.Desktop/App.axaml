@@ -24,6 +24,23 @@
       <Setter Property="TransparencyLevelHint" Value="None" />
     </Style>
 
+    <!-- The line at the bottom of the window. -->
+    <Style Selector="Border.status">
+      <Setter Property="Background" Value="#0B0B0F" />
+      <Setter Property="BorderBrush" Value="#1E1E28" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+      <Setter Property="Padding" Value="20,8" />
+      <Setter Property="MinHeight" Value="38" />
+    </Style>
+    <Style Selector="Border.status Ellipse">
+      <Setter Property="Fill" Value="#8F8877" />
+    </Style>
+
+    <!-- What lies over the window while it asks something. -->
+    <Style Selector="Panel.scrim">
+      <Setter Property="Background" Value="#D907070A" />
+    </Style>
+
     <Style Selector="TextBlock">
       <Setter Property="Foreground" Value="#F4EFE4" />
       <Setter Property="TextWrapping" Value="Wrap" />

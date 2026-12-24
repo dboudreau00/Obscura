@@ -5,8 +5,7 @@
         Title="Obscura"
         Icon="avares://Obscura.Desktop/Assets/obscura.ico"
         Width="1000" Height="720"
-        MinWidth="720" MinHeight="560"
-        Background="#07070A">
+        MinWidth="720" MinHeight="560">
 
   <Panel>
     <Grid RowDefinitions="Auto,Auto,*,Auto">
@@ -38,11 +37,9 @@
       <ContentControl x:Name="Screen" Grid.Row="2" Classes="screen" Margin="28,0,28,20"
                       HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
 
-      <Border Grid.Row="3" Background="#0B0B0F" BorderBrush="#1E1E28" BorderThickness="0,1,0,0"
-              Padding="20,8" MinHeight="38">
+      <Border Grid.Row="3" Classes="status">
         <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto">
-          <Ellipse x:Name="Beacon" Grid.Column="0" Width="7" Height="7" Fill="#8F8877"
-                   VerticalAlignment="Center" Margin="0,0,10,0" />
+          <Ellipse x:Name="Beacon" Grid.Column="0" Width="7" Height="7" VerticalAlignment="Center" Margin="0,0,10,0" />
           <TextBlock x:Name="StatusText" Grid.Column="1" Classes="faint" VerticalAlignment="Center"
                      TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
           <ProgressBar x:Name="Bar" Grid.Column="2" Width="180" Margin="14,0" VerticalAlignment="Center" IsVisible="False" />
@@ -52,6 +49,6 @@
       </Border>
     </Grid>
 
-    <Panel x:Name="Overlay" IsVisible="False" Background="#D907070A" />
+    <Panel x:Name="Overlay" Classes="scrim" IsVisible="False" />
   </Panel>
 </Window>
