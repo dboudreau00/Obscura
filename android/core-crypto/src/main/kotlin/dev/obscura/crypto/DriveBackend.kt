@@ -7,9 +7,12 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
 import java.net.URL
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ThreadLocalRandom
@@ -93,6 +96,7 @@ class DriveBackend(
         const val CHILD_FIELDS = "id,name,mimeType,size,createdTime,modifiedTime"
 
         const val MAX_ATTEMPTS = 6
+        const val MAX_ATTEMPTS_OFFLINE = 3
         const val MAX_WAIT_MS = 32_000L
 
         val RATE_LIMITS = setOf("rateLimitExceeded", "userRateLimitExceeded")
@@ -149,6 +153,13 @@ class DriveBackend(
     }
 
     /**
+     * A connection that broke is worth half a minute. Where there was none to begin with, as on a plane, that changes
+     * nothing, and someone is looking at the screen.
+     */
+    private fun attemptsAfter(error: IOException): Int =
+        if (error is UnknownHostException || error is ConnectException || error is NoRouteToHostException) MAX_ATTEMPTS_OFFLINE else MAX_ATTEMPTS
+
+    /**
      * Wait before attempt [attempt] + 1: one second, then twice as long each time, never exactly the same, up to half a
      * minute. A `Retry-After` from Google counts for more.
      */
@@ -178,7 +189,7 @@ class DriveBackend(
             val reply = try {
                 exchange(url, method, headers, token, body, 0, body?.size ?: 0)
             } catch (error: IOException) {
-                if (attempt == MAX_ATTEMPTS) {
+                if (attempt == attemptsAfter(error)) {
                     throw StorageException("Google Drive cannot be reached. Check the connection and try again.", error)
                 }
                 waitAfter(attempt++, null)
@@ -257,8 +268,11 @@ class DriveBackend(
             folderIds.clear()
             emptyList()
         }
-        val ours = created["$parentId/$name"]
-        return (if (ours == null || listed.any { it.id == ours.id }) listed else listed + ours).minWithOrNull(oldestFirst)
+        val ours = created["$parentId/$name"] ?: return listed.minWithOrNull(oldestFirst)
+        if (listed.none { it.id == ours.id }) return (listed + ours).minWithOrNull(oldestFirst)
+        // Listings know it from now on. When it is missing from a later one it has gone, perhaps with its whole folder.
+        created.remove("$parentId/$name", ours)
+        return listed.minWithOrNull(oldestFirst)
     }
 
     // ── folders ──────────────────────────────────────────────────────────────
@@ -455,7 +469,7 @@ class DriveBackend(
                     null, piece, done, size - done,
                 )
             } catch (error: IOException) {
-                if (attempt == MAX_ATTEMPTS) {
+                if (attempt == attemptsAfter(error)) {
                     throw StorageException("Google Drive cannot be reached. Check the connection and try again.", error)
                 }
                 waitAfter(attempt++, null)

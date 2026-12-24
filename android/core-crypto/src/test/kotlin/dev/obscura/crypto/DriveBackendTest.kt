@@ -162,6 +162,16 @@ class DriveBackendTest {
     }
 
     @Test
+    fun `without any connection it is said within seconds`() {
+        val drive = FakeDrive()
+        val client = drive.client()
+        drive.close()
+        failsWith<StorageException>("offline", "cannot be reached") { client.stat("vault.obscura.json") }
+        assertEquals("two short waits", 2, drive.waits.size)
+        assertTrue(drive.waits.sum() < 6_000)
+    }
+
+    @Test
     fun `what waiting cannot fix is said at once and in words`() {
         backend.put("a.obs", bytes("a"))
         for ((reason, saying) in mapOf("storageQuotaExceeded" to "Drive is full", "dailyLimitExceeded" to "daily limit", "domainPolicy" to "domainPolicy")) {
@@ -390,6 +400,18 @@ class DriveBackendTest {
         assertEquals(3, Trash.moveFolder(phone, "Pictures").items.size)
         assertEquals(".obscura", vault.names())
         assertTrue("the trouble was real", drive.waits.size > 5)
+    }
+
+    @Test
+    fun `nothing is stored in a folder that was deleted on another device`() {
+        val vault = newVault(backend)
+        vault.write("first.txt", "first")
+        drive.named("Obscura").single().trashed = true
+        val before = drive.stored.size
+        failsWith<ManifestMissingException>("a deleted vault") { vault.write("second.txt", "second") }
+        assertEquals("nothing was made in it", before, drive.stored.size)
+        drive.named("Obscura").single().trashed = false
+        assertEquals("first", vault.text("first.txt"))
     }
 
     @Test

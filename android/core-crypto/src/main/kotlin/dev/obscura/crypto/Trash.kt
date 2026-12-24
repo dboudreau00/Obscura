@@ -168,11 +168,11 @@ object Trash {
     }
 
     /**
-     * A problem with this one file, after which the next one may still work. A locked vault and a missing folder are
-     * not: every file after that would fail the same way.
+     * A problem with this one file, after which the next one may still work. A locked vault, a missing folder and a
+     * permission that has ended are not: every file after that would fail the same way.
      */
     internal fun isFileProblem(error: Exception): Boolean = when (error) {
-        is VaultLockedException, is StorageGoneException, is ManifestMissingException -> false
+        is VaultLockedException, is StorageGoneException, is ManifestMissingException, is SignInRequiredException -> false
         is ObscuraException, is IOException -> true
         else -> false
     }

@@ -129,8 +129,11 @@ internal class FakeDrive : AutoCloseable {
 
     private fun describe(file: Stored) = json(fields(file))
 
+    /** What is in a deleted folder counts as deleted as well. */
+    private fun isTrashed(file: Stored): Boolean = file.trashed || file.parents.any { parent -> stored[parent]?.let(::isTrashed) == true }
+
     private fun fields(file: Stored) = mapOf(
-        "id" to file.id, "name" to file.name, "mimeType" to file.mimeType, "size" to file.data.size.toString(), "trashed" to file.trashed,
+        "id" to file.id, "name" to file.name, "mimeType" to file.mimeType, "size" to file.data.size.toString(), "trashed" to isTrashed(file),
         "createdTime" to file.createdTime, "modifiedTime" to file.createdTime, "parents" to file.parents.toList(), "headRevisionId" to file.head,
     )
 
@@ -210,7 +213,7 @@ internal class FakeDrive : AutoCloseable {
         val visible = stored.values.filter { if (it.hiddenFor > 0) { it.hiddenFor--; false } else true }
         // Newest first: a client that takes the first one gets the wrong one.
         val found = visible.reversed().filter {
-            !it.trashed && (parent == null || parent in it.parents) && (name == null || it.name == name) && (mimeType == null || it.mimeType == mimeType)
+            !isTrashed(it) && (parent == null || parent in it.parents) && (name == null || it.name == name) && (mimeType == null || it.mimeType == mimeType)
         }
         return page(found, query, "files", ::fields)
     }

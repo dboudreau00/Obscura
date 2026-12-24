@@ -325,6 +325,9 @@ class CameraRollTest {
         assertTrue((run() as End.Storage).problem is IOException)
         backend.before = { _, _ -> throw StorageGoneException("Vault") }
         assertTrue((run() as End.Storage).problem is StorageGoneException)
+        // Google has ended the permission. The person has to know that, and not that three photos are bad.
+        backend.before = { _, _ -> throw SignInRequiredException() }
+        assertTrue((run() as End.Storage).problem is SignInRequiredException)
         backend.before = null
         assertEquals(emptyMap<String, FailedItem>(), ledger.failed())
         assertEquals(0, ledger.stored.size)
