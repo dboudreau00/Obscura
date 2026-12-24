@@ -141,7 +141,7 @@ if (-not $SkipAndroid) {
     $legs += @{ Name = 'android'; Steps = @(
         (New-Step 'core tests, both variants, lint' 'android' $gradle @(':core-crypto:test', ':app:assembleFossDebug',
             ':app:assemblePlayDebug', ':app:assembleFossRelease', ':app:lintFossDebug', '--parallel', '--console=plain')),
-        (New-Step 'no Google code in the foss build' '.' 'node' @('tools/check-foss-apk.mjs'))
+        (New-Step 'no Google code in the foss build' '.' 'node' @('--single-threaded', 'tools/check-foss-apk.mjs'))
     ) }
 }
 if (-not $SkipDesktop) {
