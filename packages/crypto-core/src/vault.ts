@@ -25,6 +25,7 @@ import {
   NotFoundError,
   ObscuraError,
   VaultExistsError,
+  isAboutTheObject,
 } from "./errors.ts";
 import { concat, fromUtf8, timingSafeEqual, toB64u, utf8 } from "./encoding.ts";
 import { randomBytes } from "./kdf.ts";
@@ -69,6 +70,15 @@ export const MANIFEST_PATH = "vault.obscura.json";
 
 /** Everything else a vault stores sits below this prefix, whatever other files share the folder. */
 export const OBJECTS_PREFIX = "d/";
+
+/** Folder records that a walk reads side by side. More would only wait for each other in the browser's storage. */
+const RECORDS_AT_ONCE = 6;
+
+/** Null for a record that is damaged or gone. Anything else means that the storage did not answer. */
+function unlessItIsTheObject(error: unknown): null {
+  if (isAboutTheObject(error)) return null;
+  throw error;
+}
 
 /** The vault's own bookkeeping: trash, import state, media index. Never shown among the user's files. */
 export const INTERNAL_DIR = ".obscura";
@@ -248,6 +258,8 @@ export class Vault {
    * stored was out of reach for good, with every write reported as a success.
    */
   readonly #openingFolder = new Map<string, Promise<string>>();
+  /** Folder records that a walk has read. */
+  readonly #records = new Map<string, { modifiedAt: number | undefined; dirId: string }>();
   /** Objects being written or moved into place right now, so that two writes cannot settle on one name. */
   readonly #claimed = new Set<string>();
   /** Tail of the queue of manifest changes. Each one starts from what the one before it stored. */
@@ -372,6 +384,7 @@ export class Vault {
 
   lock(): void {
     this.masterKey.destroy();
+    this.#records.clear();
   }
 
   // ── the manifest ────────────────────────────────────────────────────────────
@@ -945,12 +958,72 @@ export class Vault {
     return (await this.listDetailed(path)).entries;
   }
 
+  /**
+   * Every folder with what is in it, each after the folder it is in. From the top, or from one folder down.
+   *
+   * From the top, the store is listed once instead of folder by folder. In any case the record of each folder is read
+   * once instead of all of them from the top for every folder. On Google Drive that is the difference between a few
+   * requests and hundreds.
+   *
+   * The vault's own folder is left out. So is a folder whose record is damaged, with what is in it, as {@link fsck} is
+   * there to say what is wrong. Folders that lead back to one above them, which only a doctored vault has, are visited
+   * once.
+   */
+  async *walk(from = ""): AsyncGenerator<{ path: string } & Listing> {
+    const byFolder = new Map<string, StoredObject[]>();
+    const atOnce = from === "" && this.backend.listObjects !== undefined;
+    if (atOnce && this.backend.listObjects) {
+      for (const object of await this.backend.listObjects(OBJECTS_PREFIX)) {
+        const folder = object.path.slice(0, object.path.lastIndexOf("/") + 1);
+        const objects = byFolder.get(folder);
+        if (objects) objects.push(object);
+        else byFolder.set(folder, [object]);
+      }
+    }
+
+    const start = await this.openPath(splitPath(from), false);
+    const visited = new Set([start]);
+    const queue = [{ path: from, dirId: start }];
+    // Grows while it is read.
+    for (const { path, dirId } of queue) {
+      const prefix = `${directoryPath(this.masterKey.macKey, dirId)}/`;
+      const listing = atOnce ? this.decode(dirId, prefix, byFolder.get(prefix) ?? []) : await this.listFolder(dirId);
+      if (path === "") listing.entries = listing.entries.filter((entry) => entry.name !== INTERNAL_DIR);
+      yield { path, ...listing };
+
+      const folders = listing.entries.filter((entry) => entry.kind === "directory");
+      for (let i = 0; i < folders.length; i += RECORDS_AT_ONCE) {
+        const some = folders.slice(i, i + RECORDS_AT_ONCE);
+        const ids = await Promise.all(some.map((entry) => this.recordOnce(prefix + entry.storedName, entry.modifiedAt)));
+        for (const [n, { name }] of some.entries()) {
+          const childId = ids[n];
+          if (!childId || visited.has(childId)) continue;
+          visited.add(childId);
+          queue.push({ path: path ? `${path}/${name}` : name, dirId: childId });
+        }
+      }
+    }
+  }
+
+  /** Where a folder's record leads, null when it is damaged. Read once for as long as the store says it is the same. */
+  private async recordOnce(objectPath: string, modifiedAt: number | undefined): Promise<string | null> {
+    const known = this.#records.get(objectPath);
+    if (known && modifiedAt !== undefined && known.modifiedAt === modifiedAt) return known.dirId;
+    const dirId = await this.readPointerAt(objectPath).catch(unlessItIsTheObject);
+    if (dirId !== null) this.#records.set(objectPath, { modifiedAt, dirId });
+    return dirId;
+  }
+
   private async listFolder(dirId: string): Promise<Listing> {
     const prefix = `${directoryPath(this.masterKey.macKey, dirId)}/`;
     const stored: StoredObject[] = this.backend.listObjects
       ? await this.backend.listObjects(prefix)
       : (await this.backend.list(prefix)).map((objectPath) => ({ path: objectPath }));
+    return this.decode(dirId, prefix, stored);
+  }
 
+  /** What the objects of one folder are called and how large they are. */
+  private decode(dirId: string, prefix: string, stored: StoredObject[]): Listing {
     const entries: DirEntry[] = [];
     const unreadable: string[] = [];
     for (const object of stored) {

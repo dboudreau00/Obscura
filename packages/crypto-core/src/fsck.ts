@@ -16,7 +16,7 @@
  */
 
 import { ciphertextSizeOf } from "./content.ts";
-import { FormatError, IntegrityError, LockedError, NotFoundError, ObscuraError } from "./errors.ts";
+import { LockedError, ObscuraError, isAboutTheObject } from "./errors.ts";
 import { directoryPath, isOrphanedShortName, kindOf, ROOT_DIR_ID } from "./names.ts";
 import type { StoredObject } from "./types.ts";
 import { MANIFEST_PATH, OBJECTS_PREFIX, Vault } from "./vault.ts";
@@ -84,15 +84,6 @@ const SYSTEM_FILES = new Set([".ds_store", "desktop.ini", "thumbs.db"]);
 
 function isSystemFile(objectPath: string): boolean {
   return SYSTEM_FILES.has(objectPath.slice(objectPath.lastIndexOf("/") + 1).toLowerCase());
-}
-
-/**
- * True for errors that say something about the object. Anything else says that the storage did not answer,
- * and reporting that as a damaged file would be a false alarm about someone's photos.
- */
-function isAboutTheObject(error: unknown): boolean {
-  if (error instanceof LockedError) return false;
-  return error instanceof IntegrityError || error instanceof FormatError || error instanceof NotFoundError;
 }
 
 /**

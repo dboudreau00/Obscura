@@ -113,3 +113,12 @@ export function stopsTheBatch(error: unknown): boolean {
     error instanceof StorageFullError
   );
 }
+
+/**
+ * True for errors that say something about the object. Anything else says that the storage did not answer,
+ * and reporting that as a damaged file would be a false alarm about someone's photos.
+ */
+export function isAboutTheObject(error: unknown): boolean {
+  if (error instanceof LockedError) return false;
+  return error instanceof IntegrityError || error instanceof FormatError || error instanceof NotFoundError;
+}
