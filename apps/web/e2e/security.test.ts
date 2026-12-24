@@ -150,6 +150,60 @@ describe("the phrase", () => {
     await button(page, "Unlock").click();
     await button(page, "Lock").waitFor();
   });
+
+  const reminder = (page: Page) => page.getByText("Nobody has confirmed the recovery phrase of this vault.");
+
+  it("that was shown and never confirmed is brought up again until there is one", async () => {
+    const context = await newProfile(base);
+    const first = await openConsole(context);
+    await button(first, /^This browser/).click();
+    await first.getByLabel("Password for the new vault").fill(PASSWORD);
+    await first.getByLabel("The same again").fill(PASSWORD);
+    await button(first, "Create vault").click();
+    await button(first, "Show the phrase").click();
+    await first.close();
+
+    const page = await openConsole(context);
+    await unlock(page);
+    await reminder(page).waitFor();
+    await button(page, "Go to the phrase").click();
+    await button(page, "Make a new phrase").click();
+    await page.getByRole("dialog").getByRole("button", { name: "Make a new phrase" }).click();
+    await page.getByRole("heading", { name: "Your new recovery phrase" }).waitFor();
+    await page.reload();
+    await unlock(page);
+    await reminder(page).waitFor();
+
+    await button(page, "Go to the phrase").click();
+    await button(page, "Make a new phrase").click();
+    await page.getByRole("dialog").getByRole("button", { name: "Make a new phrase" }).click();
+    const phrase = await passPhrase(page);
+    assert.equal(await reminder(page).count(), 0);
+    await lock(page);
+    await unlockWithPhrase(page, phrase);
+    await button(page, "Lock").waitFor();
+    assert.equal(await reminder(page).count(), 0);
+  });
+
+  it("is not brought up when somebody has just opened the vault with it", async () => {
+    const context = await newProfile(base);
+    const first = await openConsole(context);
+    await button(first, /^This browser/).click();
+    await first.getByLabel("Password for the new vault").fill(PASSWORD);
+    await first.getByLabel("The same again").fill(PASSWORD);
+    await button(first, "Create vault").click();
+    await button(first, "Show the phrase").click();
+    const words = (await first.locator(".phrase-word .word").allInnerTexts()).join(" ");
+    await first.close();
+
+    const page = await openConsole(context);
+    await unlockWithPhrase(page, words);
+    await button(page, "Lock").waitFor();
+    assert.equal(await reminder(page).count(), 0);
+    await lock(page);
+    await unlock(page);
+    assert.equal(await reminder(page).count(), 0);
+  });
 });
 
 describe("passkeys", () => {

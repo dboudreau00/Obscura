@@ -10,6 +10,7 @@ import { Toasts, useToasts } from "./Toasts.tsx";
 import { api, type ServerConfig } from "./api.ts";
 import { useLeaveWarning } from "./jobs.ts";
 import type { NewPhrase } from "./protocol.ts";
+import { notePhrase } from "./unconfirmedPhrases.ts";
 import { vaultClient } from "./vaultClient.ts";
 import "./styles.css";
 
@@ -46,11 +47,18 @@ export function App() {
   const trial = vault ? vault.entry === null : locked !== null && locked.entry === null;
   useLeaveWarning(phrase !== null || trial);
 
+  const showPhrase = useCallback((of: OpenVault, next: NewPhrase, replaces: boolean) => {
+    // A trial vault is gone with this tab, and its phrase with it.
+    if (of.entry) notePhrase(of.vaultId, "shown");
+    setPhrase({ ...next, replaces });
+  }, []);
+
   const open = useCallback((opened: OpenVault) => {
     setLocked(null);
     setVault(opened);
-    setPhrase(opened.phrase ? { ...opened.phrase, replaces: false } : null);
-  }, []);
+    if (opened.phrase) showPhrase(opened, opened.phrase, false);
+    else setPhrase(null);
+  }, [showPhrase]);
 
   // ── Google, in the middle of something ──
   /** Who waits for somebody to sign in again. The work stands still in the worker meanwhile, and goes on by itself. */
@@ -81,7 +89,14 @@ export function App() {
         {!vault && <LockedView reactive={reactive} server={server} resume={locked} notify={notify} onOpen={open} />}
         {vault && phrase && (
           <main className="narrow">
-            <RecoveryPhrase {...phrase} onNotify={notify} onDone={() => setPhrase(null)} />
+            <RecoveryPhrase
+              {...phrase}
+              onNotify={notify}
+              onDone={() => {
+                notePhrase(vault.vaultId, "confirmed");
+                setPhrase(null);
+              }}
+            />
           </main>
         )}
         {vault && (
@@ -96,7 +111,7 @@ export function App() {
               onReactive={setReactive}
               notify={notify}
               onLocked={onLocked}
-              onPhrase={(next) => setPhrase({ ...next, replaces: true })}
+              onPhrase={(next) => showPhrase(vault, next, true)}
             />
           </div>
         )}

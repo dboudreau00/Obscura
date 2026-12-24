@@ -22,6 +22,7 @@ import { codeOf, messageOf, useAction } from "./actions.ts";
 import type { ServerConfig } from "./api.ts";
 import { askPasskey, canUsePasskeys } from "./passkeys.ts";
 import type { NewPhrase, Unlocked } from "./protocol.ts";
+import { notePhrase } from "./unconfirmedPhrases.ts";
 import { vaultClient, type OpenPlace } from "./vaultClient.ts";
 import {
   accessTo,
@@ -821,9 +822,13 @@ function Unlock({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    void attempt(() =>
-      way === "password" ? place.call("unlock", { password }) : place.call("unlockWithPhrase", { phrase }),
-    );
+    void attempt(async () => {
+      if (way === "password") return place.call("unlock", { password });
+      const unlocked = await place.call("unlockWithPhrase", { phrase });
+      // Whoever can type it has it.
+      notePhrase(unlocked.vaultId, "confirmed");
+      return unlocked;
+    });
   };
 
   const { passkeys, vaultId } = place.found;

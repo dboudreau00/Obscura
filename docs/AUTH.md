@@ -29,7 +29,7 @@ The password never leaves the device. The server never sees it, a hash of it, or
 ### 1.2 Recovery phrase, made with the vault
 
 256 bits, shown as 24 words from the BIP-39 list. It is shown once, alone on the screen, and stays there until a few of
-the words have been typed back. If that is interrupted, the next unlock makes a new phrase and shows that one.
+the words have been typed back. If that is interrupted, the app says so after the next unlock until a new phrase is made and confirmed.
 
 The phrase also replaces a forgotten password. It is as good a proof as the old password, because either opens the vault by
 itself. An open vault is no proof, or somebody at your unlocked computer could set a new password.

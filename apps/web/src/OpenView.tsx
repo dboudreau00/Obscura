@@ -23,6 +23,7 @@ import { useAutoLock } from "./autoLock.ts";
 import { useJobs, useLeaveWarning } from "./jobs.ts";
 import type { NewPhrase } from "./protocol.ts";
 import { useResults, type Page } from "./results.ts";
+import { isPhraseUnconfirmed } from "./unconfirmedPhrases.ts";
 import { updateVault } from "./vaultList.ts";
 
 const PAGES: { id: Page; label: string }[] = [
@@ -121,6 +122,16 @@ export function OpenView({
             The files in this place belong to another vault than the one that is open, or there are none. If a key
             backup was restored here, it was probably the wrong place.
           </p>
+        )}
+        {page !== "security" && isPhraseUnconfirmed(vaultId) && (
+          <div className="notice keep">
+            <p>Nobody has confirmed the recovery phrase of this vault. Without it, a forgotten password can cost you the files.</p>
+            <div className="actions">
+              <button type="button" onClick={() => setPage("security")}>
+                Go to the phrase
+              </button>
+            </div>
+          </div>
         )}
         {page === "files" && place.found.home === "browser" && <KeepNotice />}
         {page === "files" && <Files place={place} jobs={jobs} board={board} notify={notify} onCheck={() => setPage("check")} />}
