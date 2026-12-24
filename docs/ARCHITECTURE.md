@@ -185,6 +185,11 @@ Files are read, encrypted and stored piece by piece, whatever their size.
 The page runs under a content security policy without inline script and without third-party origins, except
 Google's API when Drive is switched on.
 
+**Signing in to Google** happens in a window of Google's own, which comes back to `oauth.html` with a token for one hour and for
+`drive.file`. The page passes the token on, and it stays in memory. Google documents this flow for pages without a server and advises
+against it, because a token in an address can leak. The flow it recommends puts Google's script into the page where people type the
+password of their vault, and needs a server that holds a secret and sees the tokens. Neither fits here.
+
 ---
 
 ## 9. Desktop app

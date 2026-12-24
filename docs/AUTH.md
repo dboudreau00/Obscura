@@ -8,7 +8,7 @@ Two separate systems that are easy to confuse and dangerous to merge:
 | Enforced by | Cryptography, on the device | The Obscura server |
 | Works offline | Yes | No |
 | Needed | Always | Never. An account is optional |
-| Methods | Password, recovery phrase, passkey (PRF, web) | Password with optional two-factor, or passkey |
+| Methods | Password, recovery phrase, passkey (PRF, web) | Password with optional two-factor. The server also takes passkeys |
 
 The rule behind everything below: **a stolen server must not decrypt one byte.**
 
@@ -30,6 +30,9 @@ The password never leaves the device. The server never sees it, a hash of it, or
 
 256 bits, shown as 24 words from the BIP-39 list. It is shown once, alone on the screen, and stays there until a few of
 the words have been typed back. If that is interrupted, the next unlock makes a new phrase and shows that one.
+
+The phrase also replaces a forgotten password. It is as good a proof as the old password, because either opens the vault by
+itself. An open vault is no proof, or somebody at your unlocked computer could set a new password.
 
 Without the password and without the phrase the files are gone, and nobody can bring them back. The app says so in
 those words.
@@ -74,6 +77,9 @@ An account does one thing: it keeps a copy of a vault's wrapped keys on a server
 - Turning two-factor on ends every other session. Turning it off takes a code.
 
 ### 2.2 Passkey
+
+The server supports it and its tests cover it, but the console has no page for it yet. What the console calls a passkey opens a
+vault (section 1.3).
 
 WebAuthn with user verification required. No shared secret on the server, and nothing to phish. Adding one takes a
 session that has passed the second factor. Without that rule, somebody with only the password could add a passkey and
@@ -124,6 +130,7 @@ put itself in the middle.
 | Sign-in | 8 failures per account and 60 per address in 15 minutes. The answer does not say whether the account exists |
 | New accounts | 30 per address in an hour. `OBSCURA_REGISTRATION=closed` stops them |
 | Two-factor codes | 8 failures per account in 15 minutes, over all sessions together |
+| Account passkeys | 120 attempts per address in 15 minutes |
 | Reading wrapped keys | 60 in an hour per account, only with the second factor passed, and each one is in the activity list |
 
 An address limit only works if the server knows the visitor's address. Behind a proxy, set `OBSCURA_TRUST_PROXY`.
