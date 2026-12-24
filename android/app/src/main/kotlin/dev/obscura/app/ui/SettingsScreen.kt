@@ -103,6 +103,15 @@ private fun HomeCard(model: AppModel, onMove: () -> Unit) {
                     OutlinedButton(onClick = { removing = true }, modifier = Modifier.fillMaxWidth()) { Text("Remove the old copy") }
                 }
             }
+            is Home.Drive -> {
+                SectionTitle("Where the vault is")
+                Text("In Google Drive, in the folder Obscura", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "Nobody has tried this with a real Google account yet. Keep another copy of your files.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ObscuraStatus.warn,
+                )
+            }
             else -> {
                 SectionTitle(
                     "Where the vault is",

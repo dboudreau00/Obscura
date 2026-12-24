@@ -3,6 +3,7 @@ package dev.obscura.app
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.IntentSender
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.compose.runtime.getValue
@@ -27,6 +28,7 @@ import dev.obscura.crypto.ManifestMissingException
 import dev.obscura.crypto.NaturalOrder
 import dev.obscura.crypto.ObscuraException
 import dev.obscura.crypto.ObscuraVault
+import dev.obscura.crypto.SignInRequiredException
 import dev.obscura.crypto.StorageGoneException
 import dev.obscura.crypto.Trash
 import dev.obscura.crypto.TrashItem
@@ -125,6 +127,8 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
                 say("Stopped.")
             } catch (_: VaultLockedException) {
                 say("The vault was locked. What was not finished by then was not saved.", isBad = true, isAboutLock = true)
+            } catch (error: SignInRequiredException) {
+                say(explain(error), isBad = true, action = "Connect", act = ::connectDrive)
             } catch (error: StorageGoneException) {
                 lockBecauseOf(error)
             } catch (error: ManifestMissingException) {
@@ -234,16 +238,48 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
     /** Use the vault in this folder, or make one there. */
     fun useFolder(uri: Uri?) {
         autoLock.cameBack()
-        if (uri == null) return
-        run("Looking into the folder") {
-            val folder = withContext(Dispatchers.IO) { take(uri) }
-            val status = repository.lookAt(folder)
-            settings.setHome(folder)
-            chooseHome(false)
-            gone = null
-            found = status
+        if (uri != null) run("Looking into the folder") { use(withContext(Dispatchers.IO) { take(uri) }) }
+    }
+
+    private suspend fun use(home: Home) {
+        val status = repository.lookAt(home)
+        settings.setHome(home)
+        chooseHome(false)
+        gone = null
+        found = status
+    }
+
+    /** A page of Google's that is waiting to be shown. Its answer goes to [driveAnswered]. */
+    var drivePage by mutableStateOf<IntentSender?>(null)
+        private set
+
+    val canUseDrive get() = repository.drive != null
+
+    /** Ask Google for leave to use Drive, and use the vault there, or make one. Also when that leave has ended. */
+    fun connectDrive() {
+        val drive = repository.drive ?: return
+        run("Asking Google") {
+            val page = drive.ask()
+            if (page == null) use(currentDrive()) else drivePage = page
         }
     }
+
+    fun showing(page: IntentSender, open: (IntentSender) -> Unit) {
+        drivePage = null
+        ask { open(page) }
+    }
+
+    fun driveAnswered(answer: Intent?) {
+        autoLock.cameBack()
+        val drive = repository.drive ?: return
+        run("Looking into Google Drive") {
+            withContext(Dispatchers.IO) { drive.answered(answer) }
+            use(currentDrive())
+        }
+    }
+
+    /** The one in use, whose folder is known, or one that has yet to be looked for. */
+    private fun currentDrive() = settings.home.value as? Home.Drive ?: Home.Drive(null)
 
     fun moveToFolder(uri: Uri?) {
         autoLock.cameBack()
@@ -544,7 +580,8 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
 
     /** A problem with one file, after which the next one may still work. */
     private fun isFileProblem(error: Exception) =
-        error !is CancellationException && error !is Stopped && error !is VaultLockedException && error !is StorageGoneException && error !is ManifestMissingException
+        error !is CancellationException && error !is Stopped && error !is VaultLockedException && error !is StorageGoneException &&
+            error !is ManifestMissingException && error !is SignInRequiredException
 
     // ── changing things ──────────────────────────────────────────────────────
 
@@ -567,8 +604,10 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
             try {
                 repository.use(act)
             } catch (error: Exception) {
-                if (!isFileProblem(error)) throw error
-                onDone(explain(error))
+                val isAboutThis = isFileProblem(error)
+                // Otherwise the dialog would only cover what is said about it.
+                onDone(if (isAboutThis) explain(error) else null)
+                if (!isAboutThis) throw error
                 return@run
             }
             onDone(null)

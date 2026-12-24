@@ -2,8 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!--
+      There is no permission for the internet here. The vault is on the phone or in a folder of it, so
+      this app has nobody to talk to. Only the `play` build adds it, for Google Drive.
+    -->
 
     <!--
       Without this Android hands out photos with the place they were taken wiped, and a backup of

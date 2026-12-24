@@ -2,6 +2,7 @@ package dev.obscura.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -94,6 +95,12 @@ fun ObscuraApp(model: AppModel) {
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), model::addFiles)
     val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), model::pickedKeyBackup)
 
+    val driveConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { model.driveAnswered(it.data) }
+    LaunchedEffect(model.drivePage, model.work) {
+        // Not before the work that asked for it has ended. A dialog is only opened when nothing is running.
+        if (model.work == null) model.drivePage?.let { page -> model.showing(page) { driveConsent.launch(IntentSenderRequest.Builder(it).build()) } }
+    }
+
     // The screen going dark locks the vault. So it stays on while words are copied from it, and for as long as someone
     // watches something that needs the vault open.
     KeepScreenOn(place == Place.PHRASE || model.work != null || (section == Section.Backup && place == Place.OPEN && backup.running != null))
@@ -125,7 +132,11 @@ fun ObscuraApp(model: AppModel) {
             modifier = modifier,
         ) { (shown, tab) ->
             when (shown) {
-                Place.CHOOSE_HOME -> StorageSetupScreen(onUsePhone = model::keepOnPhone, onPickFolder = { model.ask { homePicker.launch(null) } })
+                Place.CHOOSE_HOME -> StorageSetupScreen(
+                    onUsePhone = model::keepOnPhone,
+                    onPickFolder = { model.ask { homePicker.launch(null) } },
+                    onConnectDrive = model::connectDrive.takeIf { model.canUseDrive },
+                )
                 Place.GONE -> GoneScreen(model, onPickFolder = { model.ask { homePicker.launch(null) } })
                 Place.STARTING -> SplashScreen()
                 Place.CREATE -> CreateScreen(model)

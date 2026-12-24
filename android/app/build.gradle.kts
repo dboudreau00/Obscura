@@ -32,23 +32,18 @@ android {
      * Google's libraries inside the APK, still lists them in a reproducible-build diff, and still
      * has to be trusted not to call them. Excluding them from the variant removes the question.
      *
-     * Nothing in `src/main` imports a Google class today, which is what makes this a build-file
-     * change rather than a refactor — and it is worth keeping that way. Anything Play-specific
-     * belongs in `src/play`, so the compiler enforces the boundary instead of a code review.
+     * Nothing in `src/main` imports a Google class. What needs one is in `src/play`, behind the interface
+     * `DriveAccess`, so the compiler enforces the boundary instead of a code review.
      */
     flavorDimensions += "distribution"
     productFlavors {
         create("foss") {
             dimension = "distribution"
             isDefault = true
-            // Drive needs an OAuth client id at build time; without one the storage screen shows
-            // the option greyed out with the reason, rather than hiding it.
-            buildConfigField("boolean", "GOOGLE_AVAILABLE", "false")
         }
-        create("play") {
-            dimension = "distribution"
-            buildConfigField("boolean", "GOOGLE_AVAILABLE", "true")
-        }
+        // Google knows this build by its package name and the fingerprint of the key that signed it, both registered
+        // with an OAuth client of the type "Android". No client id goes in here, and nothing about it is secret.
+        create("play") { dimension = "distribution" }
     }
 
     // The release key is not in the repository, and nothing about it is. Where it lies and what opens it comes from the
@@ -83,8 +78,6 @@ android {
 
     buildFeatures {
         compose = true
-        // Needed for the per-flavour GOOGLE_AVAILABLE constant.
-        buildConfig = true
     }
     // No composeOptions block: the Compose compiler comes from the Kotlin plugin now, and pinning
     // kotlinCompilerExtensionVersion here would conflict with it.

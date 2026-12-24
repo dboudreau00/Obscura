@@ -20,7 +20,13 @@ import androidx.compose.ui.unit.dp
 
 /** Where should the vault live? The first thing asked, and again when someone wants another place. */
 @Composable
-fun StorageSetupScreen(onUsePhone: () -> Unit, onPickFolder: () -> Unit, modifier: Modifier = Modifier) {
+fun StorageSetupScreen(
+    onUsePhone: () -> Unit,
+    onPickFolder: () -> Unit,
+    /** Null in the build without Google. */
+    onConnectDrive: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -60,6 +66,25 @@ fun StorageSetupScreen(onUsePhone: () -> Unit, onPickFolder: () -> Unit, modifie
             )
             Muted("Other apps can copy it to other places. It stays when you remove Obscura.")
             OutlinedButton(onClick = onPickFolder, modifier = Modifier.fillMaxWidth()) { Text("Choose a folder") }
+        }
+        if (onConnectDrive != null) {
+            ObscuraCard {
+                SectionTitle(
+                    "In Google Drive",
+                    infoTitle = "What Obscura sees in your Drive",
+                    infoBody = listOf(
+                        "Only the folder called Obscura that it makes there. Google does not let it see any of your other files.",
+                        "Leave everything in that folder as it is. The names in it look meaningless, and every one of them is needed.",
+                    ),
+                )
+                Muted("In a folder called Obscura. Google keeps the files and cannot read them.")
+                Text(
+                    "Nobody has tried this with a real Google account yet. Keep another copy of your files.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ObscuraStatus.warn,
+                )
+                OutlinedButton(onClick = onConnectDrive, modifier = Modifier.fillMaxWidth()) { Text("Connect Google Drive") }
+            }
         }
     }
 }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.SystemClock
 import androidx.core.net.toUri
 import dev.obscura.app.quietly
+import dev.obscura.crypto.DriveBackend
 import dev.obscura.crypto.FileSystemBackend
 import dev.obscura.crypto.Keyring
 import dev.obscura.crypto.NotEnoughMemoryException
@@ -71,10 +72,17 @@ class VaultRepository private constructor(private val context: Context) {
 
     private val phone = File(context.filesDir, "vault")
 
+    /** Null in the build without Google. */
+    val drive: DriveAccess? = driveAccess(context)
+
     /** Never another place than the one that was chosen, whatever is wrong with that one. */
     private fun backend(home: Home? = settings.home.value): StorageBackend = when (home) {
         Home.Phone -> FileSystemBackend(phone, create = true)
         is Home.Folder -> TreeBackend(PickedFolder(context, home.tree.toUri()), home.name)
+        is Home.Drive -> {
+            val access = drive ?: throw ObscuraException("This version of Obscura cannot use Google Drive. Choose another place, or install the version that can.")
+            DriveBackend(access::token, knownRootId = home.root)
+        }
         null -> throw IllegalStateException("no storage was chosen")
     }
 
@@ -89,10 +97,10 @@ class VaultRepository private constructor(private val context: Context) {
     /** What is at the vault's home: nothing yet, a vault, or one that cannot be opened, and why. */
     suspend fun look(): VaultStatus = io { ObscuraVault.inspect(backend()) }
 
-    /** The same for a folder that was just picked. Fails when a vault could not live there. */
-    suspend fun lookAt(folder: Home.Folder): VaultStatus = io {
-        PickedFolder(context, folder.tree.toUri()).tryOut()
-        ObscuraVault.inspect(backend(folder))
+    /** The same for a place that was just chosen. Fails when a vault could not live there. */
+    suspend fun lookAt(home: Home): VaultStatus = io {
+        if (home is Home.Folder) PickedFolder(context, home.tree.toUri()).tryOut()
+        ObscuraVault.inspect(backend(home))
     }
 
     /** See what other devices have done since the last time. */
@@ -231,6 +239,8 @@ class VaultRepository private constructor(private val context: Context) {
     private fun keep(opened: ObscuraVault) {
         throttle.recordSuccess()
         settings.vaultId = opened.vaultId
+        // From now on the folder is known by its id. Another one with the same name is never mistaken for it.
+        (opened.backend as? DriveBackend)?.rootFolderId?.let { settings.setHome(Home.Drive(it)) }
         // Before the vault shows as open, so that the first screen after it is the phrase and not the files.
         if (_phrase.value == null && settings.isPhraseUnconfirmed(opened.vaultId)) makePhrase()
         synchronized(gate) {

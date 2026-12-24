@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.obscura.app.AppModel
+import dev.obscura.app.vault.Home
 import dev.obscura.app.media.MediaPermissions
 import dev.obscura.app.media.MediaPermissions.Level
 import dev.obscura.app.quietly
@@ -42,6 +43,7 @@ import java.time.format.FormatStyle
 fun BackupScreen(model: AppModel, state: BackupState, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val settings by model.settings.backup.collectAsState()
+    val home by model.settings.home.collectAsState()
 
     val askForNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     fun turnOn() {
@@ -126,6 +128,7 @@ fun BackupScreen(model: AppModel, state: BackupState, modifier: Modifier = Modif
         }
 
         ObscuraCard {
+            if (home is Home.Drive) SettingRow("Only on Wi-Fi", settings.wifiOnly) { model.setBackup(settings.copy(wifiOnly = it)) }
             SettingRow("Only while charging", settings.chargingOnly) { model.setBackup(settings.copy(chargingOnly = it)) }
             SettingRow("Include videos", settings.includeVideo) { model.setBackup(settings.copy(includeVideo = it)) }
         }

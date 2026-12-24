@@ -6,10 +6,12 @@ import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import dev.obscura.app.vault.Home
 import dev.obscura.app.vault.VaultRepository
 import java.util.concurrent.TimeUnit
 
@@ -81,13 +83,19 @@ object BackupScheduler {
     fun runAtUnlock(context: Context) =
         enqueue(context, ExistingWorkPolicy.REPLACE, chosen(context), atOnce = !settings(context).chargingOnly)
 
-    /** Someone asked for it. The charger does not matter then. */
-    fun runNow(context: Context) = enqueue(context, ExistingWorkPolicy.REPLACE, Constraints.Builder(), atOnce = true)
+    /** Someone asked for it. Neither the charger nor the kind of network matters then. */
+    fun runNow(context: Context) =
+        enqueue(context, ExistingWorkPolicy.REPLACE, Constraints.Builder().needsNetwork(context, NetworkType.CONNECTED), atOnce = true)
 
     private fun settings(context: Context) = VaultRepository.get(context).settings.backup.value
 
-    /** No network: the vault is on the phone. */
-    private fun chosen(context: Context) = Constraints.Builder().setRequiresCharging(settings(context).chargingOnly)
+    private fun chosen(context: Context) = Constraints.Builder()
+        .setRequiresCharging(settings(context).chargingOnly)
+        .needsNetwork(context, if (settings(context).wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+
+    /** Only for a vault in Google Drive. One on the phone is backed up in airplane mode as well. */
+    private fun Constraints.Builder.needsNetwork(context: Context, network: NetworkType) =
+        if (VaultRepository.get(context).settings.home.value is Home.Drive) setRequiredNetworkType(network) else this
 
     private fun enqueue(context: Context, policy: ExistingWorkPolicy, constraints: Constraints.Builder, atOnce: Boolean) {
         val request = OneTimeWorkRequestBuilder<BackupWorker>()

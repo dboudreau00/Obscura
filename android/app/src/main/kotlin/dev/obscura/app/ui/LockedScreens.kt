@@ -18,6 +18,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -29,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.obscura.app.AppModel
+import dev.obscura.app.vault.Home
 import dev.obscura.crypto.VaultExporter
 import dev.obscura.crypto.VaultState
 import kotlinx.coroutines.delay
@@ -107,10 +109,15 @@ private fun AnotherPlace(model: AppModel) {
 /** The folder is not there, or may not be used any more. Says which one, and takes nothing else in its place. */
 @Composable
 fun GoneScreen(model: AppModel, onPickFolder: () -> Unit, modifier: Modifier = Modifier) {
-    LockedPage(LockState.Denied, "The vault folder is out of reach", modifier) {
+    val home by model.settings.home.collectAsState()
+    LockedPage(LockState.Denied, if (home is Home.Drive) "Google Drive is out of reach" else "The vault folder is out of reach", modifier) {
         Explanation(model.gone.orEmpty())
         Button(onClick = model::look, modifier = Modifier.fillMaxWidth()) { Text("Try again") }
-        OutlinedButton(onClick = onPickFolder, modifier = Modifier.fillMaxWidth()) { Text("Choose the folder again") }
+        if (home is Home.Drive) {
+            OutlinedButton(onClick = model::connectDrive, modifier = Modifier.fillMaxWidth()) { Text("Connect Google Drive again") }
+        } else {
+            OutlinedButton(onClick = onPickFolder, modifier = Modifier.fillMaxWidth()) { Text("Choose the folder again") }
+        }
         AnotherPlace(model)
     }
 }

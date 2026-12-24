@@ -141,12 +141,19 @@ sealed interface Home {
         override val written get() = "$FOLDER$tree\n$name"
     }
 
+    /** In a folder of the app's own in Google Drive. [root] is that folder's id, once it is known. */
+    data class Drive(val root: String?) : Home {
+        override val written get() = "$DRIVE${root.orEmpty()}"
+    }
+
     companion object {
         private const val FOLDER = "folder:"
+        private const val DRIVE = "drive:"
 
         fun read(written: String?): Home? = when {
             written == Phone.written -> Phone
             written?.startsWith(FOLDER) == true -> written.removePrefix(FOLDER).let { Folder(it.substringBefore('\n'), it.substringAfter('\n')) }
+            written?.startsWith(DRIVE) == true -> Drive(written.removePrefix(DRIVE).ifEmpty { null })
             else -> null
         }
     }
