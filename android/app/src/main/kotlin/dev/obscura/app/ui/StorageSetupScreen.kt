@@ -8,15 +8,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /** Where should the vault live? The first thing asked, and again when someone wants another place. */
 @Composable
@@ -28,12 +29,13 @@ fun StorageSetupScreen(
     modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        LockMark(state = LockState.Locked, size = 72.dp)
-        Text("Where should your vault live?", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+        LockMark(state = LockState.Locked, size = 84.dp, modifier = Modifier.padding(top = 8.dp))
+        Wordmark(21.sp)
+        Text("Where should your vault live?", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp).semantics { heading() })
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Muted("Your files are encrypted on this phone before they are written anywhere.", Modifier.weight(1f))
             InfoBubble(
@@ -45,17 +47,13 @@ fun StorageSetupScreen(
                 ),
             )
         }
-        ObscuraCard(accent = true) {
+        ObscuraCard(Modifier.rise(0)) {
             SectionTitle("On this phone")
             Muted("In a place that only Obscura can open.")
-            Text(
-                "Removing the app deletes it, and there is no other copy.",
-                style = MaterialTheme.typography.bodySmall,
-                color = ObscuraStatus.warn,
-            )
-            Button(onClick = onUsePhone, modifier = Modifier.fillMaxWidth()) { Text("Keep it on this phone") }
+            Caution("Removing the app deletes it, and there is no other copy.")
+            GoldButton("Keep it on this phone", onUsePhone, Modifier.fillMaxWidth())
         }
-        ObscuraCard {
+        ObscuraCard(Modifier.rise(1)) {
             SectionTitle(
                 "In a folder you choose",
                 infoTitle = "A folder that is kept in sync",
@@ -65,10 +63,10 @@ fun StorageSetupScreen(
                 ),
             )
             Muted("Other apps can copy it to other places. It stays when you remove Obscura.")
-            OutlinedButton(onClick = onPickFolder, modifier = Modifier.fillMaxWidth()) { Text("Choose a folder") }
+            SecondButton("Choose a folder", onPickFolder, Modifier.fillMaxWidth())
         }
         if (onConnectDrive != null) {
-            ObscuraCard {
+            ObscuraCard(Modifier.rise(2)) {
                 SectionTitle(
                     "In Google Drive",
                     infoTitle = "What Obscura sees in your Drive",
@@ -78,12 +76,8 @@ fun StorageSetupScreen(
                     ),
                 )
                 Muted("In a folder called Obscura. Google keeps the files and cannot read them.")
-                Text(
-                    "Nobody has tried this with a real Google account yet. Keep another copy of your files.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ObscuraStatus.warn,
-                )
-                OutlinedButton(onClick = onConnectDrive, modifier = Modifier.fillMaxWidth()) { Text("Connect Google Drive") }
+                Caution("Nobody has tried this with a real Google account yet. Keep another copy of your files.")
+                SecondButton("Connect Google Drive", onConnectDrive, Modifier.fillMaxWidth())
             }
         }
     }

@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.os.Build
 import androidx.annotation.RequiresApi
+import androidx.core.graphics.createBitmap
 import dev.obscura.crypto.IntegrityException
 import dev.obscura.crypto.NotFoundException
 import dev.obscura.crypto.ObscuraVault
@@ -231,7 +232,7 @@ class Thumbnails(
             val (turnedWidth, turnedHeight) = if (head.isOnItsSide) stored.height to stored.width else stored.width to stored.height
             turn.postScale(whole.width().toFloat() / turnedWidth, whole.height().toFloat() / turnedHeight)
             turn.postTranslate(-seen.left.toFloat(), -seen.top.toFloat())
-            val small = Bitmap.createBitmap(seen.width(), seen.height(), Bitmap.Config.ARGB_8888)
+            val small = createBitmap(seen.width(), seen.height())
             Canvas(small).drawBitmap(stored, turn, Paint(Paint.FILTER_BITMAP_FLAG))
             stored.recycle()
             return small

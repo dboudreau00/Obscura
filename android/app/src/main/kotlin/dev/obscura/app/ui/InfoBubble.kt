@@ -4,8 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -24,11 +24,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -60,25 +62,13 @@ fun InfoBubble(
     var open by remember { mutableStateOf(false) }
     val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
 
-    Row(
-        modifier
-            .size(22.dp)
-            .border(1.dp, Gold.primary.copy(alpha = 0.45f), CircleShape)
-            .background(if (open) Gold.primary else androidx.compose.ui.graphics.Color.Transparent, CircleShape)
-            .clickable { open = true }
-            .semantics { contentDescription = "Show details $label" },
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
+    // Small to look at, and as large to touch as everything else: Compose gives what is smaller than 48 dp the room around it.
+    Box(
+        modifier.size(26.dp).clip(CircleShape).background(Ink.n700).border(1.dp, Ink.edge, CircleShape)
+            .clickable(role = Role.Button) { open = true }.semantics { contentDescription = "Show details $label" },
+        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            "i",
-            color = if (open) MaterialTheme.colorScheme.onPrimary else Gold.primary,
-            fontSize = 13.sp,
-            fontStyle = FontStyle.Italic,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
-            textAlign = TextAlign.Center,
-        )
+        Text("i", fontSize = 13.sp, lineHeight = 15.sp, fontStyle = FontStyle.Italic, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Serif)
     }
 
     if (open) {
@@ -86,6 +76,7 @@ fun InfoBubble(
             onDismissRequest = { open = false },
             sheetState = sheetState,
             containerColor = Ink.n750,
+            contentColor = Words.main,
         ) {
             Column(
                 Modifier
@@ -94,15 +85,12 @@ fun InfoBubble(
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LockGlyph(size = 18.dp)
-                    Text(title, style = MaterialTheme.typography.titleMedium, color = Gold.bright)
-                }
+                Text(title, style = MaterialTheme.typography.titleLarge)
                 body.forEach { paragraph ->
                     Text(
                         paragraph,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = Words.quiet,
                     )
                 }
             }

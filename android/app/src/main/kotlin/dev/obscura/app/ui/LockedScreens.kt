@@ -1,22 +1,21 @@
 package dev.obscura.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
@@ -27,8 +26,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.obscura.app.AppModel
 import dev.obscura.app.vault.Home
 import dev.obscura.crypto.VaultExporter
@@ -44,18 +49,33 @@ import kotlinx.coroutines.delay
  */
 @Composable
 private fun LockedPage(state: LockState, title: String, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Box(modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.TopCenter) {
+        // Large where there is room for it, and small when a keyboard needs the room.
+        val mark = (maxHeight * 0.22f).coerceIn(64.dp, 174.dp)
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+            Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 28.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            LockMark(state = state, size = 88.dp)
-            Text(title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+            LockMark(state = state, size = mark, modifier = Modifier.padding(top = mark / 5))
+            Wordmark(28.sp)
+            Text(
+                title, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = mark / 6, bottom = 4.dp).semantics { heading() },
+            )
             content()
         }
     }
 }
+
+/** What leads elsewhere, in a line of its own under what belongs here. */
+@Composable
+private fun Elsewhere(content: @Composable () -> Unit) {
+    HorizontalDivider(color = Ink.rim)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { content() }
+}
+
+private val Pill @Composable get() = MaterialTheme.shapes.extraLarge
 
 private fun stateOf(model: AppModel) = when {
     model.work != null -> LockState.Working
@@ -63,11 +83,18 @@ private fun stateOf(model: AppModel) = when {
     else -> LockState.Locked
 }
 
+/** What the vault is called: like the folder it is in. One in the app's own storage has no name. */
+fun nameOf(home: Home?): String = when (home) {
+    is Home.Folder -> home.name.trimEnd('/').substringAfterLast('/').ifEmpty { "Vault" }
+    is Home.Drive -> "Obscura"
+    else -> "Vault"
+}
+
 /** What is wrong with what was typed. */
 @Composable
 fun Problem(text: String?) {
     if (text != null) {
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.fillMaxWidth())
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = Words.danger, modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
     }
 }
 
@@ -80,10 +107,10 @@ fun CreateScreen(model: AppModel, modifier: Modifier = Modifier) {
     fun create() = model.create(password.text.toString(), again.text.toString())
 
     LockedPage(stateOf(model), "Create a vault", modifier) {
-        SecretField(password, "New password", enabled = idle, isWrong = model.problem != null, onTyped = model::typedAgain)
+        SecretField(password, "New password", isFirst = true, enabled = idle, isWrong = model.problem != null, onTyped = model::typedAgain)
         SecretField(again, "The same password again", enabled = idle, isWrong = model.problem != null, onTyped = model::typedAgain, onDone = ::create)
         Problem(model.problem)
-        Button(onClick = ::create, enabled = idle, modifier = Modifier.fillMaxWidth()) { Text("Create vault") }
+        GoldButton("Create vault", ::create, Modifier.fillMaxWidth(), enabled = idle, shape = Pill)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Muted("Nobody can reset this password. Next you get 24 words as a second way in.", Modifier.weight(1f))
             InfoBubble(
@@ -96,15 +123,16 @@ fun CreateScreen(model: AppModel, modifier: Modifier = Modifier) {
                 ),
             )
         }
-        AnotherPlace(model)
+        Elsewhere { AnotherPlace(model) }
     }
 }
 
 /** The way out of a wrong turn: another folder than the one with the vault, or the phone. */
 @Composable
-private fun AnotherPlace(model: AppModel) {
-    TextButton(onClick = { model.chooseHome(true) }, enabled = model.work == null) { Text("Use another place") }
-}
+private fun AnotherPlace(model: AppModel) = Link("Use another place", { model.chooseHome(true) }, enabled = model.work == null, padding = 0.dp)
+
+@Composable
+private fun FromKeyBackup(model: AppModel) = Link("Restore from a key backup", { model.restoring(true) }, enabled = model.work == null, padding = 0.dp)
 
 /** The folder is not there, or may not be used any more. Says which one, and takes nothing else in its place. */
 @Composable
@@ -112,21 +140,17 @@ fun GoneScreen(model: AppModel, onPickFolder: () -> Unit, modifier: Modifier = M
     val home by model.settings.home.collectAsState()
     LockedPage(LockState.Denied, if (home is Home.Drive) "Google Drive is out of reach" else "The vault folder is out of reach", modifier) {
         Explanation(model.gone.orEmpty())
-        Button(onClick = model::look, modifier = Modifier.fillMaxWidth()) { Text("Try again") }
-        if (home is Home.Drive) {
-            OutlinedButton(onClick = model::connectDrive, modifier = Modifier.fillMaxWidth()) { Text("Connect Google Drive again") }
-        } else {
-            OutlinedButton(onClick = onPickFolder, modifier = Modifier.fillMaxWidth()) { Text("Choose the folder again") }
-        }
-        AnotherPlace(model)
+        GoldButton("Try again", model::look, Modifier.fillMaxWidth(), shape = Pill)
+        if (home is Home.Drive) SecondButton("Connect Google Drive again", model::connectDrive, Modifier.fillMaxWidth()) else SecondButton("Choose the folder again", onPickFolder, Modifier.fillMaxWidth())
+        Elsewhere { AnotherPlace(model) }
     }
 }
 
 @Composable
 private fun Explanation(text: String) = Text(
     text,
-    style = MaterialTheme.typography.bodyMedium,
-    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    style = MaterialTheme.typography.bodyLarge,
+    color = Words.quiet,
     textAlign = TextAlign.Center,
 )
 
@@ -151,26 +175,25 @@ fun UnlockScreen(model: AppModel, modifier: Modifier = Modifier) {
         if (idle && password.text.isNotEmpty() && throttle.remainingMs == 0L) model.unlock(password.text.toString())
     }
 
-    LockedPage(stateOf(model), "Unlock your vault", modifier) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !byPhrase, onClick = { byPhrase = false; model.typedAgain() }, label = { Text("Password") })
-            FilterChip(selected = byPhrase, onClick = { byPhrase = true; model.typedAgain() }, label = { Text("Recovery phrase") })
-        }
+    val home by model.settings.home.collectAsState()
+    LockedPage(stateOf(model), nameOf(home), modifier) {
         if (byPhrase) {
             PhraseField(phrase, { phrase = it; model.typedAgain() }, "Your 24 words", check, enabled = idle)
             Problem(model.problem)
-            Button(onClick = { model.unlockWithPhrase(phrase) }, enabled = idle && check.isComplete, modifier = Modifier.fillMaxWidth()) {
-                Text("Unlock with the phrase")
-            }
+            GoldButton("Unlock with the phrase", { model.unlockWithPhrase(phrase) }, Modifier.fillMaxWidth(), enabled = idle && check.isComplete, shape = Pill)
         } else {
-            SecretField(password, "Password", enabled = idle, isWrong = model.problem != null, onTyped = model::typedAgain, onDone = ::unlock)
+            SecretField(password, "Password", isFirst = true, enabled = idle, isWrong = model.problem != null, onTyped = model::typedAgain, onDone = ::unlock)
             Problem(model.problem)
-            Button(onClick = ::unlock, enabled = idle && password.text.isNotEmpty() && wait == 0L, modifier = Modifier.fillMaxWidth()) {
-                Text(if (wait > 0) "Wait ${(wait + 999) / 1000} s" else "Unlock")
-            }
+            GoldButton(
+                if (wait > 0) "Wait ${(wait + 999) / 1000} s" else "Unlock", ::unlock, Modifier.fillMaxWidth(),
+                enabled = idle && password.text.isNotEmpty() && wait == 0L, shape = Pill,
+            )
         }
-        TextButton(onClick = { model.restoring(true) }, enabled = idle) { Text("Restore from a key backup") }
-        AnotherPlace(model)
+        Link(if (byPhrase) "Use the password" else "Forgot the password?", { byPhrase = !byPhrase; model.typedAgain() }, Modifier.align(Alignment.Start), enabled = idle, padding = 0.dp)
+        Elsewhere {
+            AnotherPlace(model)
+            FromKeyBackup(model)
+        }
     }
 }
 
@@ -183,9 +206,9 @@ fun UnusableScreen(model: AppModel, modifier: Modifier = Modifier) {
         Explanation(found.problem?.message.orEmpty())
         // A newer version's vault is not damaged, and an old manifest over it would do that.
         if (found.state != VaultState.NEWER) {
-            Button(onClick = { model.restoring(true) }, modifier = Modifier.fillMaxWidth()) { Text("Restore from a key backup") }
+            GoldButton("Restore from a key backup", { model.restoring(true) }, Modifier.fillMaxWidth(), shape = Pill)
         }
-        AnotherPlace(model)
+        Elsewhere { AnotherPlace(model) }
     }
 }
 
@@ -213,7 +236,7 @@ fun RestoreScreen(model: AppModel, onPick: () -> Unit, modifier: Modifier = Modi
             )
         }
         if (backup == null) {
-            Button(onClick = onPick, enabled = idle, modifier = Modifier.fillMaxWidth()) { Text("Choose the key backup") }
+            GoldButton("Choose the key backup", onPick, Modifier.fillMaxWidth(), enabled = idle, shape = Pill)
         } else {
             val byPhrase = backup.protection == VaultExporter.Protection.RECOVERY_PHRASE
             if (backup.protection == VaultExporter.Protection.PASSPHRASE) {
@@ -222,13 +245,14 @@ fun RestoreScreen(model: AppModel, onPick: () -> Unit, modifier: Modifier = Modi
             if (!byPhrase) SecretField(password, "Password of the vault", enabled = idle && words.isBlank(), isWrong = model.problem != null, onTyped = model::typedAgain)
             PhraseField(words, { words = it; model.typedAgain() }, if (byPhrase) "Your 24 words" else "Or your 24 words", check, enabled = idle)
             Problem(model.problem)
-            Button(
-                onClick = { model.restoreVault(passphrase.text.toString(), password.text.toString(), words) },
-                enabled = idle && if (words.isBlank()) !byPhrase && password.text.isNotEmpty() else check.isComplete,
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Restore and unlock") }
-            TextButton(onClick = onPick, enabled = idle) { Text("Choose another file") }
+            GoldButton(
+                "Restore and unlock", { model.restoreVault(passphrase.text.toString(), password.text.toString(), words) }, Modifier.fillMaxWidth(),
+                enabled = idle && if (words.isBlank()) !byPhrase && password.text.isNotEmpty() else check.isComplete, shape = Pill,
+            )
         }
-        TextButton(onClick = { model.restoring(false) }, enabled = idle) { Text("Back") }
+        Elsewhere {
+            Link("Back", { model.restoring(false) }, enabled = idle, padding = 0.dp)
+            if (backup != null) Link("Choose another file", onPick, enabled = idle, padding = 0.dp)
+        }
     }
 }

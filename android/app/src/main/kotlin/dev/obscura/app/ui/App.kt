@@ -13,26 +13,32 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,15 +49,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.obscura.app.AppModel
 import dev.obscura.app.AppModel.Saving
 import dev.obscura.app.Kind
+import dev.obscura.crypto.TrashItem
 import dev.obscura.crypto.VaultState
 import kotlinx.coroutines.delay
 
@@ -111,7 +133,26 @@ fun ObscuraApp(model: AppModel) {
     BackHandler(enabled = place == Place.OPEN && (section != Section.Files || model.canGoUp)) {
         if (section != Section.Files) section = Section.Files else model.goUp()
     }
-    var renamed by remember { mutableStateOf<AppModel.Row?>(null) }
+    // Each of these names a file, so none of them may outlive the open vault.
+    var renamed by remember(place) { mutableStateOf<AppModel.Row?>(null) }
+
+    // The box with the password is gone, and the next one on the page would take the keyboard over from it.
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(place) {
+        focus.clearFocus(force = true)
+        keyboard?.hide()
+    }
+
+    // In the trash there is nothing to open, so a tap chooses. What is not there any more is not chosen either.
+    var thrown by remember(place) { mutableStateOf(emptyList<TrashItem>()) }
+    var purged by remember(place) { mutableStateOf<List<TrashItem>?>(null) }
+    LaunchedEffect(model.trash, section) { thrown = if (section == Section.Trash) thrown.filter { item -> model.trash?.any { it.id == item.id } == true } else emptyList() }
+    BackHandler(enabled = thrown.isNotEmpty()) { thrown = emptyList() }
+
+    // Out here, so that closing a photo leads back to where it was opened.
+    val files = remember(place, model.path, model.searched) { LazyListState() }
+    val photos = remember(place, model.isInPhotos) { LazyGridState() }
 
     val viewed = model.viewed
     if (viewed != null && place == Place.OPEN) {
@@ -121,12 +162,22 @@ fun ObscuraApp(model: AppModel) {
 
     Frame(
         model,
-        lockState = if (model.work != null) LockState.Working else if (locked) LockState.Locked else LockState.Unlocked,
+        // Before the vault is open the page itself has the lock, large.
+        header = if (place != Place.OPEN && place != Place.PHRASE) null else ({
+            Header(nameOf(home).takeIf { place == Place.OPEN }, if (model.work != null) LockState.Working else LockState.Unlocked, model.repository::lock)
+        }),
         section = section.takeIf { place == Place.OPEN },
         onSection = { section = it },
-        actions = if (place != Place.OPEN || section != Section.Files || model.chosen.isEmpty()) null else ({
-            ChoiceBar(model, onSave = { row -> save(Saving.Copy(row), Kind.typeOf(row.entry.name)) }, onRename = { renamed = it }, Modifier.navigationBarsPadding())
-        }),
+        actions = when {
+            place != Place.OPEN -> null
+            section == Section.Files && model.chosen.isNotEmpty() -> ({
+                ChoiceBar(model, onSave = { row -> save(Saving.Copy(row), Kind.typeOf(row.entry.name)) }, onRename = { renamed = it })
+            })
+            section == Section.Trash && thrown.isNotEmpty() -> ({
+                TrashBar(thrown, onRestore = { model.restore(thrown) }, onPurge = { purged = thrown }, onClose = { thrown = emptyList() })
+            })
+            else -> null
+        },
     ) { modifier ->
         AnimatedContent(
             targetState = Triple(place, section, model.isInPhotos),
@@ -158,16 +209,19 @@ fun ObscuraApp(model: AppModel) {
                 }
                 Place.OPEN -> when (tab) {
                     Section.Files -> if (isInPhotos) {
-                        PhotosScreen(model, onSave = { row -> save(Saving.Copy(row), Kind.typeOf(row.entry.name)) })
+                        PhotosScreen(model, photos, onSave = { row -> save(Saving.Copy(row), Kind.typeOf(row.entry.name)) })
                     } else {
                         FilesScreen(
-                            model,
+                            model, files,
                             onAdd = { model.ask { filePicker.launch(arrayOf("*/*")) } },
                             onSave = { row -> save(Saving.Copy(row), Kind.typeOf(row.entry.name)) },
                             onRename = { renamed = it },
                         )
                     }
-                    Section.Trash -> TrashScreen(model)
+                    Section.Trash -> TrashScreen(
+                        model, thrown, onPurge = { purged = it },
+                        onChoose = { item -> thrown = if (thrown.any { it.id == item.id }) thrown.filter { it.id != item.id } else thrown + item },
+                    )
                     Section.Backup -> BackupScreen(model, backup)
                     Section.Settings -> SettingsScreen(
                         model,
@@ -180,6 +234,7 @@ fun ObscuraApp(model: AppModel) {
         }
     }
 
+    purged?.let { items -> PurgeDialog(items, { purged = null }) { model.purge(items) } }
     renamed?.let { row ->
         NameDialog("Rename", row.entry.name, "Rename", isFile = !row.entry.isDirectory, onDismiss = { renamed = null }) { name, done -> model.rename(row, name, done) }
     }
@@ -194,86 +249,113 @@ fun KeepScreenOn(on: Boolean) {
     }
 }
 
-/** What every page shares: the bar with the mark, what happened last, and what is going on. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** What every page shares: the ground, the lock over the open vault, what happened last, and what is going on. */
 @Composable
 private fun Frame(
-    model: AppModel, lockState: LockState, section: Section?, onSection: (Section) -> Unit,
+    model: AppModel, header: (@Composable () -> Unit)?, section: Section?, onSection: (Section) -> Unit,
     /** In the place of the sections while something is chosen. */
     actions: (@Composable () -> Unit)?,
     content: @Composable (Modifier) -> Unit,
 ) {
+    val isTyping = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        LockMark(state = lockState, size = 24.dp)
-                        Text("OBSCURA", style = MaterialTheme.typography.titleMedium, color = Gold.primary)
-                    }
-                },
-                actions = { if (section != null) TextButton(onClick = model.repository::lock) { Text("Lock") } },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-            )
-        },
+        topBar = { header?.invoke() },
         bottomBar = {
-            Column {
-                WorkBar(model.work, Modifier.then(if (section == null) Modifier.navigationBarsPadding() else Modifier))
-                if (actions != null) actions() else if (section != null) Sections(section, onSection)
+            Column(Modifier.imePadding()) {
+                // Over the menu and under the page, so that it never lies on something that could be touched.
+                val isLast = section == null || isTyping
+                NoticeCard(model.notice, model::closeNotice, Modifier.then(if (isLast && model.work == null) Modifier.navigationBarsPadding() else Modifier))
+                WorkBar(model.work, Modifier.then(if (isLast) Modifier.navigationBarsPadding() else Modifier))
+                if (actions != null) actions() else if (section != null && !isTyping) Sections(section, onSection)
             }
         },
-        containerColor = MaterialTheme.colorScheme.background,
-    ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
-            NoticeCard(model.notice, model::closeNotice)
-            content(Modifier.weight(1f))
-        }
+        containerColor = Color.Transparent,
+        contentColor = Words.main,
+        modifier = Modifier.background(Ink.n950).ground(isClosed = header == null),
+    ) { padding -> content(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) }
+}
+
+/** The lock, the name of the vault, and the way out. Without a [name] it is the page with the phrase, which nobody should leave yet. */
+@Composable
+private fun Header(name: String?, state: LockState, onLock: () -> Unit) = Row(
+    Modifier.statusBarsPadding().fillMaxWidth().heightIn(min = 60.dp).padding(start = 16.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically,
+) {
+    LockMark(state = state, size = 44.dp, modifier = Modifier.padding(end = 12.dp))
+    if (name == null) {
+        Wordmark(18.sp)
+    } else {
+        Text(
+            name, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).semantics { heading() },
+        )
+        Link("Lock", onLock)
     }
 }
 
+/** One entry of the bar at the bottom. */
 @Composable
-private fun Sections(current: Section, onSection: (Section) -> Unit) {
-    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-        Section.entries.forEach { item ->
-            NavigationBarItem(
-                selected = item == current,
-                onClick = { onSection(item) },
-                // The label next to it says what it is.
-                icon = { Icon(item.icon, contentDescription = null) },
-                label = { Text(item.label) },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = Gold.bright,
-                    selectedTextColor = Gold.bright,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    indicatorColor = Gold.veil,
-                ),
-            )
-        }
+fun RowScope.BarItem(icon: ImageVector, label: String, color: Color, modifier: Modifier = Modifier, isCurrent: Boolean = false) = Column(
+    modifier.weight(1f).heightIn(min = 64.dp).padding(horizontal = 2.dp, vertical = 8.dp),
+    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
+) {
+    // The label under it says what it is.
+    Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
+    Text(
+        label, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1, softWrap = false,
+        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+        // Not by its color alone.
+        modifier = Modifier.drawBehind { if (isCurrent) drawRect(color, Offset(0f, size.height + 2.dp.toPx()), Size(size.width, 1.5.dp.toPx())) },
+    )
+}
+
+/** What the bar at the bottom lies on. */
+fun Modifier.bar(): Modifier = background(Brush.verticalGradient(listOf(Color(0xFF181820), Ink.n850))).drawBehind { drawRect(Ink.line, size = Size(size.width, 1.dp.toPx())) }
+
+@Composable
+private fun Sections(current: Section, onSection: (Section) -> Unit) = Row(Modifier.fillMaxWidth().bar().navigationBarsPadding().padding(horizontal = 8.dp).selectableGroup()) {
+    Section.entries.forEach { item ->
+        BarItem(
+            item.icon, item.label, if (item == current) Gold.bright else Words.quiet, isCurrent = item == current,
+            modifier = Modifier.clip(MaterialTheme.shapes.extraSmall).selectable(item == current, role = Role.Tab) { onSection(item) },
+        )
     }
 }
 
 /** What happened, and what to do about it. It stays until it is closed: a sentence that matters needs more than four seconds. */
 @Composable
-fun NoticeCard(notice: AppModel.Notice?, onClose: () -> Unit) {
+fun NoticeCard(notice: AppModel.Notice?, onClose: () -> Unit, modifier: Modifier = Modifier) {
     AnimatedVisibility(visible = notice != null) {
         // Kept while it fades out.
         val shown = remember { mutableStateOf(notice) }.also { if (notice != null) it.value = notice }.value ?: return@AnimatedVisibility
-        Column(
-            Modifier
-                .padding(horizontal = 16.dp, vertical = 6.dp)
+        val shape = MaterialTheme.shapes.extraSmall
+        val color = if (shown.isBad) Words.danger else Gold.primary
+        Row(
+            modifier
+                .padding(horizontal = 14.dp, vertical = 8.dp)
                 .fillMaxWidth()
-                .background(Ink.n750, MaterialTheme.shapes.small)
-                .border(1.dp, if (shown.isBad) ObscuraStatus.bad else Gold.primary.copy(alpha = 0.45f), MaterialTheme.shapes.small)
-                .padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 2.dp),
+                .shadow(12.dp, shape, ambientColor = color, spotColor = color)
+                .background(Color(0xFF25232A), shape)
+                .border(1.dp, color.copy(alpha = 0.74f), shape)
+                .padding(start = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(shown.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 8.dp).semantics { liveRegion = LiveRegionMode.Polite })
-            Row(Modifier.align(Alignment.End)) {
-                if (shown.action != null) TextButton(onClick = { onClose(); shown.act() }) { Text(shown.action) }
-                TextButton(onClick = onClose) { Text("Close") }
-            }
+            if (shown.isBad) Icon(ObscuraIcons.warning, contentDescription = null, tint = color, modifier = Modifier.padding(end = 12.dp).size(20.dp))
+            Text(
+                shown.text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f).padding(vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            if (shown.action != null) Link(shown.action, { onClose(); shown.act() }, padding = 10.dp)
+            IconAction(ObscuraIcons.close, "Close", onClose, tint = Gold.bright)
         }
     }
+}
+
+/** A gold line in a dark one. Without [share] it only says that something is going on. */
+@Composable
+fun Progress(share: Float?) {
+    val modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
+    if (share == null) LinearProgressIndicator(modifier, color = Gold.primary, trackColor = Ink.edge)
+    else LinearProgressIndicator({ share }, modifier, color = Gold.primary, trackColor = Ink.edge, drawStopIndicator = {})
 }
 
 @Composable
@@ -285,17 +367,14 @@ fun WorkBar(work: AppModel.Work?, modifier: Modifier) {
         takesLong = true
     }
     if (work == null || !takesLong) return
-    Column(modifier.fillMaxWidth().background(Ink.n850)) {
-        LinearProgressIndicator(Modifier.fillMaxWidth())
-        Row(Modifier.padding(start = 16.dp, end = 8.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+    Column(modifier.padding(horizontal = 14.dp, vertical = 8.dp).fillMaxWidth().panel(MaterialTheme.shapes.medium).padding(start = 18.dp, top = 4.dp, end = 10.dp, bottom = 16.dp)) {
+        Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (work.detail.isEmpty()) work.title else "${work.title}: ${work.detail}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             )
-            if (work.canStop) TextButton(onClick = work::stop) { Text("Stop") }
+            if (work.canStop) Link("Stop", work::stop)
         }
+        Box(Modifier.padding(end = 8.dp)) { Progress(null) }
     }
 }

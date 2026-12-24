@@ -21,7 +21,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -86,9 +85,9 @@ fun ViewerScreen(model: AppModel, first: Row, onSave: (Row) -> Unit) {
 @Composable
 private fun ViewerBar(name: String, onSave: () -> Unit, onClose: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f))
-        TextButton(onClick = onSave) { Text("Save a copy") }
-        TextButton(onClick = onClose) { Text("Close") }
+        Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f))
+        Link("Save a copy", onSave)
+        IconAction(ObscuraIcons.close, "Close", onClose)
     }
 }
 

@@ -102,7 +102,7 @@ class JourneyTest {
         throw AssertionError("there is no button $text, and the screen shows ${texts()}")
     }
 
-    private fun texts() = device.findObjects(By.text(Pattern.compile(".+"))).map { it.text }
+    private fun texts() = steady { device.findObjects(By.text(Pattern.compile(".+"))).map { it.text } }
 
     private fun type(field: Int, text: String) = steady {
         find(By.clazz("android.widget.EditText"))
@@ -227,7 +227,7 @@ class JourneyTest {
     }
 
     private fun unlock() {
-        see("Unlock your vault")
+        see("Forgot the password?")
         type(0, PASSWORD)
         tap("Unlock")
         find(By.text("Lock"), 40)
@@ -270,13 +270,28 @@ class JourneyTest {
         see("2 files restored")
         until("all of them again") { model.index?.photos?.size == before }
 
-        // One of them large, and Back leads to where it was opened.
-        steady { find(By.text(one)).click() }
+        // One of them large, far down on the page, and Back leads to where it was opened.
+        steady { find(By.scrollable(true)).scroll(Direction.DOWN, 2f) }
+        device.waitForIdle()
+        val far = photosOnTheScreen().let { it[it.size / 2] }
+        assertTrue("the page has moved", one !in texts())
+        steady { find(By.text(far)).click() }
         see("Save a copy")
         device.pressBack()
-        see(DateTimeFormatter.ofPattern("LLLL yyyy").format(LocalDate.now()))
+        see("Hide photos")
+        assertTrue("$far is still there: ${texts()}", device.wait(Until.hasObject(By.text(far)), 5_000))
         device.pressBack()
         see("Latest photos")
+
+        // A question about a file does not outlive the open vault, and neither does the file's name.
+        val name = photosOnTheScreen().first()
+        steady { find(By.text(name)).longClick() }
+        tap("Rename")
+        find(By.desc("Name"))
+        model.repository.lock()
+        assertTrue("the question is gone", device.wait(Until.gone(By.desc("Name")), 5_000))
+        assertTrue("no name of a file is left: ${texts()}", name !in texts())
+        unlock()
         assertPhotosAreStored(checkNotNull(model.repository.current()))
     }
 
@@ -355,7 +370,7 @@ class JourneyTest {
         assertTrue("the manifest is there", "vault.obscura.json" in shell("ls $folder"))
         assertPhotosAreStored(checkNotNull(model.repository.current()))
         tryTheFolder(checkNotNull(model.repository.current()))
-        tap("Close")
+        touch(By.desc("Close"))
         tap("Lock")
         unlock()
         assertPhotosAreStored(checkNotNull(model.repository.current()))
