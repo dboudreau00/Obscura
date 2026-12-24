@@ -316,6 +316,7 @@ internal static partial class Journeys
             ("webp without loss", "1x1 1", Convert.FromBase64String("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")),
             ("webp with extras", "1x1 1", Convert.FromBase64String("UklGRkoAAABXRUJQVlA4WAoAAAAQAAAAAAAAAAAAQUxQSAwAAAARBxAR/Q9ERP8DAABWUDggGAAAABQBAJ0BKgEAAQAAAP4AAA3AAP7mtQAAAA==")),
             ("avif, the largest of its parts", "4000x3000 1", avif),
+            ("jpeg with filling between its parts", "300x200 1", [0xFF, 0xD8, 0xFF, 0xFF, .. Jpeg(300, 200, 1).AsSpan(2)]),
             ("text", "none", Enc.Utf8("this is a text and no picture, whatever its name says about it")),
             ("a video", "none", [.. Box("ftyp", "isom"u8.ToArray(), new byte[16]), .. Box("moov", new byte[40])]),
         };
@@ -325,7 +326,8 @@ internal static partial class Journeys
             Expect(name, expected, Head(bytes));
             for (var length = 0; length < Math.Min(bytes.Length, 400); length++)
             {
-                if (Head(bytes.AsSpan(0, length)) is not ("more" or "none") and var early && early != expected) throw new Failed($"{name}, only {length} bytes of it: {early}");
+                // "none" would be the end of it, and the rest of the file is never looked at.
+                if (Head(bytes.AsSpan(0, length)) is not "more" and var early && early != expected) throw new Failed($"{name}, only {length} bytes of it: {early}");
             }
             for (var i = 0; i < 20_000; i++)
             {

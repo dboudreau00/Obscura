@@ -41,6 +41,9 @@ class PictureHeadTest {
             box("ftyp", "heicmif1heic".toByteArray(), ByteArray(8)) +
                 box("meta", ByteArray(4), box("hdlr", ByteArray(24)), box("iprp", box("ipco", box("ispe", size(160, 120)), box("ispe", size(4000, 3000))))) + box("mdat", ByteArray(64)),
         ),
+        Triple("jpeg with filling between its parts", "300x200 1", hex("FFD8 FFFFFFE00010 4A46494600 0101 00 0001 0001 0000 FFFFC0 0011 08 00C8 012C 03 01 11 00 02 11 01 03 11 01")),
+        Triple("jpeg without a size", "None", hex("FFD8 FFE00010 4A46494600 0101 00 0001 0001 0000 FFDA 000C 03 01 00 02 11 03 11 00 3F 00") + ByteArray(40)),
+        Triple("png without any width", "None", hex("89504E470D0A1A0A 0000000D 49484452 00000000 000000C8 08 06 00 00 00 00000000")),
         Triple("text", "None", "this is a text and no picture, whatever its name says about it".toByteArray()),
         Triple("a video", "None", box("ftyp", "isom".toByteArray(), ByteArray(16)) + box("moov", ByteArray(40))),
     )
@@ -56,8 +59,9 @@ class PictureHeadTest {
     @Test
     fun `half of a head is no answer yet, and never a wrong one`() = formats.forEach { (name, expected, bytes) ->
         for (length in bytes.indices) {
+            // "None" would be the end of it, and the rest of the file is never looked at.
             val early = say(bytes, length)
-            assertTrue("$name, only $length bytes: $early", early in listOf("More", "None", expected))
+            assertTrue("$name, only $length bytes: $early", early == "More" || early == expected)
         }
     }
 

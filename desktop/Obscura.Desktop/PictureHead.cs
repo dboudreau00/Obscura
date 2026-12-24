@@ -156,7 +156,8 @@ internal sealed record PictureHead(int Width, int Height, int Orientation = 1)
         var cut = false;
         void Look(ReadOnlySpan<byte> all, int from, int to, string inside)
         {
-            for (var at = from; at + 8 <= to;)
+            var at = from;
+            while (at + 8 <= to)
             {
                 long length = BinaryPrimitives.ReadUInt32BigEndian(all[at..]);
                 // To the end of the file, or a length of 64 bits. Neither has the answer in it.
@@ -177,6 +178,8 @@ internal sealed record PictureHead(int Width, int Height, int Orientation = 1)
                 if ((name, inside) is ("iprp", "meta") or ("ipco", "iprp")) Look(all, at + 8, end, name);
                 at = end;
             }
+            // Not even the beginning of the next one is there yet.
+            if (at < all.Length && to == all.Length) cut = true;
         }
         Look(bytes, 0, bytes.Length, "");
         more = largest is null && cut;

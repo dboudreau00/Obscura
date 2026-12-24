@@ -149,6 +149,8 @@ data class PictureHead(val width: Int, val height: Int, val orientation: Int = 1
                     if (name == "iprp" && inside == "meta" || name == "ipco" && inside == "iprp") look(at + 8, end, name)
                     at = end
                 }
+                // Not even the beginning of the next one is there yet.
+                if (at < length && to == length) isCut = true
             }
             look(0, length, "")
             return largest?.let { Answer.Known(it) } ?: if (isCut) Answer.More else Answer.None

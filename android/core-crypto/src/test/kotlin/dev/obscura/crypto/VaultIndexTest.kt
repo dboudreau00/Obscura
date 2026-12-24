@@ -37,7 +37,10 @@ class VaultIndexTest {
         on("2026-05-01", "Camera Roll/2024/07/b.jpg", "Camera Roll/2024/07/a.jpg", "film.mp4", "letter.pdf", "drawing.svg")
         on("2026-06-01", "deleted.jpg")
         Trash.move(vault, "deleted.jpg")
-        assertEquals("Camera Roll/2024/07/b.jpg | Camera Roll/2024/07/a.jpg | old.jpg | Trip/deep/down/first.PNG", read().photos.joinToString(" | "))
+        val seen = mutableListOf<String>()
+        val index = VaultIndex.read(vault) { _, path -> path.also { seen += it } }
+        assertEquals("Camera Roll/2024/07/b.jpg | Camera Roll/2024/07/a.jpg | old.jpg | Trip/deep/down/first.PNG", index.photos.joinToString(" | "))
+        assertEquals("nobody looks into the trash for this", emptyList<String>(), seen.filter { it.startsWith(ObscuraVault.INTERNAL_FOLDER) })
     }
 
     @Test
@@ -78,6 +81,13 @@ class VaultIndexTest {
         backend.before = null
         vault.lock()
         failsWith<VaultLockedException>("a lock") { read() }
+    }
+
+    @Test
+    fun `half of a vault is never taken for all of it, when it is locked on the way`() {
+        on("2026-03-01", "A/a.jpg", "B/b.jpg", "C/c.jpg")
+        var folders = 0
+        failsWith<VaultLockedException>("locked at the third folder") { read { if (++folders == 3) vault.lock() } }
     }
 
     @Test
