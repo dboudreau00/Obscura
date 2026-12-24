@@ -94,7 +94,7 @@ internal static partial class Journeys
         Expect("whoever is asked cannot read the answer", false, app.Screen.Split(" | ").Any(RecoveryPhrase.Words.Contains));
         await app.Shot("04-phrase-question");
         await app.Click("Open the vault");
-        ExpectText("an empty quiz", "Not the same as on the screen", app.Screen);
+        ExpectText("an empty quiz", "These are not the words you were shown", app.Screen);
         await app.Click("Show the words again");
         Expect("they are the same", string.Join(' ', words), string.Join(' ', PhraseOnScreen(app)));
         await PassQuiz(app, words, "Open the vault");

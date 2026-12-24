@@ -98,7 +98,7 @@ public partial class MainWindow
             var right = positions.Select((position, i) => (boxes[i].Text ?? "").Trim().Equals(list[position], StringComparison.OrdinalIgnoreCase));
             if (!right.All(ok => ok))
             {
-                problem.Say("Not the same as on the screen. Check your copy against the numbers.");
+                problem.Say("These are not the words you were shown. Check your copy, or look at the words again.");
                 return;
             }
             problem.Say(null);

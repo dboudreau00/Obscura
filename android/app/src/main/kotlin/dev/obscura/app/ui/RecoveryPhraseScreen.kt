@@ -117,7 +117,7 @@ fun RecoveryPhraseScreen(
                             onDone = ::check,
                         )
                     }
-                    if (checked && !asked.all(::isRight)) Problem("Not the same as on the screen. Check your copy against the numbers.")
+                    if (checked && !asked.all(::isRight)) Problem("These are not the words you were shown. Check your copy, or look at the words again.")
                     Button(onClick = ::check, modifier = Modifier.fillMaxWidth()) { Text("Done") }
                     OutlinedButton(onClick = { confirming = false }, modifier = Modifier.fillMaxWidth()) { Text("Show the words again") }
                 } else if (!visible) {
