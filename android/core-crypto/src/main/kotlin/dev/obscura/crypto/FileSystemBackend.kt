@@ -37,7 +37,7 @@ import java.nio.file.attribute.BasicFileAttributes
  * [create] makes the folder if it is missing. Off by default: a vault folder that has gone must be reported, and
  * making an empty one in its place turns "where is my vault" into "you have no vault".
  */
-class FileSystemBackend(root: File, create: Boolean = false) : StorageBackend {
+class FileSystemBackend(root: File, create: Boolean = false, override val isPrivate: Boolean = false) : StorageBackend {
 
     override val kind: String = "filesystem"
 

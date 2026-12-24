@@ -463,6 +463,9 @@ class ObscuraVault private constructor(
 
     internal fun folderPrefix(dirId: String): String = "${ObscuraCrypto.directoryPath(masterKey.macKey, dirId)}/"
 
+    /** Everything that lies in a folder as storage sees it, whether it can be read or not. */
+    internal fun objectsIn(folder: String): List<String> = backend.list(folderPrefix(resolveDirectory(splitPath(folder), create = false)))
+
     private fun objectPath(dirId: String, name: String, isDirectory: Boolean = false): String =
         folderPrefix(dirId) + ObscuraCrypto.encryptName(masterKey, dirId, name, isDirectory)
 

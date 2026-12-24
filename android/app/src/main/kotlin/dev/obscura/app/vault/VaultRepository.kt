@@ -77,7 +77,8 @@ class VaultRepository private constructor(private val context: Context) {
 
     /** Never another place than the one that was chosen, whatever is wrong with that one. */
     private fun backend(home: Home? = settings.home.value): StorageBackend = when (home) {
-        Home.Phone -> FileSystemBackend(phone, create = true)
+        // Android lets no other app in here.
+        Home.Phone -> FileSystemBackend(phone, create = true, isPrivate = true)
         is Home.Folder -> TreeBackend(PickedFolder(context, home.tree.toUri()), home.name)
         is Home.Drive -> {
             val access = drive ?: throw ObscuraException("This version of Obscura cannot use Google Drive. Choose another place, or install the version that can.")
@@ -118,9 +119,7 @@ class VaultRepository private constructor(private val context: Context) {
      * phone stays until someone removes it. When this is cut off, the next attempt goes on where it ended.
      */
     suspend fun moveTo(folder: Home.Folder, isStopped: () -> Boolean, onProgress: (done: Long, total: Long) -> Unit): Boolean = use { open ->
-        val place = backend(folder)
-        if (!VaultCopy.run(open.backend, place, isStopped, onProgress)) return@use false
-        val moved = open.at(place)
+        val moved = synchronized(rescuing) { VaultCopy.move(open, backend(folder), isStopped, ::tellRescued, onProgress) } ?: return@use false
         synchronized(gate) {
             if (open.isLocked) {
                 moved.lock()
@@ -275,11 +274,17 @@ class VaultRepository private constructor(private val context: Context) {
         isFolderClean = true
     }
 
+    /** One at a time. The one that begins with every unlock would write to a vault that is being moved. */
+    private val rescuing = Any()
+
+    private fun tellRescued(result: ZeroKeyRescue.Result) {
+        if (result.rescued > 0 || result.failures.isNotEmpty()) _rescued.value = result
+    }
+
     /** What version 0.5 stored after a lock comes back into the vault. See [ZeroKeyRescue]. */
     private fun rescue(opened: ObscuraVault) {
         try {
-            val result = ZeroKeyRescue.run(opened)
-            if (result.rescued > 0 || result.failures.isNotEmpty()) _rescued.value = result
+            tellRescued(synchronized(rescuing) { ZeroKeyRescue.run(opened) })
         } catch (_: Exception) {
             // Locked again, or the storage is in trouble. It is tried at every unlock, and nothing is removed before
             // its new copy has been read back.

@@ -137,6 +137,24 @@ class ZeroKeyRescueTest {
     }
 
     @Test
+    fun `what someone else puts into a shared place is not taken in and not deleted`() = withFolder { disk ->
+        FakeDrive().use { drive ->
+            for (shared in listOf(TreeBackend(FakeTree(), "Vault"), drive.client(), FileSystemBackend(disk))) {
+                val vault = newVault(shared)
+                vault.write("mine.txt", "mine")
+                // Everybody can do this who can write there. The manifest is no secret, and neither are zeros.
+                val planted = ObscuraVault.attach(vault.manifest, ObscuraCrypto.MasterKey.ofZeros(), shared)
+                planted.write("Camera Roll/planted.jpg", "planted")
+                val before = snapshot(shared)
+
+                assertEquals(shared.kind, ZeroKeyRescue.Result(0, emptyList()), ZeroKeyRescue.run(vault))
+                assertEquals("${shared.kind}: nothing of it is in the vault", "mine.txt", vault.names())
+                assertEquals("${shared.kind}: and it was not touched", before, snapshot(shared))
+            }
+        }
+    }
+
+    @Test
     fun `a lock ends it`() {
         harm()
         failsWith<VaultLockedException>("locked after the first file") { ZeroKeyRescue.run(vault) { vault.lock() } }

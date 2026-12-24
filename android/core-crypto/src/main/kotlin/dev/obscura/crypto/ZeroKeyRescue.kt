@@ -10,6 +10,9 @@ import java.security.MessageDigest
  * was encrypted under zeros: anyone with the folder can read it, and it is missing from the vault, where the app
  * counted it as done. All of it hangs from the folder that zeros derive for the top of the vault, so one listing tells
  * whether there is any.
+ *
+ * That version kept the vault inside the app and nowhere else. Zeros are a key that everybody has, so what is found under
+ * them in a folder or in a cloud may come from anyone who can write there. It is left alone.
  */
 object ZeroKeyRescue {
     /** Where the rescued files go. Not to their old places: there may be a proper copy by now. */
@@ -24,7 +27,8 @@ object ZeroKeyRescue {
      * and picks up at the next unlock.
      */
     fun run(vault: ObscuraVault, onProgress: (Int) -> Unit = {}): Result {
-        val lost = ObscuraVault.attach(vault.manifest, ObscuraCrypto.MasterKey.ofZeros(), vault.backend)
+        if (!vault.backend.isPrivate) return Result(0, emptyList())
+        val lost = underZeros(vault)
         val top = lost.folderPrefix(ObscuraVault.ROOT_DIR_ID)
         if (vault.backend.list(top).isEmpty()) return Result(0, emptyList())
 
@@ -59,6 +63,26 @@ object ZeroKeyRescue {
         val marker = "$top.dir"
         if (vault.backend.list(top) == listOf(marker)) vault.backend.delete(marker)
         return Result(rescued, failures)
+    }
+
+    private fun underZeros(vault: ObscuraVault) = ObscuraVault.attach(vault.manifest, ObscuraCrypto.MasterKey.ofZeros(), vault.backend)
+
+    /** The objects that are still under zeros because they could not be rescued. */
+    internal fun leftIn(vault: ObscuraVault): Set<String> {
+        val lost = underZeros(vault)
+        val left = mutableSetOf<String>()
+        fun walk(folder: String) {
+            left += lost.objectsIn(folder)
+            for (entry in lost.listDetailed(folder).entries) {
+                try {
+                    if (entry.isDirectory) walk(if (folder.isEmpty()) entry.name else "$folder/${entry.name}")
+                } catch (_: IntegrityException) {
+                    // A damaged folder does not tell what is in it.
+                }
+            }
+        }
+        walk("")
+        return left
     }
 
     private fun rescue(lost: ObscuraVault, vault: ObscuraVault, path: String) {

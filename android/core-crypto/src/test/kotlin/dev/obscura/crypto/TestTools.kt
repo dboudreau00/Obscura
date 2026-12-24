@@ -92,6 +92,7 @@ internal class HookedBackend(val inner: StorageBackend) : StorageBackend {
     }
 
     override val kind get() = inner.kind
+    override val isPrivate get() = inner.isPrivate
     override fun put(path: String, data: ByteArray) = hooked("put", path) { inner.put(path, data) }
     override fun put(path: String, source: InputStream, length: Long, replace: Boolean) =
         hooked("put", path) { inner.put(path, source, length, replace) }

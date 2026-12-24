@@ -66,6 +66,45 @@ class VaultCopyTest {
         assertEquals("Z", reopen(folder()).text("a.txt"))
     }
 
+    /** The vault as version 0.5 went on using it after a lock. Everybody has this key. */
+    private val lost = ObscuraVault.attach(vault.manifest, ObscuraCrypto.MasterKey.ofZeros(), phone)
+
+    private fun readableByAnyone(place: StorageBackend) = place.list(lost.folderPrefix(ObscuraVault.ROOT_DIR_ID)).size
+
+    @Test
+    fun `what lies under zeros is rescued before the vault moves`() {
+        lost.write("Camera Roll/2026/08/old.jpg", "taken in August")
+        val told = mutableListOf<ZeroKeyRescue.Result>()
+        val moved = VaultCopy.move(vault, folder(), onRescued = told::add)!!
+        assertEquals("taken in August", moved.text("Recovered/Camera Roll/2026/08/old.jpg"))
+        assertEquals(listOf(ZeroKeyRescue.Result(1, emptyList())), told)
+        assertEquals("nothing in the folder is for everybody", 0, readableByAnyone(folder()))
+        assertEquals("the rest came along", "a", moved.text("a.txt"))
+    }
+
+    @Test
+    fun `what cannot be rescued does not stop the move and does not come along`() {
+        lost.write("Camera Roll/2026/08/good.jpg", "good")
+        lost.write("Camera Roll/2026/08/bad.jpg", "bad")
+        val bad = objectOf(phone, lost, "Camera Roll/2026/08", "bad.jpg")
+        phone.put(bad, phone.get(bad).also { it[it.size - 1] = (it.last().toInt() xor 1).toByte() })
+        val told = mutableListOf<ZeroKeyRescue.Result>()
+        val moved = VaultCopy.move(vault, folder(), onRescued = told::add)!!
+        assertEquals("rescued and failed", 1 to 1, told.single().rescued to told.single().failures.size)
+        assertEquals("good", moved.text("Recovered/Camera Roll/2026/08/good.jpg"))
+        assertEquals("nothing in the folder is for everybody", 0, readableByAnyone(folder()))
+        assertEquals(null, folder().stat(bad))
+        assertTrue("it is still where it was", phone.stat(bad) != null)
+
+        // And when there is no room for a second copy of anything, everything that is in the vault still moves.
+        lost.write("full.jpg", "f")
+        val full = HookedBackend(phone)
+        full.before = { operation, path -> if (operation == "put" && path.endsWith(".obs")) throw java.io.IOException("No space left on device") }
+        val there = TreeBackend(FakeTree(), "Vault")
+        assertEquals("a", VaultCopy.move(vault.at(full), there)!!.text("a.txt"))
+        assertEquals(0, readableByAnyone(there))
+    }
+
     @Test
     fun `another vault in that folder is left alone`() {
         val theirs = newVault(folder())

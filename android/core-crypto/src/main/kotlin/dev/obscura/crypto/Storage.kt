@@ -20,6 +20,12 @@ data class StoredObject(val path: String, val size: Long, val modified: Long? = 
 interface StorageBackend {
     val kind: String
 
+    /**
+     * Whether nobody but this app can write here, so that whatever is found here was put here by the app. False for every
+     * place that someone else can reach, and for one that does not know.
+     */
+    val isPrivate: Boolean get() = false
+
     /** Store an object, replacing the one that has this name. */
     fun put(path: String, data: ByteArray)
 
@@ -95,6 +101,7 @@ data class Revision(val id: String, val isHead: Boolean)
 /** In-memory backend. Used by tests and by the app's demo mode. */
 class MemoryBackend : StorageBackend {
     override val kind: String = "memory"
+    override val isPrivate = true
     val objects = LinkedHashMap<String, ByteArray>()
 
     override fun put(path: String, data: ByteArray) = synchronized(objects) {
