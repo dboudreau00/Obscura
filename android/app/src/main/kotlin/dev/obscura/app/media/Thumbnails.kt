@@ -184,7 +184,13 @@ class Thumbnails(
         while (!synchronized(gate) { (pixelsInWork == 0L || pixelsInWork + head.pixels <= MAX_PIXELS).also { if (it) pixelsInWork += head.pixels } }) delay(20)
         try {
             currentCoroutineContext().ensureActive()
-            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) decode(bytes, key.width, key.height) else decodeByHand(bytes, head, key.width, key.height)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) try {
+                return decode(bytes, key.width, key.height)
+            } catch (error: IOException) {
+                // A picture that is damaged has none. Anything else is about the size that was asked for.
+                if (error is ImageDecoder.DecodeException) throw error
+            }
+            return decodeByHand(bytes, head.orientation, key.width, key.height)
         } catch (error: IOException) {
             throw Hopeless(error)
         } finally {
@@ -213,7 +219,7 @@ class Thumbnails(
         }
 
         /** Straight to the size it is wanted in, and turned the way the camera says. Not into the memory of the graphics chip, where it could not be overwritten. */
-        @RequiresApi(Build.VERSION_CODES.P)
+        @RequiresApi(Build.VERSION_CODES.Q)
         internal fun decode(bytes: ByteArray, width: Int, height: Int): Bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             decoder.isMutableRequired = true
@@ -222,14 +228,22 @@ class Thumbnails(
             decoder.crop = seen
         }
 
-        /** The same for Android 8, whose decoder makes a picture smaller only by halves and leaves the rest to others. */
-        internal fun decodeByHand(bytes: ByteArray, head: PictureHead, width: Int, height: Int): Bitmap {
-            val (shownWidth, shownHeight) = if (head.isOnItsSide) head.height to head.width else head.width to head.height
+        /**
+         * The same with the older decoder, which makes a picture smaller only by halves and leaves the rest to others.
+         * Android 8 has no other one, and the one of Android 9 refuses most sizes that are no half of the picture's.
+         */
+        internal fun decodeByHand(bytes: ByteArray, orientation: Int, width: Int, height: Int): Bitmap {
+            fun turned(width: Int, height: Int) = if (orientation >= 5) height to width else width to height
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            if (options.outWidth <= 0 || options.outHeight <= 0) throw IOException("not a picture")
+            val (shownWidth, shownHeight) = turned(options.outWidth, options.outHeight)
             val (whole, seen) = fit(shownWidth, shownHeight, width, height)
-            val options = BitmapFactory.Options().apply { inSampleSize = Integer.highestOneBit(max(1, shownWidth / whole.width())) }
+            options.inJustDecodeBounds = false
+            options.inSampleSize = Integer.highestOneBit(max(1, shownWidth / whole.width()))
             val stored = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: throw IOException("not a picture")
-            val turn = Pictures.turn(head.orientation, stored.width, stored.height)
-            val (turnedWidth, turnedHeight) = if (head.isOnItsSide) stored.height to stored.width else stored.width to stored.height
+            val turn = Pictures.turn(orientation, stored.width, stored.height)
+            val (turnedWidth, turnedHeight) = turned(stored.width, stored.height)
             turn.postScale(whole.width().toFloat() / turnedWidth, whole.height().toFloat() / turnedHeight)
             turn.postTranslate(-seen.left.toFloat(), -seen.top.toFloat())
             val small = createBitmap(seen.width(), seen.height())

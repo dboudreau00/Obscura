@@ -74,8 +74,7 @@ class PictureHeadTest {
     }
 
     @Test
-    fun `a picture knows how much it is and how it lies`() {
+    fun `the number of pixels does not overflow`() {
         assertEquals(3_600_000_000, PictureHead(60_000, 60_000).pixels)
-        assertEquals(listOf(false, false, false, false, true, true, true, true), (1..8).map { PictureHead(1, 1, it).isOnItsSide })
     }
 }

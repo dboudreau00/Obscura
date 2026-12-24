@@ -13,7 +13,6 @@ import kotlin.math.abs
  */
 data class PictureHead(val width: Int, val height: Int, val orientation: Int = 1) {
     val pixels: Long get() = width.toLong() * height
-    val isOnItsSide: Boolean get() = orientation >= 5
 
     sealed interface Answer {
         class Known(val head: PictureHead) : Answer

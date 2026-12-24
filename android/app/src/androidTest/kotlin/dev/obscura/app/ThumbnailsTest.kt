@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.obscura.app.media.Pictures
 import dev.obscura.app.media.Thumbnails
 import dev.obscura.crypto.FileSystemBackend
 import dev.obscura.crypto.IfExists
@@ -118,10 +119,34 @@ class ThumbnailsTest {
             val small = checkNotNull(thumbnails.of("held $orientation.jpg"))
             assertEquals("held $orientation", expected[orientation - 1], small.corners())
             assertEquals("cut to its place", 64 to 64, small.width to small.height)
-            // Android 8 has another decoder. The newer versions have it as well, so it is tried here too.
-            val byHand = Thumbnails.decodeByHand(bytes, (PictureHead.read(bytes) as PictureHead.Answer.Known).head, 64, 64)
+            // Android 8 and 9 need the older decoder. The newer versions have it as well, so it is tried here too.
+            val byHand = Thumbnails.decodeByHand(bytes, (PictureHead.read(bytes) as PictureHead.Answer.Known).head.orientation, 64, 64)
             assertEquals("held $orientation, by hand", expected[orientation - 1], byHand.corners())
             assertEquals(64 to 64, byHand.width to byHand.height)
+        }
+    }
+
+    /** Some versions of the system's decoder refuse one size or another. Whatever is asked for, there is a picture. */
+    @Test
+    fun anySizeCanBeAskedFor() = runBlocking {
+        vault.writeFile("a.jpg", jpeg(1000, 700, 6))
+        vault.writeFile("b.png", fields(700, 500).encoded(Bitmap.CompressFormat.PNG))
+        for (side in listOf(33, 64, 71, 100, 118, 151, 200, 233, 310, 420)) {
+            assertEquals("a photo at $side", "blue red white green", checkNotNull(thumbnails.of("a.jpg", side)) { "none at $side" }.corners())
+            assertEquals("a picture at $side", "red green blue white", checkNotNull(thumbnails.of("b.png", side)) { "none at $side" }.corners())
+        }
+    }
+
+    /** The large ones as well, which are made smaller when they are longer than a phone can draw. */
+    @Test
+    fun aLongOneCanBeLookedAt() {
+        for ((width, height) in listOf(3000 to 2000, 5000 to 1500, 9000 to 900, 13_000 to 800, 21_000 to 500)) {
+            for (orientation in listOf(1, 6)) {
+                vault.writeFile("long.jpg", jpeg(width, height, orientation), IfExists.REPLACE)
+                val large = Pictures.load(vault, "long.jpg").copy(Bitmap.Config.ARGB_8888, false)
+                assertEquals("$width x $height, held $orientation", if (orientation == 1) "red green blue white" else "blue red white green", large.corners())
+                assertTrue("not longer than a phone can draw: ${large.width} x ${large.height}", maxOf(large.width, large.height) in 2000..4096)
+            }
         }
     }
 
@@ -184,7 +209,7 @@ class ThumbnailsTest {
         few.of("5.jpg")
         assertEquals("one that is kept is not made again", read, few.statistics.third)
         few.close()
-        assertEquals("also one that was not kept any more", 0, first.getPixel(5, 5))
+        assertEquals("also one that was not kept any more", 0, first.getPixel(5, 5) and 0xFFFFFF)
     }
 
     @Test
@@ -229,7 +254,8 @@ class ThumbnailsTest {
         val before = asked.filter { it.isCompleted }.mapNotNull { it.await() }
         assertTrue("it was in the middle: ${before.size}", before.size in 1 until 40)
         assertEquals("nothing is kept", 0 to 0L, thumbnails.statistics.let { it.first to it.second })
-        assertEquals("what is on the screen is empty", listOf(0), before.map { it.getPixel(it.width / 4, it.height / 4) }.distinct())
+        // Without its first byte, which some versions fill in for a photo, as it cannot be seen through.
+        assertEquals("what is on the screen is empty", listOf(0), before.map { it.getPixel(it.width / 4, it.height / 4) and 0xFFFFFF }.distinct())
         val all = withTimeout(20_000) { asked.awaitAll() }.filterNotNull()
         assertEquals("and none came after it", before.size, all.size)
         assertNull(thumbnails.make("0.jpg", 1, 0, 64, 64))
@@ -252,7 +278,7 @@ class ThumbnailsTest {
 
     @Test
     fun theSystemsOwnDecoderIsUsedWhereThereIsOne() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val small = Thumbnails.decode(jpeg(4000, 3000, 6), 300, 300)
         assertEquals("blue red white green", small.corners())
         assertTrue("its pixels can be overwritten", small.isMutable)

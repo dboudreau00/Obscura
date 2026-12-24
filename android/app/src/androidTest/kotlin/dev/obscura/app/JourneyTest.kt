@@ -330,8 +330,10 @@ class JourneyTest {
         // The first switch on the page. The others are for what is backed up, and when.
         steady { find(By.checkable(true)).click() }
         touchSystem("permission_allow(_all)?_button")
-        // Newer versions have a second question, about notifications.
-        steady { device.wait(Until.findObject(By.res(Pattern.compile(".*:id/permission_allow_button"))), 4_000)?.click() }
+        // Newer versions have a second question, about notifications. The others have begun by now, and are fast.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            steady { device.wait(Until.findObject(By.res(Pattern.compile(".*:id/permission_allow_button"))), 4_000)?.click() }
+        }
         // Locked in the middle of it. By hand, because a fast phone is done before its screen has gone dark.
         while (model.backup.state.value.stored < 5) Thread.sleep(5)
         model.repository.lock()
