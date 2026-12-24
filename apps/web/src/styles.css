@@ -3246,7 +3246,9 @@ button.name:hover .label {
     width: calc(100% - 40px);
   }
 
+  /* In two lines where the letters of the system are wide. */
   .top {
+    flex-wrap: wrap;
     padding: 14px 20px;
   }
 
