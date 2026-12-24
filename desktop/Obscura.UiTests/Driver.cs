@@ -142,6 +142,24 @@ internal sealed class Driver : IDisposable
         return (block.TextLayout.TextLines.Count, IsCut(block));
     }
 
+    /// <summary>What has to hold for every page, whatever is on it.</summary>
+    private void ExpectCleanPage(string page)
+    {
+        ExpectWholeTexts(page);
+
+        // What happened is said under the page, and nothing that can be used may lie behind that.
+        var notice = Window.FindControl<Border>("Notice")!;
+        if (!notice.IsEffectivelyVisible || Window.FindControl<Panel>("Overlay")!.IsVisible) return;
+        foreach (var control in Window.FindControl<Control>("Screen")!.GetVisualDescendants().OfType<Control>().Where(control => control is Button or TextBox or ComboBox or ListBoxItem && control.IsEffectivelyVisible))
+        {
+            var seen = control.GetVisualAncestors().OfType<Control>().Where(around => around.ClipToBounds).Aggregate(InWindow(control), (rest, around) => rest.Intersect(InWindow(around)));
+            var behind = seen.Intersect(InWindow(notice));
+            if (behind.Width > 1 && behind.Height > 1) throw new Failed($"{page}: {Describe(control)} is behind the notice");
+        }
+    }
+
+    private Rect InWindow(Control control) => new(control.TranslatePoint(default, Window) ?? default, control.Bounds.Size);
+
     public void ExpectWholeTexts(string page)
     {
         // What has only just come onto the page has no size yet.
@@ -389,6 +407,12 @@ internal sealed class Driver : IDisposable
     /// <summary>What is chosen, in all lists of the page.</summary>
     public string Chosen => string.Join(" | ", All<ListBox>().SelectMany(list => list.Selection.SelectedIndexes.Order().Select(index => list.Items[index])).Select(NameOf));
 
+    /// <summary>How high the longest list on the page is.</summary>
+    public double ListHeight => All<ListBox>().Max(list => list.Bounds.Height);
+
+    /// <summary>The same with their folders, for files of one name.</summary>
+    public string ChosenPaths => string.Join(" | ", All<ListBox>().SelectMany(list => list.Selection.SelectedIndexes.Order().Select(index => list.Items[index])).OfType<MainWindow.Row>().Select(row => row.Path));
+
     /// <summary>Open the menu of a line with its dots, or with the right button, and choose something in it. Null leaves it open.</summary>
     public async Task Menu(string name, string? choice, bool byDots = false)
     {
@@ -505,7 +529,7 @@ internal sealed class Driver : IDisposable
 
     public async Task Shot(string name)
     {
-        if (Window is not null && name != "failed") ExpectWholeTexts(name);
+        if (Window is not null && name != "failed") ExpectCleanPage(name);
         if (Shots is null || Window is null) return;
         // Let the page fade in, its panels come up and the lock arrive.
         await Task.Delay(1000);
@@ -518,7 +542,7 @@ internal sealed class Driver : IDisposable
     /// <summary>A picture for people to look at, without the mouse on anything.</summary>
     public async Task Picture(string name, bool settled = true, Control? under = null)
     {
-        ExpectWholeTexts(name);
+        ExpectCleanPage(name);
         Window.MouseMove(under is null ? new Point(1, 1) : CentreOf(under), RawInputModifiers.None);
         await Task.Delay(settled ? 1100 : 150);
         Directory.CreateDirectory(Shots!);

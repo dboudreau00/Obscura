@@ -157,6 +157,8 @@ internal sealed class ListPage : Panel
 
     static ListPage() => AffectsMeasure<ListPage>(RoomProperty);
 
+    private double _rest;
+
     /// <summary>The page in what scrolls when it has to.</summary>
     public ScrollViewer InWindow()
     {
@@ -173,9 +175,9 @@ internal sealed class ListPage : Panel
             Children[i].Measure(new Size(available.Width, double.PositiveInfinity));
             above += Children[i].DesiredSize.Height;
         }
-        var rest = Math.Max(Room - above, Least(available.Width));
-        Children[^1].Measure(new Size(available.Width, rest));
-        return new Size(available.Width, above + rest);
+        _rest = Math.Max(Room - above, Least(available.Width));
+        Children[^1].Measure(new Size(available.Width, _rest));
+        return new Size(available.Width, above + _rest);
     }
 
     protected override Size ArrangeOverride(Size size)
@@ -183,7 +185,9 @@ internal sealed class ListPage : Panel
         var top = 0.0;
         for (var i = 0; i < Children.Count; i++)
         {
-            var height = i < Children.Count - 1 ? Children[i].DesiredSize.Height : Math.Max(0, size.Height - top);
+            // Not all that is left of the window: when that has just grown, the lists are not measured for it yet. They would
+            // get the same place once more when they are, and what gets the same place again is not laid out again.
+            var height = i < Children.Count - 1 ? Children[i].DesiredSize.Height : _rest;
             Children[i].Arrange(new Rect(0, top, size.Width, height));
             top += height;
         }
