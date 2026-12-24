@@ -1,6 +1,6 @@
 {
   "name": "@obscura/web",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "license": "AGPL-3.0-only",
   "description": "Obscura web console — client-side encryption, upload, and vault management",

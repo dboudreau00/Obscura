@@ -1,6 +1,6 @@
 {
   "name": "obscura",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "license": "AGPL-3.0-only",
   "description": "Client-side encrypted vault: web console, desktop app, Android app and an optional self-hosted server",

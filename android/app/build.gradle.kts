@@ -19,8 +19,8 @@ android {
         // certificate transparency and the local-network permission touch networking, and neither
         // applies. Tested on API 36; Android 17 itself has not been run.
         targetSdk = 37
-        versionCode = 2
-        versionName = "0.6.0"
+        versionCode = 3
+        versionName = "0.6.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
