@@ -156,23 +156,39 @@ describe("a vault in the browser's own storage", () => {
   });
 
   it("lets one of two tabs have a name, every time", async () => {
-    const [one, two] = [await tab(), await tab()];
-    const start = Date.now() + 300;
+    const tabs = [await tab(), await tab()] as const;
+    // Each tab hears how far the other one is. Both have to listen before the first round.
+    for (const page of tabs) {
+      await page.evaluate(() => {
+        const heard = new Set<number>();
+        const channel = new BroadcastChannel("race");
+        channel.onmessage = ({ data }) => heard.add(data);
+        Object.assign(globalThis, {
+          meet: async (round: number) => {
+            channel.postMessage(round);
+            while (!heard.has(round)) await new Promise((resolve) => setTimeout(resolve, 1));
+          },
+        });
+      });
+    }
     const race = (page: Page, seed: number) =>
-      page.evaluate(async ({ start, seed }) => {
+      page.evaluate(async (seed) => {
+        const { meet } = globalThis as unknown as { meet: (round: number) => Promise<void> };
         const backend = await t.backend("race");
         const won: boolean[] = [];
         for (let i = 0; i < 25; i++) {
-          // By one clock, so that a tab that was slow once is not late in every round after it. The first tab begins 12 ms
-          // ahead and the second one ends 12 ms ahead, so each has its turn, and in between they meet.
-          const late = seed === 1 ? Math.max(0, i - 12) : Math.max(0, 12 - i);
-          await new Promise((resolve) => setTimeout(resolve, start + 60 * i + late - Date.now()));
-          won.push(await backend.create(`d/${i}.obs`, 300_000, [t.bytes(300_000, seed)]));
+          // Neither can finish before both have begun, and at that time the name was free for both.
+          const halves = async function* () {
+            yield t.bytes(150_000, seed);
+            await meet(i);
+            yield t.bytes(150_000, seed);
+          };
+          won.push(await backend.create(`d/${i}.obs`, 300_000, halves()));
         }
         return won;
-      }, { start, seed });
-    const [first, second] = await Promise.all([race(one, 1), race(two, 2)]);
-    const contents = await one.evaluate(async () => {
+      }, seed);
+    const [first, second] = await Promise.all([race(tabs[0], 1), race(tabs[1], 2)]);
+    const contents = await tabs[0].evaluate(async () => {
       const backend = await t.backend("race");
       return Promise.all(Array.from({ length: 25 }, async (_, i) => (await backend.get(`d/${i}.obs`, { start: 0, end: 0 }))[0]));
     });
@@ -180,8 +196,7 @@ describe("a vault in the browser's own storage", () => {
       assert.notEqual(won, second[i], `round ${i}: ${won ? "both" : "neither"} stored it`);
       assert.equal(contents[i], won ? 1 : 2, `round ${i}: the loser's bytes are there`);
     });
-    assert.ok(first.some(Boolean) && second.some(Boolean), "one tab won every round, so there was no race");
-    assert.equal((await one.evaluate(() => t.files("race"))).length, 25);
+    assert.equal((await tabs[0].evaluate(() => t.files("race"))).length, 25);
   });
 
   it("says so when there is no room left, and keeps what was there", async () => {
