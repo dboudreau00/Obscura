@@ -13,6 +13,7 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { extname, join, normalize, resolve, sep } from "node:path";
+import { pipeline } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 const MIME: Record<string, string> = {
@@ -31,27 +32,32 @@ const MIME: Record<string, string> = {
  * Content-Security-Policy for the console itself.
  *
  * Stricter than a typical SPA needs, and each clause is load-bearing for this app specifically:
- *  - `connect-src 'self'` — the console must only talk to its own origin and Google's APIs. Without
- *    it, an injected script could exfiltrate a decrypted file to anywhere.
+ *  - `connect-src 'self'` — the console must only talk to its own origin and, where Google Drive is set up,
+ *    to the Drive API. Without it, an injected script could exfiltrate a decrypted file to anywhere.
  *  - `worker-src 'self' blob:` — the crypto worker is bundled and loaded from a blob URL by Vite.
  *  - no `unsafe-eval`, no `unsafe-inline` for scripts. A vault console is exactly the page where an
  *    XSS turns into "attacker reads the master key out of the worker".
  */
-const CONSOLE_CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "worker-src 'self' blob:",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
-  // Google endpoints the console legitimately calls: Drive, the Photos picker, and OAuth.
-  "connect-src 'self' https://www.googleapis.com https://photospicker.googleapis.com https://oauth2.googleapis.com",
-  "frame-ancestors 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-].join("; ");
+export function consoleCsp(usesGoogleDrive: boolean): string {
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "worker-src 'self' blob:",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    `connect-src 'self'${usesGoogleDrive ? " https://www.googleapis.com" : ""}`,
+    "frame-ancestors 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join("; ");
+}
 
 export interface StaticOptions {
   root: string;
+  /** Path of the request, already parsed. Parsing it a second time is a second chance to get it wrong. */
+  pathname: string;
+  csp: string;
+  behindTls: boolean;
 }
 
 /**
@@ -68,12 +74,11 @@ export async function serveStatic(
   if (req.method !== "GET" && req.method !== "HEAD") return false;
 
   const root = resolve(options.root);
-  const requested = new URL(req.url ?? "/", "http://localhost").pathname;
 
   // Path traversal defence. `normalize` collapses `..`, and the resolved path is then required to
   // still sit under the root — belt and braces, because a single missed case here serves arbitrary
   // files off the host.
-  const candidate = resolve(join(root, normalize(requested)));
+  const candidate = resolve(join(root, normalize(options.pathname)));
   if (candidate !== root && !candidate.startsWith(root + sep)) {
     res.statusCode = 403;
     res.end("forbidden");
@@ -85,7 +90,7 @@ export async function serveStatic(
 
   const isShell = target.endsWith(`${sep}index.html`);
   res.setHeader("content-type", MIME[extname(target)] ?? "application/octet-stream");
-  res.setHeader("content-security-policy", CONSOLE_CSP);
+  res.setHeader("content-security-policy", options.csp);
   res.setHeader("x-content-type-options", "nosniff");
   res.setHeader("referrer-policy", "no-referrer");
   res.setHeader("x-frame-options", "DENY");
@@ -95,7 +100,7 @@ export async function serveStatic(
     "cache-control",
     isShell ? "no-store" : "public, max-age=31536000, immutable",
   );
-  if (process.env.OBSCURA_BEHIND_TLS === "1") {
+  if (options.behindTls) {
     res.setHeader("strict-transport-security", "max-age=31536000; includeSubDomains");
   }
 
@@ -104,7 +109,9 @@ export async function serveStatic(
     res.end();
     return true;
   }
-  createReadStream(target).pipe(res);
+  // Not `pipe`: it leaves the file open when the visitor goes away in the middle, so every closed tab cost a
+  // file descriptor for good, and the read error it does not listen for ended the process once they ran out.
+  pipeline(createReadStream(target), res, () => {});
   return true;
 }
 

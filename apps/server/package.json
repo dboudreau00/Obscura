@@ -1,21 +1,21 @@
 {
   "name": "@obscura/server",
-  "version": "0.1.0",
+  "version": "0.6.0",
   "private": true,
   "license": "AGPL-3.0-only",
   "description": "Obscura zero-knowledge account, MFA, and key-wrap coordination API",
   "type": "module",
   "scripts": {
-    "dev": "node --experimental-strip-types --watch src/index.ts",
-    "start": "node --experimental-strip-types src/index.ts",
+    "dev": "node --watch src/index.ts",
+    "start": "node src/index.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test --experimental-strip-types test/*.test.ts"
+    "test": "node --test test/*.test.ts"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
-    "typescript": "^5.7.0"
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2"
   },
   "dependencies": {
-    "@simplewebauthn/server": "^13.3.2"
+    "@simplewebauthn/server": "^14.2.1"
   }
 }

@@ -94,7 +94,7 @@ fun runFileSystemBackendChecks(): Int {
         // ── a real vault on disk ────────────────────────────────────────────
         val vaultRoot = File(root, "vault")
         val created = ObscuraVault.create(
-            FileSystemBackend(vaultRoot),
+            FileSystemBackend(vaultRoot, create = true),
             "correct horse battery staple",
             ObscuraVault.Argon2Profile(1024, 1, 1),
         )

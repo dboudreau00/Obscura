@@ -8,80 +8,16 @@
  */
 
 import assert from "node:assert/strict";
-import { after, before, describe, it } from "node:test";
-import type { AddressInfo } from "node:net";
+import { beforeEach, describe, it } from "node:test";
 
-process.env.OBSCURA_NO_LISTEN = "1";
-process.env.OBSCURA_DB = ":memory:";
-process.env.OBSCURA_LOG_SILENT = "1";
+import { renderMetrics, resetMetrics } from "../src/observability.ts";
+import { PASSWORD, nextCode, sampleWrap, startServer } from "./helpers.ts";
 
-const { server, db } = await import("../src/index.ts");
-const { renderMetrics, resetMetrics } = await import("../src/observability.ts");
-const { totp } = await import("../src/totp.ts");
+const { base, call, config, db, enableTotp, makeUser, signIn } = await startServer({ OBSCURA_METRICS_TOKEN: "metrics-token" });
 
-let base = "";
+beforeEach(() => db.resetRateLimits());
 
-before(async () => {
-  await new Promise<void>((resolve) => server.listen(0, resolve));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-});
-
-after(async () => {
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-});
-
-async function raw(method: string, path: string, options: { body?: unknown; token?: string; headers?: Record<string, string> } = {}) {
-  return fetch(`${base}${path}`, {
-    method,
-    headers: {
-      "content-type": "application/json",
-      ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
-      ...(options.headers ?? {}),
-    },
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-  });
-}
-
-async function call(method: string, path: string, options: { body?: unknown; token?: string } = {}) {
-  const response = await raw(method, path, options);
-  const text = await response.text();
-  return { status: response.status, json: text ? (JSON.parse(text) as Record<string, any>) : {} };
-}
-
-/**
- * Registers a user whose session satisfies MFA, which the destructive routes require.
- *
- * A user with no TOTP enrolled is already MFA-satisfied at login (there is no second factor to
- * satisfy), which is enough for these tests and avoids re-deriving codes in every one.
- */
-async function makeMfaUser(email: string) {
-  db.resetRateLimits();
-  // Only registration returns the user id; login deliberately returns tokens and nothing else.
-  const registered = await call("POST", "/v1/auth/register", { body: { email, password: "account-pw-123" } });
-  const login = await call("POST", "/v1/auth/login", { body: { email, password: "account-pw-123" } });
-  return { token: login.json.accessToken as string, userId: registered.json.userId as string };
-}
-
-/** A user with TOTP genuinely enrolled, for the one test that needs the real second factor. */
-async function makeTotpUser(email: string) {
-  db.resetRateLimits();
-  await call("POST", "/v1/auth/register", { body: { email, password: "account-pw-123" } });
-  const login = await call("POST", "/v1/auth/login", { body: { email, password: "account-pw-123" } });
-  const token = login.json.accessToken as string;
-
-  const enroll = await call("POST", "/v1/auth/totp/enroll", { token });
-  const { fromBase32 } = await import("../src/totp.ts");
-  await call("POST", "/v1/auth/totp/confirm", {
-    token,
-    body: {
-      challengeId: enroll.json.challengeId,
-      code: totp(fromBase32(enroll.json.secretBase32 as string)),
-    },
-  });
-  db.resetRateLimits();
-  const relogin = await call("POST", "/v1/auth/login", { body: { email, password: "account-pw-123" } });
-  return { token: relogin.json.accessToken as string, secretBase32: enroll.json.secretBase32 as string };
-}
+const raw = (method: string, path: string, headers: Record<string, string> = {}) => fetch(`${base}${path}`, { method, headers });
 
 describe("health and readiness", () => {
   it("reports liveness without touching the database", async () => {
@@ -124,10 +60,10 @@ describe("security headers", () => {
   });
 
   it("echoes only allowlisted origins", async () => {
-    const allowed = await raw("GET", "/v1/health", { headers: { origin: "http://localhost:5173" } });
+    const allowed = await raw("GET", "/v1/health", { origin: "http://localhost:5173" });
     assert.equal(allowed.headers.get("access-control-allow-origin"), "http://localhost:5173");
 
-    const hostile = await raw("GET", "/v1/health", { headers: { origin: "https://evil.example" } });
+    const hostile = await raw("GET", "/v1/health", { origin: "https://evil.example" });
     assert.notEqual(hostile.headers.get("access-control-allow-origin"), "https://evil.example");
   });
 
@@ -144,7 +80,7 @@ describe("metrics", () => {
     await call("GET", "/v1/health");
     await call("GET", "/v1/nope");
 
-    const response = await raw("GET", "/v1/metrics");
+    const response = await raw("GET", "/v1/metrics", { authorization: "Bearer metrics-token" });
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type") ?? "", /text\/plain/);
 
@@ -160,7 +96,7 @@ describe("metrics", () => {
     // A metrics endpoint is usually the least-protected surface on a service. Labelling a counter
     // with a user id would turn it into a directory of who has an account.
     resetMetrics();
-    const { token } = await makeMfaUser("metrics-privacy@example.com");
+    const { token } = await makeUser("metrics-privacy@example.com");
     await call("GET", "/v1/devices", { token });
     const body = renderMetrics();
     assert.equal(body.includes("usr_"), false);
@@ -170,12 +106,10 @@ describe("metrics", () => {
 
 describe("audit log", () => {
   it("records successful and failed sign-ins", async () => {
-    db.resetRateLimits();
-    await call("POST", "/v1/auth/register", { body: { email: "audit@example.com", password: "right-pw" } });
+    const { token } = await makeUser("audit@example.com");
     await call("POST", "/v1/auth/login", { body: { email: "audit@example.com", password: "wrong-pw" } });
-    const login = await call("POST", "/v1/auth/login", { body: { email: "audit@example.com", password: "right-pw" } });
 
-    const entries = await call("GET", "/v1/account/audit", { token: login.json.accessToken as string });
+    const entries = await call("GET", "/v1/account/audit", { token });
     assert.equal(entries.status, 200);
     const events = (entries.json.entries as Array<{ event: string; outcome: string }>).map(
       (e) => `${e.event}:${e.outcome}`,
@@ -185,42 +119,36 @@ describe("audit log", () => {
   });
 
   it("coarsens the client address rather than storing it", async () => {
-    db.resetRateLimits();
-    await call("POST", "/v1/auth/register", { body: { email: "coarse@example.com", password: "pw-123456" } });
-    const login = await call("POST", "/v1/auth/login", { body: { email: "coarse@example.com", password: "pw-123456" } });
-    const entries = await call("GET", "/v1/account/audit", { token: login.json.accessToken as string });
-
-    const hint = (entries.json.entries as Array<{ client_hint: string | null }>)[0]?.client_hint;
-    // Tests connect over loopback, so the hint is either a /24 or absent — never the full address.
-    if (hint !== null && hint !== undefined) {
-      assert.match(hint, /\/(24|48)$/);
-      assert.equal(hint.includes("127.0.0.1"), false);
+    config.trustedProxies = 1;
+    try {
+      const headers = { "x-forwarded-for": "203.0.113.77" };
+      const { token, userId } = await makeUser("coarse@example.com");
+      await call("POST", "/v1/auth/login", { body: { email: "coarse@example.com", password: "wrong" }, headers });
+      const entries = await call("GET", "/v1/account/audit", { token });
+      assert.equal(entries.json.entries[0].client_hint, "203.0.113.0/24");
+      assert.ok(!JSON.stringify(db.exportUser(userId)).includes("203.0.113.77"));
+    } finally {
+      config.trustedProxies = 0;
     }
   });
 
   it("records a refresh-token reuse, the loudest signal available", async () => {
-    db.resetRateLimits();
-    await call("POST", "/v1/auth/register", { body: { email: "reuse@example.com", password: "pw-123456" } });
-    const login = await call("POST", "/v1/auth/login", { body: { email: "reuse@example.com", password: "pw-123456" } });
-    const refreshToken = login.json.refreshToken as string;
+    const { refreshToken } = await makeUser("reuse@example.com");
 
     await call("POST", "/v1/auth/refresh", { body: { refreshToken } });
     const replayed = await call("POST", "/v1/auth/refresh", { body: { refreshToken } });
     assert.equal(replayed.status, 401);
 
     // The session family is revoked, so sign in again to read the log.
-    db.resetRateLimits();
-    const again = await call("POST", "/v1/auth/login", { body: { email: "reuse@example.com", password: "pw-123456" } });
-    const entries = await call("GET", "/v1/account/audit", { token: again.json.accessToken as string });
+    const again = await signIn("reuse@example.com");
+    const entries = await call("GET", "/v1/account/audit", { token: again.accessToken });
     const events = (entries.json.entries as Array<{ event: string }>).map((e) => e.event);
     assert.ok(events.includes("auth.refresh_reuse"));
   });
 
   it("shows only your own log", async () => {
-    db.resetRateLimits();
-    const alice = await makeMfaUser("alice-audit@example.com");
-    db.resetRateLimits();
-    await call("POST", "/v1/auth/register", { body: { email: "mallory@example.com", password: "pw-123456" } });
+    const alice = await makeUser("alice-audit@example.com");
+    await makeUser("mallory@example.com");
     await call("POST", "/v1/auth/login", { body: { email: "mallory@example.com", password: "nope" } });
 
     const entries = await call("GET", "/v1/account/audit", { token: alice.token });
@@ -232,16 +160,17 @@ describe("audit log", () => {
 
 describe("account export and deletion", () => {
   it("exports what the server holds, and nothing it does not", async () => {
-    const { token } = await makeMfaUser("export@example.com");
+    const { token } = await makeUser("export@example.com");
     await call("PUT", "/v1/vaults/vlt_export/keywraps/wrp_1", {
       token,
-      body: { wrap: { id: "wrp_1", type: "password", ciphertext: "opaque" } },
+      body: { wrap: sampleWrap() },
     });
 
     const exported = await call("GET", "/v1/account/export", { token });
     assert.equal(exported.status, 200);
     assert.equal((exported.json.account as { email: string }).email, "export@example.com");
     assert.equal((exported.json.keyWraps as unknown[]).length, 1);
+    assert.equal((exported.json.sessions as unknown[]).length, 1);
     // The claim the whole design rests on: no file content, no filenames, no folder structure.
     assert.match(exported.json.note as string, /cannot decrypt/);
     const serialised = JSON.stringify(exported.json);
@@ -252,28 +181,24 @@ describe("account export and deletion", () => {
   it("refuses to export from a session that has not cleared MFA", async () => {
     // With TOTP enrolled, logging in yields a session that is authenticated but not MFA-verified.
     // Export is a full copy of the account record, so it must be behind the second factor.
-    const { secretBase32 } = await makeTotpUser("mfa-export@example.com");
-    db.resetRateLimits();
-    const login = await call("POST", "/v1/auth/login", {
-      body: { email: "mfa-export@example.com", password: "account-pw-123" },
-    });
-    assert.equal(login.json.mfaRequired, true);
+    const { secret } = await enableTotp((await makeUser("mfa-export@example.com")).token);
+    const login = await signIn("mfa-export@example.com");
+    assert.equal(login.mfaRequired, true);
 
-    const blocked = await call("GET", "/v1/account/export", { token: login.json.accessToken as string });
+    const blocked = await call("GET", "/v1/account/export", { token: login.accessToken });
     assert.equal(blocked.status, 403);
 
-    const { fromBase32 } = await import("../src/totp.ts");
     const verified = await call("POST", "/v1/auth/totp/verify", {
-      token: login.json.accessToken as string,
-      body: { code: totp(fromBase32(secretBase32), Date.now() + 30_000) },
+      token: login.accessToken,
+      body: { code: nextCode(secret) },
     });
     assert.equal(verified.status, 200);
-    const allowed = await call("GET", "/v1/account/export", { token: login.json.accessToken as string });
+    const allowed = await call("GET", "/v1/account/export", { token: login.accessToken });
     assert.equal(allowed.status, 200);
   });
 
   it("refuses deletion without the exact confirmation phrase", async () => {
-    const { token } = await makeMfaUser("confirm@example.com");
+    const { token } = await makeUser("confirm@example.com");
     const wrong = await call("DELETE", "/v1/account", { token, body: { confirm: "delete" } });
     assert.equal(wrong.status, 400);
     assert.match(wrong.json.error as string, /DELETE MY ACCOUNT/);
@@ -283,10 +208,10 @@ describe("account export and deletion", () => {
   });
 
   it("deletes the account and everything attached to it", async () => {
-    const { token, userId } = await makeMfaUser("goodbye@example.com");
+    const { token, userId } = await makeUser("goodbye@example.com");
     await call("PUT", "/v1/vaults/vlt_bye/keywraps/wrp_1", {
       token,
-      body: { wrap: { id: "wrp_1", type: "password", ciphertext: "opaque" } },
+      body: { wrap: sampleWrap() },
     });
 
     const deleted = await call("DELETE", "/v1/account", { token, body: { confirm: "DELETE MY ACCOUNT" } });

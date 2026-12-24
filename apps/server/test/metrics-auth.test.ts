@@ -1,9 +1,8 @@
 /**
  * The guarded metrics endpoint.
  *
- * A separate file because `OBSCURA_METRICS_TOKEN` is read once at module load, so the token has to
- * be set before the server is imported — the other suites deliberately run with it unset to cover
- * the open case.
+ * A separate file because settings are read once, when the server is imported. Without a token there is no
+ * such endpoint at all; static.test.ts covers that.
  */
 
 import assert from "node:assert/strict";

@@ -24,6 +24,11 @@ data class VaultManifest(
     val vaultId: String,
     val chunkSize: Int,
     val keyWraps: List<KeyWrap>,
+    /**
+     * The exact text this was parsed from. This parser ignores fields it does not need, so a key backup or a
+     * change that started from the parsed object would quietly drop them.
+     */
+    val rawJson: String,
 ) {
     data class KeyWrap(
         val id: String,
@@ -37,14 +42,40 @@ data class VaultManifest(
         val argonIterations: Int,
         val argonParallelism: Int,
         val credentialId: String?,
-    )
+        val createdAt: String? = null,
+    ) {
+        internal class Bytes(val salt: ByteArray, val nonce: ByteArray, val ciphertext: ByteArray)
+
+        /**
+         * The wrap's bytes, checked.
+         *
+         * Checked here and not while parsing. One damaged wrap must not close a vault that still opens another
+         * way, and it must not be reported as a wrong password either.
+         */
+        internal fun decode(): Bytes {
+            try {
+                val bytes = Bytes(ObscuraCrypto.fromB64u(kdfSalt), ObscuraCrypto.fromB64u(nonce), ObscuraCrypto.fromB64u(ciphertext))
+                if (bytes.salt.size >= 8 && bytes.nonce.size == ObscuraCrypto.GCM_NONCE_LEN &&
+                    bytes.ciphertext.size == ObscuraCrypto.MASTER_KEY_LEN + ObscuraCrypto.GCM_TAG_LEN
+                ) {
+                    return bytes
+                }
+            } catch (_: IllegalArgumentException) {
+                // Not base64url. Same answer as a wrong length.
+            }
+            val phrase = type == "recovery"
+            throw DamagedManifestException(
+                "The key for your ${if (phrase) "recovery phrase" else type} is damaged in $MANIFEST_PATH. " +
+                    "Use ${if (phrase) "your password" else "your recovery phrase"}, or restore the file from a key backup.",
+            )
+        }
+    }
 
     fun wrapOfType(type: String): KeyWrap? = keyWraps.firstOrNull { it.type == type }
 
-    class ManifestException(message: String) : Exception(message)
-
     companion object {
         const val FORMAT = "OBSCURA-1"
+        const val FORMAT_VERSION = 1
         const val MANIFEST_PATH = "vault.obscura.json"
 
         /**
@@ -82,68 +113,76 @@ data class VaultManifest(
         internal fun assertArgon2Params(m: Int, t: Int, p: Int, label: String) {
             fun check(value: Int, name: String, min: Int, max: Int) {
                 if (value < min || value > max) {
-                    throw ManifestException(
-                        "$label declares an out-of-range Argon2 $name: $value (allowed $min–$max)",
+                    throw DamagedManifestException(
+                        "$label asks for an Argon2 $name of $value, and only $min to $max is allowed.",
                     )
                 }
             }
-            check(m, "memory", MIN_ARGON_M, MAX_ARGON_M)
+            check(m, "memory cost", MIN_ARGON_M, MAX_ARGON_M)
             check(t, "iteration count", MIN_ARGON_T, MAX_ARGON_T)
             check(p, "parallelism", MIN_ARGON_P, MAX_ARGON_P)
         }
 
+        private fun damaged(what: String): Nothing = throw DamagedManifestException(
+            "The file that opens this vault ($MANIFEST_PATH) is damaged: $what. Restore it from a key backup.",
+        )
+
         fun parse(json: String): VaultManifest {
             val root =
                 try {
-                    ObscuraJson.parseObject(json)
-                } catch (error: ObscuraJson.JsonException) {
-                    throw ManifestException("vault manifest is not valid JSON: ${error.message}")
+                    // Some editors put a byte order mark in front. The browser drops it without a word.
+                    ObscuraJson.parseObject(json.trimStart('\uFEFF'))
+                } catch (_: ObscuraJson.JsonException) {
+                    damaged("it cannot be read")
                 }
 
             val format = root.string("format")
-            if (format != FORMAT) throw ManifestException("unsupported vault format: $format")
+            if (format == "obscura-key-backup") {
+                damaged("a key backup was saved under this name, and it is a wrapper around the real file")
+            }
+            if (format != null && format != FORMAT && format.startsWith("OBSCURA-")) throw NewerVersionException()
+            if (format != FORMAT) damaged("its format is ${format ?: "missing"}")
 
-            val version = root.int("version") ?: throw ManifestException("vault manifest has no usable version")
-            if (version < 1) throw ManifestException("vault manifest has no usable version")
+            // Before anything else is looked at: a later version may have changed what the other fields mean.
+            val version = root.int("version") ?: 0
+            if (version > FORMAT_VERSION) throw NewerVersionException()
+            if (version < 1) damaged("it has no usable version")
 
             val vaultId = root.string("vaultId")
             // vaultId goes into the header AAD, so a missing one fails much later and much less
             // clearly — as an integrity error on every file rather than as a bad manifest.
-            if (vaultId.isNullOrEmpty() || vaultId.length > 256) {
-                throw ManifestException("vault manifest has no usable vault id")
-            }
+            if (vaultId.isNullOrEmpty() || vaultId.length > 256) damaged("it has no usable vault id")
 
             val chunkSize = root.obj("content")?.int("chunkSize")
-                ?: throw ManifestException("vault manifest declares no chunk size")
-            if (chunkSize < MIN_CHUNK_SIZE || chunkSize > MAX_CHUNK_SIZE) {
-                throw ManifestException("vault manifest declares an implausible chunk size: $chunkSize")
+            if (chunkSize == null || chunkSize < MIN_CHUNK_SIZE || chunkSize > MAX_CHUNK_SIZE) {
+                damaged("its chunk size is ${chunkSize ?: "missing"}")
             }
 
             val wrapsJson = root.array("keyWraps")
-            if (wrapsJson.isNullOrEmpty()) throw ManifestException("vault manifest has no key wraps")
+            if (wrapsJson.isNullOrEmpty()) damaged("it holds no keys")
 
             val wraps = wrapsJson.map { element ->
                 @Suppress("UNCHECKED_CAST")
-                val wrap = element as? Map<String, Any?> ?: throw ManifestException("malformed key wrap")
-                val id = wrap.string("id")
-                val type = wrap.string("type")
-                if (id == null || type == null) throw ManifestException("key wrap is missing an id or type")
+                val wrap = element as? Map<String, Any?>
+                val id = wrap?.string("id")
+                val type = wrap?.string("type")
+                if (id == null || type == null) damaged("one of its keys has no id or type")
 
                 val nonce = wrap.string("nonce")
                 val ciphertext = wrap.string("ciphertext")
-                if (nonce == null || ciphertext == null) {
-                    throw ManifestException("key wrap $id is missing its nonce or ciphertext")
-                }
+                if (nonce == null || ciphertext == null) damaged("key $id is incomplete")
 
-                val kdf = wrap.obj("kdf") ?: throw ManifestException("key wrap $id has no key-derivation parameters")
-                val alg = kdf.string("alg") ?: throw ManifestException("key wrap $id has no key-derivation parameters")
+                val kdf = wrap.obj("kdf")
+                val alg = kdf?.string("alg") ?: damaged("key $id does not say how it is derived")
 
                 // Defaults match ARGON2_DEFAULT in crypto-core; only used when the wrap omits them,
-                // which a conforming writer never does.
-                val m = kdf.int("m") ?: 65536
-                val t = kdf.int("t") ?: 3
-                val p = kdf.int("p") ?: 1
-                if (alg == "argon2id") assertArgon2Params(m, t, p, "vault manifest")
+                // which a conforming writer never does. A value that is there and is not a number is damage.
+                fun cost(name: String, fallback: Int): Int =
+                    if (kdf[name] == null) fallback else kdf.int(name) ?: damaged("key $id has an unusable cost")
+                val m = cost("m", 65536)
+                val t = cost("t", 3)
+                val p = cost("p", 1)
+                if (alg == "argon2id") assertArgon2Params(m, t, p, "The file that opens this vault ($MANIFEST_PATH)")
 
                 KeyWrap(
                     id = id,
@@ -157,10 +196,11 @@ data class VaultManifest(
                     argonIterations = t,
                     argonParallelism = p,
                     credentialId = kdf.string("credentialId"),
+                    createdAt = wrap.string("createdAt"),
                 )
             }
 
-            return VaultManifest(format, version, vaultId, chunkSize, wraps)
+            return VaultManifest(format, version, vaultId, chunkSize, wraps, json)
         }
     }
 }

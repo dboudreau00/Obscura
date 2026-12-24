@@ -1,7 +1,14 @@
 # Self-hosted Obscura.
 #
-#   cp .env.example .env   # edit OBSCURA_ORIGIN and the Google client id
-#   docker compose up -d
+#   cp .env.example .env             # set OBSCURA_ORIGIN, read the rest
+#   docker compose up -d --build     # then open that address
+#
+# To update: git pull, then the second line again. Without --build the old version keeps running.
+#
+# To back up while it is running:
+#
+#   docker compose exec obscura node apps/server/src/backup.ts /data/backup.sqlite
+#   docker compose cp obscura:/data/backup.sqlite .
 #
 # One service on purpose. There is no database container because the server uses SQLite through
 # Node's built-in driver — for a personal or small-team deployment that is the right shape, and it
@@ -17,19 +24,16 @@ services:
       # bearer tokens over plain HTTP on a LAN is not a threat model this project endorses.
       - "127.0.0.1:8787:8787"
     environment:
-      PORT: 8787
-      OBSCURA_DB: /data/obscura.sqlite
-      OBSCURA_STATIC_DIR: /app/web
-      # Comma-separated. Must match the origin the console is actually served from.
+      # What each of these does is in .env.example. An empty one counts as not set.
       OBSCURA_ORIGIN: ${OBSCURA_ORIGIN:-http://localhost:8787}
-      # Set to 1 when a proxy terminates TLS in front of this, so HSTS is sent and forwarded
-      # client addresses are trusted for rate limiting.
+      OBSCURA_RP_ID: ${OBSCURA_RP_ID:-}
+      OBSCURA_REGISTRATION: ${OBSCURA_REGISTRATION:-open}
       OBSCURA_BEHIND_TLS: ${OBSCURA_BEHIND_TLS:-0}
       OBSCURA_TRUST_PROXY: ${OBSCURA_TRUST_PROXY:-0}
-      OBSCURA_LOG_LEVEL: ${OBSCURA_LOG_LEVEL:-info}
-      # Leave unset to expose /v1/metrics openly, which is fine on a private network.
+      OBSCURA_SECRET_KEY: ${OBSCURA_SECRET_KEY:-}
+      OBSCURA_GOOGLE_CLIENT_ID: ${OBSCURA_GOOGLE_CLIENT_ID:-}
       OBSCURA_METRICS_TOKEN: ${OBSCURA_METRICS_TOKEN:-}
-      OBSCURA_RP_ID: ${OBSCURA_RP_ID:-localhost}
+      OBSCURA_LOG_LEVEL: ${OBSCURA_LOG_LEVEL:-info}
     volumes:
       - obscura-data:/data
     # The container needs no write access to its own filesystem — only to /data.

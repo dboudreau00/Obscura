@@ -66,7 +66,7 @@ export function kindOf(storedName: string): EntryKind | null {
 function assertUsableName(name: string): void {
   if (name.length === 0) throw new FormatError("name must not be empty");
   if (name === "." || name === ".." || name.includes("/") || name.includes("\\")) {
-    throw new FormatError(`illegal name: ${name}`);
+    throw new FormatError(`"${name}" cannot be used as a name.`);
   }
   // A NUL terminates the string in most filesystem APIs, so "report.pdf\0.exe" is one name here and
   // a different one to the thing that eventually writes it.
@@ -86,12 +86,13 @@ export function maxNameBytes(kind: EntryKind): number {
   return Math.floor((b64uBudget * 3) / 4) - GCM_TAG_LEN;
 }
 
-export function encryptName(
-  key: MasterKeyLike,
-  dirId: string,
-  name: string,
-  kind: EntryKind = "file",
-): string {
+/**
+ * Refuse a name the vault could not store, before anything is written on its behalf.
+ *
+ * Separate from {@link encryptName} so that a path can be checked as a whole first: finding out about the
+ * last segment after the folders above it were created leaves empty folders behind.
+ */
+export function assertStorableName(name: string, kind: EntryKind = "file"): Uint8Array {
   assertUsableName(name);
 
   // Bounded here rather than shortened. Spec §7.3 describes a `.c9s`-style alias with the full name
@@ -104,12 +105,19 @@ export function encryptName(
   const nameBytes = utf8(name);
   if (nameBytes.length > limit) {
     throw new FormatError(
-      `name is too long: ${nameBytes.length} bytes, limit is ${limit}. ` +
-        "Shorten it and try again — the vault stores names encrypted, which makes them longer than " +
-        "you typed.",
+      `The name is too long (${nameBytes.length} bytes, and ${limit} is the most). Shorten it and try again.`,
     );
   }
+  return nameBytes;
+}
 
+export function encryptName(
+  key: MasterKeyLike,
+  dirId: string,
+  name: string,
+  kind: EntryKind = "file",
+): string {
+  const nameBytes = assertStorableName(name, kind);
   const sealed = gcmsiv(key.filenameKey, filenameNonce(key.macKey, dirId), utf8(dirId)).encrypt(
     nameBytes,
   );
@@ -121,19 +129,56 @@ export function decryptName(key: MasterKeyLike, dirId: string, storedName: strin
   if (kind === null) throw new FormatError(`not an encrypted name: ${storedName}`);
   const body = storedName.slice(0, -suffixFor(kind).length);
 
+  // Outside the `try`: a vault that was locked in the meantime is not a damaged name.
+  const cipher = gcmsiv(key.filenameKey, filenameNonce(key.macKey, dirId), utf8(dirId));
   let name: string;
   try {
-    name = fromUtf8(
-      gcmsiv(key.filenameKey, filenameNonce(key.macKey, dirId), utf8(dirId)).decrypt(fromB64u(body)),
-    );
+    name = fromUtf8(cipher.decrypt(fromB64u(body)));
   } catch {
-    throw new IntegrityError("filename failed authentication — wrong key or tampered entry");
+    throw new IntegrityError("the name does not decrypt with this vault's key");
   }
 
   // Authenticated is not the same as safe. The tag proves the name was written by someone holding
   // the key, which in a vault shared with another person is not the same as "by this code".
   assertUsableName(name);
   return name;
+}
+
+/** Attempts before {@link freeName} gives up. Far past any real clash, and it bounds a broken `taken`. */
+const MAX_NAME_ATTEMPTS = 9999;
+
+/**
+ * The name to store a file under when `wanted` may already be in use: `photo.jpg`, `photo (2).jpg`, …
+ *
+ * Replacing the existing file is never the answer. Two cameras both write `IMG_0001.jpg`, and in a
+ * vault nobody else can read there is no copy to fall back on. Spec §7.4 fixes the scheme so that a
+ * clash resolves to the same name on every device; `vectors/freename.json` pins it.
+ */
+export function freeName(wanted: string, taken: (name: string) => boolean): string {
+  if (!taken(wanted)) return wanted;
+
+  // A leading dot starts a hidden name, not an extension: `.bashrc` becomes `.bashrc (2)`.
+  const dot = wanted.lastIndexOf(".");
+  let stem = dot > 0 ? wanted.slice(0, dot) : wanted;
+  let extension = dot > 0 ? wanted.slice(dot) : "";
+
+  const limit = maxNameBytes("file");
+  const longestSuffix = ` (${MAX_NAME_ATTEMPTS})`.length;
+  if (utf8(extension).length + longestSuffix >= limit) {
+    stem = wanted;
+    extension = "";
+  }
+
+  for (let n = 2; n <= MAX_NAME_ATTEMPTS; n++) {
+    const tail = ` (${n})${extension}`;
+    const budget = limit - utf8(tail).length;
+    // Trimmed by code point, so an emoji is dropped whole rather than cut into a broken half.
+    const points = [...stem];
+    while (utf8(points.join("")).length > budget) points.pop();
+    const candidate = points.join("") + tail;
+    if (!taken(candidate)) return candidate;
+  }
+  throw new FormatError(`no free name left for ${wanted}`);
 }
 
 /** True when the encrypted name would exceed the backend's filename limit. */
@@ -165,7 +210,7 @@ export function filePath(macKey: Uint8Array, dirId: string, storedName: string):
   if (tooLongForBackend(storedName)) {
     throw new FormatError(
       `encrypted name is ${utf8(storedName).length} bytes, over the ${MAX_STORED_NAME_BYTES}-byte ` +
-        "backend limit — this should have been rejected when the name was encrypted",
+        "backend limit; it should have been rejected when the name was encrypted",
     );
   }
   return `${directoryPath(macKey, dirId)}/${storedName}`;

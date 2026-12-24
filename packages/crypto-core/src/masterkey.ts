@@ -1,12 +1,13 @@
 /** Master key handling and key wrapping. See docs/CRYPTO-SPEC.md §2–§3. */
 
 import { gcm } from "@noble/ciphers/aes.js";
-import { UnlockError } from "./errors.ts";
+import { FormatError, LockedError, UnlockError } from "./errors.ts";
 import { concat, fromB64u, toB64u, utf8 } from "./encoding.ts";
 import { deriveKekFromPassword, deriveKekFromPrf, deriveKekFromRecovery, hkdfSha256, randomBytes } from "./kdf.ts";
 import {
   ARGON2_DEFAULT,
   GCM_NONCE_LEN,
+  GCM_TAG_LEN,
   MASTER_KEY_LEN,
   SUBKEY_LEN,
   type Argon2Params,
@@ -20,20 +21,39 @@ import {
  * Hold this for as short a time as possible and call {@link destroy} on lock. `destroy` is a
  * best-effort measure — JS gives no guarantee the bytes are not still resident in a GC'd copy —
  * but it removes the obvious window.
+ *
+ * The keys are behind accessors because **a zeroed key still encrypts**. As plain fields, an upload that
+ * outlived the lock stored its file under 32 zero bytes: readable by the storage provider, missing from
+ * the vault, and reported as a success. Every accessor now fails once the key is destroyed. Spec §2.
  */
 export class MasterKey {
-  readonly encKey: Uint8Array;
-  readonly macKey: Uint8Array;
-  readonly filenameKey: Uint8Array;
+  readonly #encKey: Uint8Array;
+  readonly #macKey: Uint8Array;
+  readonly #filenameKey: Uint8Array;
   #destroyed = false;
 
   private constructor(raw: Uint8Array) {
     if (raw.length !== MASTER_KEY_LEN) {
       throw new Error(`master key must be ${MASTER_KEY_LEN} bytes, got ${raw.length}`);
     }
-    this.encKey = raw.slice(0, SUBKEY_LEN);
-    this.macKey = raw.slice(SUBKEY_LEN, MASTER_KEY_LEN);
-    this.filenameKey = hkdfSha256(this.encKey, this.macKey, "obscura/v1/filename");
+    this.#encKey = raw.slice(0, SUBKEY_LEN);
+    this.#macKey = raw.slice(SUBKEY_LEN, MASTER_KEY_LEN);
+    this.#filenameKey = hkdfSha256(this.#encKey, this.#macKey, "obscura/v1/filename");
+  }
+
+  get encKey(): Uint8Array {
+    this.assertLive();
+    return this.#encKey;
+  }
+
+  get macKey(): Uint8Array {
+    this.assertLive();
+    return this.#macKey;
+  }
+
+  get filenameKey(): Uint8Array {
+    this.assertLive();
+    return this.#filenameKey;
   }
 
   static generate(): MasterKey {
@@ -44,10 +64,10 @@ export class MasterKey {
     return new MasterKey(raw);
   }
 
-  /** The 64-byte serialised form. Only ever passed to a wrap operation or a device handoff. */
+  /** The 64-byte serialised form, as a copy the caller has to zero. Only ever passed to a wrap operation. */
   get raw(): Uint8Array {
     this.assertLive();
-    return concat(this.encKey, this.macKey);
+    return concat(this.#encKey, this.#macKey);
   }
 
   get destroyed(): boolean {
@@ -55,14 +75,16 @@ export class MasterKey {
   }
 
   destroy(): void {
-    this.encKey.fill(0);
-    this.macKey.fill(0);
-    this.filenameKey.fill(0);
+    // The flag goes first: nothing may read a key that is on its way to being zeros.
     this.#destroyed = true;
+    this.#encKey.fill(0);
+    this.#macKey.fill(0);
+    this.#filenameKey.fill(0);
   }
 
+  /** Throws {@link LockedError} once destroyed. Writers call this last, right before storing. */
   assertLive(): void {
-    if (this.#destroyed) throw new Error("master key has been destroyed — the vault is locked");
+    if (this.#destroyed) throw new LockedError();
   }
 }
 
@@ -82,8 +104,34 @@ function sealMasterKey(
   type: WrapType,
 ): { nonce: Uint8Array; ciphertext: Uint8Array } {
   const nonce = randomBytes(GCM_NONCE_LEN);
-  const ciphertext = gcm(kek, nonce, wrapAad(vaultId, wrapId, type)).encrypt(masterKey.raw);
-  return { nonce, ciphertext };
+  const raw = masterKey.raw;
+  try {
+    return { nonce, ciphertext: gcm(kek, nonce, wrapAad(vaultId, wrapId, type)).encrypt(raw) };
+  } finally {
+    raw.fill(0);
+  }
+}
+
+/**
+ * Decode one base64url field of a wrap.
+ *
+ * A field that is not what the format says it is means a damaged vault file. That is visible to anyone who
+ * can read the file, so naming it gives nothing away, and calling it a wrong password would send someone
+ * looking for a mistake they did not make.
+ */
+function wrapField(wrap: KeyWrap, field: string, value: string, lengthOk: (length: number) => boolean): Uint8Array {
+  try {
+    const bytes = fromB64u(value);
+    if (lengthOk(bytes.length)) return bytes;
+  } catch {
+    // Not base64url. Same answer as the wrong length.
+  }
+  throw new FormatError(`the vault file is damaged: "${wrap.label ?? wrap.type}" has an unusable ${field}`);
+}
+
+/** Argon2 needs 8 bytes of salt at the very least. This format writes 32. */
+function saltOf(wrap: KeyWrap): Uint8Array {
+  return wrapField(wrap, "salt", wrap.kdf.salt, (length) => length >= 8);
 }
 
 function openMasterKey(
@@ -91,15 +139,20 @@ function openMasterKey(
   wrap: KeyWrap,
   vaultId: string,
 ): MasterKey {
+  const nonce = wrapField(wrap, "nonce", wrap.nonce, (length) => length === GCM_NONCE_LEN);
+  const sealed = wrapField(wrap, "key", wrap.ciphertext, (length) => length === MASTER_KEY_LEN + GCM_TAG_LEN);
+  let raw: Uint8Array;
   try {
-    const raw = gcm(kek, fromB64u(wrap.nonce), wrapAad(vaultId, wrap.id, wrap.type)).decrypt(
-      fromB64u(wrap.ciphertext),
-    );
-    return MasterKey.fromRaw(raw);
+    raw = gcm(kek, nonce, wrapAad(vaultId, wrap.id, wrap.type)).decrypt(sealed);
   } catch {
     // Never surface the underlying cause: wrong password, corrupt blob, and wrong vault must be
     // indistinguishable to anyone probing the vault.
     throw new UnlockError();
+  }
+  try {
+    return MasterKey.fromRaw(raw);
+  } finally {
+    raw.fill(0);
   }
 }
 
@@ -133,7 +186,7 @@ export function createPasswordWrap(
 
 export function unlockWithPassword(wrap: KeyWrap, vaultId: string, password: string): MasterKey {
   if (wrap.kdf.alg !== "argon2id") throw new UnlockError();
-  const kek = deriveKekFromPassword(password, fromB64u(wrap.kdf.salt), wrap.kdf);
+  const kek = deriveKekFromPassword(password, saltOf(wrap), wrap.kdf);
   try {
     return openMasterKey(kek, wrap, vaultId);
   } finally {
@@ -172,7 +225,7 @@ export function unlockWithRecovery(
   recoverySecret: Uint8Array,
 ): MasterKey {
   if (wrap.kdf.alg !== "hkdf-sha256") throw new UnlockError();
-  const kek = deriveKekFromRecovery(recoverySecret, fromB64u(wrap.kdf.salt));
+  const kek = deriveKekFromRecovery(recoverySecret, saltOf(wrap));
   try {
     return openMasterKey(kek, wrap, vaultId);
   } finally {
@@ -214,7 +267,7 @@ export function unlockWithPasskey(
   prfOutput: Uint8Array,
 ): MasterKey {
   if (wrap.kdf.alg !== "hkdf-sha256") throw new UnlockError();
-  const kek = deriveKekFromPrf(prfOutput, fromB64u(wrap.kdf.salt));
+  const kek = deriveKekFromPrf(prfOutput, saltOf(wrap));
   try {
     return openMasterKey(kek, wrap, vaultId);
   } finally {

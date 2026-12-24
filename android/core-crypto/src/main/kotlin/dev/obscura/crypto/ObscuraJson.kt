@@ -220,7 +220,38 @@ object ObscuraJson {
 
     fun Map<String, Any?>.array(key: String): List<Any?>? = this[key] as? List<Any?>
 
-    /** Escapes and quotes a string for output. Only used for writing manifests we generate. */
+    /**
+     * Writes back what [parse] returned, indented by two spaces, so that a document can be changed without
+     * losing the fields this code does not know.
+     */
+    fun write(value: Any?): String = StringBuilder().also { append(it, value, "") }.toString()
+
+    private fun append(out: StringBuilder, value: Any?, indent: String) {
+        val inner = "$indent  "
+        when (value) {
+            is Map<*, *> -> list(out, value.entries, '{', '}', indent) { (key, child) ->
+                out.append(quote(key as String)).append(": ")
+                append(out, child, inner)
+            }
+            is List<*> -> list(out, value, '[', ']', indent) { append(out, it, inner) }
+            is String -> out.append(quote(value))
+            // JSON has no infinity. A number too large to hold reads as one, and the browser writes null for it.
+            is Double -> out.append(if (value.isFinite()) value.toString() else "null")
+            else -> out.append(value.toString())
+        }
+    }
+
+    private fun <T> list(out: StringBuilder, items: Collection<T>, open: Char, close: Char, indent: String, item: (T) -> Unit) {
+        out.append(open)
+        items.forEachIndexed { index, element ->
+            out.append(if (index == 0) "\n" else ",\n").append(indent).append("  ")
+            item(element)
+        }
+        if (items.isNotEmpty()) out.append('\n').append(indent)
+        out.append(close)
+    }
+
+    /** Escapes and quotes a string for output. */
     fun quote(value: String): String {
         val sb = StringBuilder(value.length + 2)
         sb.append('"')
@@ -231,7 +262,7 @@ object ObscuraJson {
                 c == '\n' -> sb.append("\\n")
                 c == '\r' -> sb.append("\\r")
                 c == '\t' -> sb.append("\\t")
-                c < ' ' -> sb.append("\\u").append(String.format("%04x", c.code))
+                c < ' ' -> sb.append("\\u").append(c.code.toString(16).padStart(4, '0'))
                 else -> sb.append(c)
             }
         }

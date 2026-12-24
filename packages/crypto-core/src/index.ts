@@ -20,15 +20,12 @@ export * from "./backends/drive.ts";
 // Node built-ins into any browser bundle that touches this package. Import it from
 // "@obscura/crypto-core/node" instead.
 export * from "./vault.ts";
-export * from "./inplace.ts";
 export * from "./zip.ts";
 export * from "./takeout.ts";
-export * from "./photos.ts";
 export * from "./buckets.ts";
 export * from "./keyring.ts";
 export * from "./trash.ts";
 export * from "./fsck.ts";
-export * from "./oauth.ts";
 export * from "./mnemonic.ts";
 export * from "./exporter.ts";
 export * from "./throttle.ts";

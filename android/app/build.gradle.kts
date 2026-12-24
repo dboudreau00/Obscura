@@ -7,19 +7,21 @@ plugins {
 
 android {
     namespace = "dev.obscura.app"
-    // Forced by the AndroidX libraries: lifecycle 2.11 declares a minimum compileSdk of 37.
-    compileSdk = 37
+    // Forced by the AndroidX libraries: Compose 2026.12 declares a minimum compileSdk of 37.1. Building
+    // needs the SDK package `platforms;android-37.1`.
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
 
     defaultConfig {
         applicationId = "dev.obscura.app"
-        minSdk = 26        // Keystore StrongBox + modern crypto; covers ~95% of active devices
-        // Deliberately one behind compileSdk. Raising compileSdk only lets newer APIs be *called*;
-        // raising targetSdk opts every user into new runtime behaviour — background limits,
-        // permission changes, foreground-service rules — none of which has been tested on a device
-        // yet. That is a step to take with a device in hand, not to inherit from a dependency bump.
-        targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        minSdk = 26        // Covers about 95% of the phones in use
+        // Raising compileSdk only lets newer APIs be *called*; raising targetSdk opts every user into
+        // new runtime behaviour. The Android 17 (API 37) list was read for this app: of its changes only
+        // certificate transparency and the local-network permission touch networking, and neither
+        // applies. Tested on API 36; Android 17 itself has not been run.
+        targetSdk = 37
+        versionCode = 2
+        versionName = "0.6.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     /**
@@ -30,27 +32,37 @@ android {
      * Google's libraries inside the APK, still lists them in a reproducible-build diff, and still
      * has to be trusted not to call them. Excluding them from the variant removes the question.
      *
-     * Nothing in `src/main` imports a Google class today, which is what makes this a build-file
-     * change rather than a refactor — and it is worth keeping that way. Anything Play-specific
-     * belongs in `src/play`, so the compiler enforces the boundary instead of a code review.
+     * Nothing in `src/main` imports a Google class. What needs one is in `src/play`, behind the interface
+     * `DriveAccess`, so the compiler enforces the boundary instead of a code review.
      */
     flavorDimensions += "distribution"
     productFlavors {
         create("foss") {
             dimension = "distribution"
             isDefault = true
-            // Drive needs an OAuth client id at build time; without one the storage screen shows
-            // the option greyed out with the reason, rather than hiding it.
-            buildConfigField("boolean", "GOOGLE_AVAILABLE", "false")
         }
-        create("play") {
-            dimension = "distribution"
-            buildConfigField("boolean", "GOOGLE_AVAILABLE", "true")
+        // Google knows this build by its package name and the fingerprint of the key that signed it, both registered
+        // with an OAuth client of the type "Android". No client id goes in here, and nothing about it is secret.
+        create("play") { dimension = "distribution" }
+    }
+
+    // The release key is not in the repository, and nothing about it is. Where it lies and what opens it comes from the
+    // environment. If any of the four is missing the release stays unsigned, and no other key takes its place: an app
+    // that was signed with a different one can never be updated.
+    val key = listOf("OBSCURA_KEYSTORE", "OBSCURA_KEYSTORE_PASSWORD", "OBSCURA_KEY_ALIAS", "OBSCURA_KEY_PASSWORD")
+        .mapNotNull { providers.environmentVariable(it).orNull?.ifEmpty { null } }
+    if (key.size == 4) {
+        signingConfigs.create("release") {
+            storeFile = file(key[0])
+            storePassword = key[1]
+            keyAlias = key[2]
+            keyPassword = key[3]
         }
     }
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             // Without this, R8 shrinks code but keeps every resource — including the ones belonging
             // to the code it just removed.
@@ -66,8 +78,6 @@ android {
 
     buildFeatures {
         compose = true
-        // Needed for the per-flavour GOOGLE_AVAILABLE constant.
-        buildConfig = true
     }
     // No composeOptions block: the Compose compiler comes from the Kotlin plugin now, and pinning
     // kotlinCompilerExtensionVersion here would conflict with it.
@@ -84,38 +94,33 @@ kotlin {
 dependencies {
     implementation(project(":core-crypto"))
 
-    implementation("androidx.core:core-ktx:1.19.0")
+    implementation("androidx.core:core-ktx:1.20.0")
 
-    implementation(platform("androidx.compose:compose-bom:2026.06.01"))
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
 
     // Background camera-roll backup
-    implementation("androidx.work:work-runtime-ktx:2.11.2")
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
 
     // Seekable playback of encrypted video, via EncryptedDataSource → ObscuraVault.readRange
-    implementation("androidx.media3:media3-exoplayer:1.11.0")
-    implementation("androidx.media3:media3-datasource:1.11.0")
-    implementation("androidx.media3:media3-ui:1.11.0")
+    implementation("androidx.media3:media3-exoplayer:1.11.2")
+    implementation("androidx.media3:media3-datasource:1.11.2")
+    implementation("androidx.media3:media3-ui:1.11.2")
 
-    // Local encrypted index
-    implementation("androidx.room:room-runtime:2.8.4")
-    implementation("androidx.room:room-ktx:2.8.4")
-
-    // Biometric-gated Keystore unlock
-    implementation("androidx.biometric:biometric:1.2.0-alpha05")
-
-    // Google sign-in + Drive authorisation. NOTE: request `drive.file` ONLY — it is non-restricted
-    // and avoids the annual CASA security assessment. See docs/RESEARCH.md §1.2.
+    // Drive authorisation. NOTE: request `drive.file` ONLY — it is non-restricted and avoids the annual
+    // CASA security assessment. See docs/RESEARCH.md §1.2. This library alone is enough: the app asks
+    // for access to its own Drive files and never needs to know who the user is, so there is no sign-in.
     //
     // `playImplementation`, not `implementation`: the foss variant contains none of this. On a
     // device with no Play services these libraries are dead weight at best, and their presence is
     // exactly what someone auditing the APK would object to.
-    "playImplementation"("androidx.credentials:credentials:1.6.0")
-    // Required for Credential Manager to reach Play services on Android 13 and below. Without it
-    // sign-in simply fails there, and minSdk is 26 — most of the supported range.
-    "playImplementation"("androidx.credentials:credentials-play-services-auth:1.6.0")
-    "playImplementation"("com.google.android.gms:play-services-auth:21.6.0")
+    "playImplementation"("com.google.android.gms:play-services-auth:22.0.0")
+
+    // Only for the journey on a device, src/androidTest.
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.4.1")
 }

@@ -22,8 +22,12 @@ import { ARGON2_DEFAULT, DEFAULT_CHUNK_SIZE, type Argon2Params } from "./types.t
 export const BUCKET_REGISTRY_VERSION = 1;
 
 export type BucketBackendConfig =
-  | { kind: "drive"; rootFolderName: string }
+  | { kind: "drive"; rootFolderName: string; rootFolderId?: string }
   | { kind: "local"; root: string }
+  /** A folder that was picked in a browser. `key` finds the handle, which cannot be written down itself. */
+  | { kind: "folder"; name: string; key: string }
+  /** The browser's own storage, in a folder of this name. */
+  | { kind: "browser"; directory: string }
   | { kind: "memory" };
 
 /**
@@ -59,7 +63,7 @@ export function defaultPolicy(purpose: BucketPurpose): BucketPolicy {
     // Only a photos bucket claims the camera roll by default; the rest would be surprising.
     cameraRoll: purpose === "photos",
     wifiOnly: true,
-    autoLockMinutes: 5,
+    autoLockMinutes: 15,
     chunkSize: DEFAULT_CHUNK_SIZE,
     argon2: ARGON2_DEFAULT,
   };
@@ -95,8 +99,7 @@ export class BucketRegistry {
   private buckets: BucketDefinition[];
 
   constructor(buckets: BucketDefinition[] = []) {
-    this.buckets = [...buckets];
-    this.validate();
+    this.buckets = validated([...buckets]);
   }
 
   list(): readonly BucketDefinition[] {
@@ -114,9 +117,13 @@ export class BucketRegistry {
     return this.buckets.find((b) => b.policy.cameraRoll) ?? null;
   }
 
+  /** The camera roll goes to the first bucket that wants it. A second one is still a good bucket. */
   add(bucket: BucketDefinition): void {
-    this.buckets = [...this.buckets, bucket];
-    this.validate();
+    const taken = this.cameraRollBucket() !== null;
+    this.buckets = validated([
+      ...this.buckets,
+      taken ? { ...bucket, policy: { ...bucket.policy, cameraRoll: false } } : bucket,
+    ]);
   }
 
   remove(id: string): void {
@@ -126,48 +133,14 @@ export class BucketRegistry {
   }
 
   update(id: string, changes: Partial<Omit<BucketDefinition, "id">>): void {
-    this.buckets = this.buckets.map((b) => (b.id === id ? { ...b, ...changes } : b));
-    this.validate();
+    this.buckets = validated(this.buckets.map((b) => (b.id === id ? { ...b, ...changes } : b)));
   }
 
   /** Move the camera-roll claim, clearing it everywhere else. */
   setCameraRollBucket(id: string | null): void {
-    this.buckets = this.buckets.map((b) => ({
-      ...b,
-      policy: { ...b.policy, cameraRoll: b.id === id },
-    }));
-    this.validate();
-  }
-
-  private validate(): void {
-    const names = new Set<string>();
-    const ids = new Set<string>();
-    const locations = new Set<string>();
-
-    for (const bucket of this.buckets) {
-      if (!bucket.name.trim()) throw new ObscuraError("a bucket must have a name");
-      const key = bucket.name.trim().toLowerCase();
-      if (names.has(key)) throw new ObscuraError(`two buckets are both named "${bucket.name}"`);
-      names.add(key);
-
-      if (ids.has(bucket.id)) throw new ObscuraError(`duplicate bucket id: ${bucket.id}`);
-      ids.add(bucket.id);
-
-      const location = locationKey(bucket.backend);
-      if (location !== null) {
-        if (locations.has(location)) {
-          throw new ObscuraError(
-            `two buckets both store into ${location}. Separate buckets need separate locations — ` +
-              "sharing one would interleave objects that neither key can read in full.",
-          );
-        }
-        locations.add(location);
-      }
-    }
-
-    if (this.buckets.filter((b) => b.policy.cameraRoll).length > 1) {
-      throw new ObscuraError("only one bucket can receive the camera roll");
-    }
+    this.buckets = validated(
+      this.buckets.map((b) => ({ ...b, policy: { ...b.policy, cameraRoll: b.id === id } })),
+    );
   }
 
   serialize(): string {
@@ -196,8 +169,42 @@ export class BucketRegistry {
   }
 }
 
+/** The same list, or an error. Checked before it is kept, so that a refused change leaves the old one. */
+function validated(buckets: BucketDefinition[]): BucketDefinition[] {
+  const names = new Set<string>();
+  const ids = new Set<string>();
+  const locations = new Set<string>();
+
+  for (const bucket of buckets) {
+    if (!bucket.name.trim()) throw new ObscuraError("A vault needs a name.");
+    const key = bucket.name.trim().toLowerCase();
+    if (names.has(key)) throw new ObscuraError(`There is already a vault called "${bucket.name}".`);
+    names.add(key);
+
+    if (ids.has(bucket.id)) throw new ObscuraError(`duplicate bucket id: ${bucket.id}`);
+    ids.add(bucket.id);
+
+    const location = locationKey(bucket.backend);
+    if (location !== null) {
+      if (locations.has(location)) {
+        throw new ObscuraError("Another vault in the list is kept in the same place. Two vaults cannot share one.");
+      }
+      locations.add(location);
+    }
+  }
+
+  if (buckets.filter((b) => b.policy.cameraRoll).length > 1) {
+    throw new ObscuraError("only one bucket can receive the camera roll");
+  }
+  return buckets;
+}
+
 function locationKey(backend: BucketBackendConfig): string | null {
   switch (backend.kind) {
+    case "folder":
+      return `folder:${backend.key}`;
+    case "browser":
+      return `browser:${backend.directory}`;
     case "drive":
       return `drive:${backend.rootFolderName.toLowerCase()}`;
     case "local":

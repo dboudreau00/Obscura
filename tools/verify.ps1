@@ -1,225 +1,173 @@
 <#
 .SYNOPSIS
-    Verifies the whole Obscura repository: typechecks, tests, builds, and — most importantly —
-    checks that the Kotlin and TypeScript crypto implementations still agree.
+    The whole release gate in one command: every implementation, every app, and the check that they
+    still open each other's vaults.
 
 .DESCRIPTION
-    Run this before every commit that touches crypto.
+    Run this before every commit that touches the format or anything that writes to a vault.
 
-    The cross-implementation vector check is the one that matters. If the Kotlin and TypeScript
-    implementations diverge, a vault written on Android will not open on the web, and the failure
-    is silent and permanent for anything written in between.
+    The TypeScript leg goes first because the others read what it makes: the test vectors and the
+    built console. After that the Android, desktop and browser legs do not depend on each other and
+    run side by side. The three-way interop check comes last because it needs all of them.
+
+    Each leg writes its own log to tools/logs. A leg that fails prints the end of its log.
 
 .EXAMPLE
     pwsh tools/verify.ps1
-    pwsh tools/verify.ps1 -SkipKotlin        # skip everything Android
-    pwsh tools/verify.ps1 -SkipAndroidApp    # keep the JVM crypto checks, skip the APK build
+    pwsh tools/verify.ps1 -Install           # npm ci first, for a fresh clone
+    pwsh tools/verify.ps1 -SkipAndroid       # no Android SDK here (also skips interop)
+    pwsh tools/verify.ps1 -SkipE2E           # no Chrome here
+    pwsh tools/verify.ps1 -Phone             # and the journey through the app on a connected device
+
+.NOTES
+    -Phone wants exactly one device or emulator (or ANDROID_SERIAL), in English, Android 8 or newer, without
+    an Obscura vault on it. It installs the app and REMOVES it at the end, with everything in it.
 #>
 [CmdletBinding()]
 param(
-    [switch]$SkipKotlin,
-    [switch]$SkipWeb,
-    # The :app build is the slow step (~90s) and needs the Android SDK. The :core-crypto checks
-    # underneath it need neither, which is why they can still run when this is set.
-    [switch]$SkipAndroidApp,
-    [switch]$SkipDesktop
+    [switch]$Install,
+    [switch]$SkipAndroid,
+    [switch]$SkipDesktop,
+    [switch]$SkipE2E,
+    [switch]$Phone
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$failures = @()
+$logs = Join-Path $PSScriptRoot 'logs'
+New-Item -ItemType Directory -Force $logs | Out-Null
 
-function Step {
-    param([string]$Name, [scriptblock]$Action)
-    Write-Host ""
-    Write-Host "=== $Name ===" -ForegroundColor Cyan
-    try {
-        & $Action
-        if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) {
-            throw "exit code $LASTEXITCODE"
+$studioJdk = 'C:\Program Files\Android\Android Studio\jbr'
+if (-not $env:JAVA_HOME -and (Test-Path $studioJdk)) { $env:JAVA_HOME = $studioJdk }
+if (-not $env:ANDROID_HOME -and $env:LOCALAPPDATA) {
+    $sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+    if (Test-Path $sdk) { $env:ANDROID_HOME = $sdk }
+}
+
+# Runs one leg. A leg is an ordered list of steps and stops at the first one that fails, because the
+# later steps of a leg use what the earlier ones built. Every step's exit code is read straight after
+# the command: a check placed in between once reset it, and a failed generator passed.
+$runLeg = {
+    param($Leg, $Repo, $Logs)
+    $ErrorActionPreference = 'Stop'
+    $log = Join-Path $Logs "$($Leg.Name).log"
+    Set-Content -Path $log -Value "" -Encoding utf8
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    foreach ($step in $Leg.Steps) {
+        Add-Content $log "`n=== $($step.Name) ==="
+        Push-Location (Join-Path $Repo $step.In)
+        try {
+            $global:LASTEXITCODE = 0
+            $arguments = $step.Args
+            & $step.Exe @arguments *>> $log
+            $code = $LASTEXITCODE
+        } catch {
+            Add-Content $log $_.ToString()
+            $code = 1
+        } finally {
+            Pop-Location
         }
-        Write-Host "PASS  $Name" -ForegroundColor Green
-    } catch {
-        Write-Host "FAIL  $Name -- $_" -ForegroundColor Red
-        $script:failures += $Name
+        if ($code -ne 0) {
+            return [pscustomobject]@{ Name = $Leg.Name; Ok = $false; Step = $step.Name; Seconds = [int]$clock.Elapsed.TotalSeconds; Log = $log }
+        }
+    }
+    [pscustomobject]@{ Name = $Leg.Name; Ok = $true; Step = ''; Seconds = [int]$clock.Elapsed.TotalSeconds; Log = $log }
+}
+
+function New-Step([string]$Name, [string]$In, [string]$Exe, [string[]]$Arguments) {
+    @{ Name = $Name; In = $In; Exe = $Exe; Args = $Arguments }
+}
+
+$results = [System.Collections.Generic.List[object]]::new()
+
+function Show-Result($result) {
+    $script:results.Add($result)
+    if ($result.Ok) {
+        Write-Host ("PASS  {0}  ({1}s)" -f $result.Name, $result.Seconds) -ForegroundColor Green
+    } else {
+        Write-Host ("FAIL  {0}: {1}  ({2}s)" -f $result.Name, $result.Step, $result.Seconds) -ForegroundColor Red
+        Get-Content $result.Log -Tail 40 | ForEach-Object { Write-Host "      $_" }
+        Write-Host "      full log: $($result.Log)"
     }
 }
 
-Push-Location $repo
-try {
-    Step "crypto-core: typecheck" { npm run typecheck -w '@obscura/crypto-core' }
-    Step "crypto-core: unit tests" { npm run test -w '@obscura/crypto-core' }
-    Step "crypto-core: build" { npm run build -w '@obscura/crypto-core' }
-
-    Step "crypto-core: vectors are current" {
-        npm run vectors -w '@obscura/crypto-core'
-        # Regenerating must be a no-op. A diff here means the wire format changed — which is fine
-        # if intended, and a silent compatibility break if not.
-        $changed = git status --porcelain -- packages/crypto-core/vectors 2>$null
-        if ($LASTEXITCODE -eq 0 -and $changed) {
-            throw "vectors changed after regeneration -- the format moved:`n$changed"
-        }
-        $global:LASTEXITCODE = 0
-    }
-
-    Step "server: typecheck" { npm run typecheck -w '@obscura/server' }
-    Step "server: TOTP RFC vectors" { npm run test -w '@obscura/server' }
-
-    if (-not $SkipWeb) {
-        Step "web: build" { npm run build -w '@obscura/web' }
-    }
-
-    if (-not $SkipKotlin) {
-        # Gradle is the gate now that the Android SDK is installed. It compiles the whole pure-JVM
-        # module and runs the vectors, the whole-vault fixture, and the Drive client under JUnit.
-        #
-        # The hand-rolled `kotlinc` invocation this replaces existed only because there was no SDK
-        # and therefore no working Gradle; it had to list every source file by hand, which meant a
-        # new file was silently excluded from verification until someone remembered to add it.
-        $androidDir = Join-Path $repo 'android'
-        $gradlew = Join-Path $androidDir 'gradlew.bat'
-        $studio = 'C:\Program Files\Android\Android Studio'
-        $sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
-
-        if (-not $env:JAVA_HOME -and (Test-Path (Join-Path $studio 'jbr'))) {
-            $env:JAVA_HOME = Join-Path $studio 'jbr'
-        }
-        if (-not $env:ANDROID_HOME -and (Test-Path $sdk)) { $env:ANDROID_HOME = $sdk }
-
-        Step "android/core-crypto: vectors, vault fixture, Drive client" {
-            if (-not (Test-Path $gradlew)) { throw "Gradle wrapper not found (use -SkipKotlin to bypass)" }
-            Push-Location $androidDir
-            try { & $gradlew :core-crypto:test --console=plain } finally { Pop-Location }
-        }
-
-        if (-not $SkipAndroidApp) {
-            Step "android/app: assemble both variants + lint" {
-                if (-not $env:ANDROID_HOME) {
-                    throw "Android SDK not found; set ANDROID_HOME or pass -SkipAndroidApp"
-                }
-                Push-Location $androidDir
-                try {
-                    # Both flavours. The foss variant is the one most users on a de-Googled OS will
-                    # install, so "it still builds without the Play libraries" has to be a checked
-                    # fact rather than an assumption.
-                    #
-                    # lintDebug as well as assembling: lint is what catches the manifest and
-                    # resource mistakes that compile perfectly well and fail on a device.
-                    & $gradlew :app:assembleFossDebug :app:assemblePlayDebug :app:assembleFossRelease `
-                        :app:lintFossDebug --console=plain
-                } finally { Pop-Location }
-            }
-
-            Step "android/app: the foss variant contains no Google code" {
-                # The claim is checkable, so it is checked. A dependency moved back to
-                # `implementation` by accident would otherwise reintroduce Google's libraries into
-                # the build people chose specifically to avoid them.
-                $apk = Get-ChildItem -Path (Join-Path $androidDir 'app\build\outputs\apk\foss') `
-                    -Recurse -Filter '*foss-debug.apk' -ErrorAction SilentlyContinue |
-                    Select-Object -First 1
-                if (-not $apk) { throw "foss APK not found" }
-
-                Add-Type -AssemblyName System.IO.Compression.FileSystem
-                $zip = [System.IO.Compression.ZipFile]::OpenRead($apk.FullName)
-                try {
-                    $hits = @()
-                    foreach ($entry in $zip.Entries) {
-                        if ($entry.FullName -notmatch '\.dex$') { continue }
-                        $buffer = New-Object System.IO.MemoryStream
-                        $entry.Open().CopyTo($buffer)
-                        $text = [System.Text.Encoding]::ASCII.GetString($buffer.ToArray())
-                        foreach ($needle in @('Lcom/google/android/gms', 'Landroidx/credentials')) {
-                            if ($text.Contains($needle)) { $hits += "$($entry.FullName): $needle" }
-                        }
-                    }
-                    if ($hits) { throw "Google classes in the foss APK:`n$($hits -join "`n")" }
-                } finally { $zip.Dispose() }
-                $global:LASTEXITCODE = 0
-            }
-        }
-    }
-
-    if (-not $SkipDesktop) {
-        # The third implementation. Two implementations agreeing proves they match each other; a
-        # third, written from the specification rather than ported, is the closest available check
-        # that the specification is what both of them actually implement.
-        Step "desktop: C# implementation vs the shared vectors" {
-            $vectors = Join-Path $repo 'desktop\Obscura.Vectors\Obscura.Vectors.csproj'
-            if (-not (Test-Path $vectors)) { throw "desktop project not found (use -SkipDesktop)" }
-            dotnet build $vectors -v q --nologo
-            if ($LASTEXITCODE -ne 0) { throw "build failed" }
-            & (Join-Path $repo 'desktop\Obscura.Vectors\bin\Debug\net9.0\Obscura.Vectors.exe') `
-                (Join-Path $repo 'packages\crypto-core\vectors')
-        }
-
-        # The check the vectors cannot make.
-        #
-        # Vectors prove each implementation reproduces the reference's output. They cannot prove the
-        # reverse — that what one implementation *writes* is readable by the others — because every
-        # fixture came from the reference. That gap let filename handling diverge across all three
-        # implementations without a single test going red, so this leg runs the other way, on one
-        # real folder on a real disk:
-        #
-        #   C#          creates the vault, three files, a sealed key backup
-        #   TypeScript  opens it, reads all three byte-for-byte, opens and re-seals the backup, writes
-        #   Kotlin      opens it, reads what both wrote, re-seals, writes
-        #   C#          reads everything back
-        #
-        # Skipped along with either the Kotlin or the desktop leg, since it needs all three.
-        if (-not $SkipKotlin) {
-            Step "cross-implementation: live three-way interop on a real folder" {
-                $dir = Join-Path ([System.IO.Path]::GetTempPath()) "obscura-interop-$PID"
-                $exe = Join-Path $repo 'desktop\Obscura.Vectors\bin\Debug\net9.0\Obscura.Vectors.exe'
-
-                & $exe --emit-interop $dir
-                if ($LASTEXITCODE -ne 0) { throw "C# could not emit the interop vault" }
-
-                Push-Location (Join-Path $repo 'packages\crypto-core')
-                try {
-                    node --experimental-strip-types scripts/interop-leg.ts $dir
-                    if ($LASTEXITCODE -ne 0) { throw "the TypeScript leg failed" }
-                } finally { Pop-Location }
-
-                Push-Location (Join-Path $repo 'android')
-                try {
-                    & ./gradlew :core-crypto:interop "-Pdir=$dir" --no-daemon -q
-                    if ($LASTEXITCODE -ne 0) { throw "the Kotlin leg failed" }
-                } finally { Pop-Location }
-
-                & $exe --read-interop $dir
-                if ($LASTEXITCODE -ne 0) { throw "C# could not read the folder back" }
-
-                Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
-            }
-        }
-
-        Step "desktop: Avalonia app builds" {
-            dotnet build (Join-Path $repo 'desktop\Obscura.Desktop\Obscura.Desktop.csproj') -v q --nologo
-        }
-    }
-
-    Step "no key material in logging calls" {
-        # Cheap guard against the classic mistake. Intent is not a control; a grep is.
-        $pattern = '(console\.(log|warn|error)|println|Console\.WriteLine|Log\.[dviwe])\([^)]*(masterKey|encKey|macKey|fileKey|\bkek\b|password|recoverySecret|prfOutput)'
-        $hits = Get-ChildItem -Path "$repo\packages", "$repo\apps", "$repo\android", "$repo\desktop" -Recurse `
-            -Include *.ts, *.tsx, *.kt, *.cs -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -notmatch '\\(node_modules|dist|build|bin|obj)\\' } |
-            Select-String -Pattern $pattern
-        if ($hits) {
-            $hits | ForEach-Object { Write-Host "  $($_.Path):$($_.LineNumber)" -ForegroundColor Red }
-            throw "possible key material in a logging call"
-        }
-        $global:LASTEXITCODE = 0
-    }
-} finally {
-    Pop-Location
+function Invoke-Legs([object[]]$Legs) {
+    if (-not $Legs) { return }
+    $jobs = @(foreach ($leg in $Legs) { Start-ThreadJob -ScriptBlock $runLeg -ArgumentList $leg, $repo, $logs })
+    foreach ($job in $jobs) { Show-Result ($job | Receive-Job -Wait -AutoRemoveJob | Select-Object -Last 1) }
 }
 
-Write-Host ""
-Write-Host ("=" * 62)
-if ($failures.Count -eq 0) {
-    Write-Host "ALL CHECKS PASSED" -ForegroundColor Green
-    exit 0
+function Complete-Gate {
+    Write-Host ''
+    $failed = @($results | Where-Object { -not $_.Ok })
+    if ($failed.Count -eq 0) {
+        Write-Host 'ALL CHECKS PASSED' -ForegroundColor Green
+        if ($skipped) { Write-Host "Not run: $($skipped -join ', ')" -ForegroundColor Yellow }
+        exit 0
+    }
+    Write-Host "FAILED: $($failed.Name -join ', ')" -ForegroundColor Red
+    exit 1
 }
-Write-Host "FAILED: $($failures -join ', ')" -ForegroundColor Red
-exit 1
+
+$skipped = @()
+if ($SkipAndroid) { $skipped += 'android' }
+if ($SkipDesktop) { $skipped += 'desktop' }
+if ($SkipAndroid -or $SkipDesktop) { $skipped += 'interop' }
+if ($SkipE2E) { $skipped += 'browser' }
+if (-not $Phone) { $skipped += 'phone' }
+
+$npm = $IsWindows ? 'npm.cmd' : 'npm'
+$gradle = Join-Path $repo ($IsWindows ? 'android/gradlew.bat' : 'android/gradlew')
+
+# -- 1. TypeScript, and what the other legs read ------------------------------------------------
+$first = @()
+if ($Install) { $first += New-Step 'install' '.' $npm @('ci') }
+$first += New-Step 'repository rules' '.' 'node' @('tools/check-repo.mjs')
+$first += New-Step 'build' '.' $npm @('run', 'build')
+$first += New-Step 'typecheck' '.' $npm @('run', 'typecheck')
+$first += New-Step 'vectors regenerate' '.' $npm @('run', 'vectors')
+$first += New-Step 'vectors are unchanged' '.' 'git' @('diff', '--exit-code', '--stat', '--', 'packages/crypto-core/vectors')
+$first += New-Step 'crypto-core tests' '.' $npm @('run', 'test', '-w', '@obscura/crypto-core')
+$first += New-Step 'server tests' '.' $npm @('run', 'test', '-w', '@obscura/server')
+Invoke-Legs @(@{ Name = 'typescript'; Steps = $first })
+if (-not $results[0].Ok) { Complete-Gate }
+
+# -- 2. Everything that only needs the first leg -------------------------------------------------
+$legs = @()
+if (-not $SkipAndroid) {
+    # One Gradle call, so that it shares one configuration and runs its own tasks in parallel.
+    # Release as well as debug: R8 only runs on release, and a keep rule that stops working shows up
+    # nowhere else. Both flavours, because the Google-free one is the one most likely to break unseen.
+    $legs += @{ Name = 'android'; Steps = @(
+        (New-Step 'core tests, both variants, lint' 'android' $gradle @(':core-crypto:test', ':app:assembleFossDebug',
+            ':app:assemblePlayDebug', ':app:assembleFossRelease', ':app:lintFossDebug', '--parallel', '--console=plain')),
+        (New-Step 'no Google code in the foss build' '.' 'node' @('tools/check-foss-apk.mjs'))
+    ) }
+}
+if (-not $SkipDesktop) {
+    $legs += @{ Name = 'desktop'; Steps = @(
+        (New-Step 'build the app and its journey' 'desktop' 'dotnet' @('build', 'Obscura.UiTests/Obscura.UiTests.csproj', '-v', 'q', '--nologo')),
+        (New-Step 'build the vector runner' 'desktop' 'dotnet' @('build', 'Obscura.Vectors/Obscura.Vectors.csproj', '-v', 'q', '--nologo')),
+        (New-Step 'shared vectors' 'desktop' 'dotnet' @('run', '--no-build', '--project', 'Obscura.Vectors', '--', '../packages/crypto-core/vectors')),
+        (New-Step 'journey through the app' 'desktop' 'dotnet' @('run', '--no-build', '--project', 'Obscura.UiTests'))
+    ) }
+}
+if (-not $SkipE2E) {
+    $legs += @{ Name = 'browser'; Steps = @((New-Step 'journey through the console' '.' $npm @('run', 'e2e', '-w', '@obscura/web'))) }
+}
+Invoke-Legs $legs
+
+# -- 3. One real folder, opened and written by all three -----------------------------------------
+# The vectors prove that each implementation reproduces the reference. They cannot prove that what
+# one of them writes is readable by the others. This does, on a real disk.
+$broken = @($results | Where-Object { -not $_.Ok -and $_.Name -in 'android', 'desktop' })
+if (-not $SkipAndroid -and -not $SkipDesktop -and $broken.Count -eq 0) {
+    Invoke-Legs @(@{ Name = 'interop'; Steps = @((New-Step 'C#, TypeScript, Kotlin, C#' '.' 'node' @('tools/interop.mjs'))) })
+}
+
+# -- 4. The app on a device, only when asked ------------------------------------------------------
+if ($Phone) {
+    Invoke-Legs @(@{ Name = 'phone'; Steps = @((New-Step 'journey through the app' 'android' $gradle @(':app:connectedFossDebugAndroidTest', '--console=plain'))) })
+}
+
+Complete-Gate

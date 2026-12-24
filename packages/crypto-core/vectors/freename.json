@@ -1,0 +1,82 @@
+{
+  "description": "Name chosen when `wanted` is already in `taken`. Never replaces, never exceeds the 168-byte limit.",
+  "cases": [
+    {
+      "wanted": "photo.jpg",
+      "taken": [],
+      "free": "photo.jpg"
+    },
+    {
+      "wanted": "photo.jpg",
+      "taken": [
+        "photo.jpg"
+      ],
+      "free": "photo (2).jpg"
+    },
+    {
+      "wanted": "photo.jpg",
+      "taken": [
+        "photo.jpg",
+        "photo (2).jpg",
+        "photo (3).jpg"
+      ],
+      "free": "photo (4).jpg"
+    },
+    {
+      "wanted": "archive.tar.gz",
+      "taken": [
+        "archive.tar.gz"
+      ],
+      "free": "archive.tar (2).gz"
+    },
+    {
+      "wanted": "README",
+      "taken": [
+        "README"
+      ],
+      "free": "README (2)"
+    },
+    {
+      "wanted": ".bashrc",
+      "taken": [
+        ".bashrc"
+      ],
+      "free": ".bashrc (2)"
+    },
+    {
+      "wanted": "trailing.",
+      "taken": [
+        "trailing."
+      ],
+      "free": "trailing (2)."
+    },
+    {
+      "wanted": "写真.heic",
+      "taken": [
+        "写真.heic"
+      ],
+      "free": "写真 (2).heic"
+    },
+    {
+      "wanted": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.jpg",
+      "taken": [
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.jpg"
+      ],
+      "free": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (2).jpg"
+    },
+    {
+      "wanted": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.jpg",
+      "taken": [
+        "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.jpg"
+      ],
+      "free": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 (2).jpg"
+    },
+    {
+      "wanted": "a.yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+      "taken": [
+        "a.yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+      ],
+      "free": "a.yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy (2)"
+    }
+  ]
+}

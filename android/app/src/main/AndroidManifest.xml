@@ -2,8 +2,17 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!--
+      There is no permission for the internet here. The vault is on the phone or in a folder of it, so
+      this app has nobody to talk to. Only the `play` build adds it, for Google Drive.
+    -->
+
+    <!--
+      Without this Android hands out photos with the place they were taken wiped, and a backup of
+      them would lose it for good. It is part of the same question as the photos themselves, and that
+      question does not mention locations, so the app says it.
+    -->
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
 
     <!--
       Android 13+ split media permissions. On 14+ the user may grant partial access
@@ -20,10 +29,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <!--
-      usesCleartextTraffic is already false by default from API 28, and targetSdk is 36. Stated
+      usesCleartextTraffic is already false by default from API 28. Stated
       anyway: the default is a property of the platform version, and this is the kind of app where
       "an OS release changed the default" is not an acceptable way to find out that vault traffic
       went out in the clear.
@@ -39,9 +47,15 @@
         android:fullBackupContent="@xml/backup_rules"
         android:supportsRtl="true">
 
+        <!--
+          The app draws itself anew for all of these, so the activity stays. Made anew it would lose
+          what is only on the screen, and once that was a recovery phrase: a tilt of the phone, dark
+          mode in the evening or a larger font, and it was gone for good.
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|fontScale|density|keyboard|keyboardHidden|navigation|locale|layoutDirection|colorMode|touchscreen|mcc|mnc"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

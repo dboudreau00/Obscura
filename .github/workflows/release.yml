@@ -1,0 +1,120 @@
+# Builds what people install, from a version tag, and leaves it as a DRAFT release. Publishing it is a
+# person's decision.
+#
+# Not signed with a Windows or Apple certificate, and the release text says so. The Android build is
+# signed only when the repository has the key in its secrets; without it no APK is attached, because
+# an unsigned one cannot be installed.
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+
+  desktop:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        rid: [win-x64, linux-x64, osx-arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The tag is this version
+        run: node tools/check-repo.mjs "$GITHUB_REF_NAME"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+      - name: Publish
+        run: >
+          dotnet publish desktop/Obscura.Desktop -c Release -r ${{ matrix.rid }} --self-contained
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true -p:DebugType=none -o out/obscura
+      - name: Package
+        run: |
+          find out -name '*.pdb' -delete
+          cp LICENSE out/obscura/
+          name="obscura-desktop-${GITHUB_REF_NAME#v}-${{ matrix.rid }}"
+          mkdir -p dist
+          if [ "${{ matrix.rid }}" = win-x64 ]; then
+            (cd out && zip -qr "../dist/$name.zip" obscura)
+          else
+            chmod +x out/obscura/Obscura.Desktop
+            tar -C out -czf "dist/$name.tar.gz" obscura
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.rid }}
+          path: dist
+          if-no-files-found: error
+
+  android:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: Signed release build
+        env:
+          OBSCURA_KEYSTORE_BASE64: ${{ secrets.OBSCURA_KEYSTORE_BASE64 }}
+          OBSCURA_KEYSTORE_PASSWORD: ${{ secrets.OBSCURA_KEYSTORE_PASSWORD }}
+          OBSCURA_KEY_ALIAS: ${{ secrets.OBSCURA_KEY_ALIAS }}
+          OBSCURA_KEY_PASSWORD: ${{ secrets.OBSCURA_KEY_PASSWORD }}
+        run: |
+          mkdir -p dist
+          if [ -z "$OBSCURA_KEYSTORE_BASE64" ]; then
+            echo "::warning::no signing key in the repository secrets, so this release has no APK"
+            echo "No APK in this build: the signing key is not set up." > dist/NO-APK.txt
+            exit 0
+          fi
+          export OBSCURA_KEYSTORE="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$OBSCURA_KEYSTORE_BASE64" | base64 -d > "$OBSCURA_KEYSTORE"
+          (cd android && ./gradlew :app:assembleFossRelease --console=plain)
+          rm -f "$OBSCURA_KEYSTORE"
+          apk=$(find android/app/build/outputs/apk/foss/release -name '*.apk' ! -name '*unsigned*')
+          test -n "$apk"
+          # The one key there is. An app signed with another one could not update what people have.
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs "$apk" | tee certs.txt
+          grep -q 1030ee6b047ef2ae505b13b9def4996b991f87238ea85ffa2b389283ba2236dc certs.txt
+          cp "$apk" "dist/obscura-android-${GITHUB_REF_NAME#v}.apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-android
+          path: dist
+          if-no-files-found: error
+
+  draft:
+    needs: [desktop, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums and draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          rm -f NO-APK.txt
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --prerelease \
+            --title "Obscura ${GITHUB_REF_NAME#v}" --generate-notes -- *

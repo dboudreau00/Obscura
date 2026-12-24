@@ -9,6 +9,7 @@ process.env.OBSCURA_LOG_SILENT = "1";
 process.env.OBSCURA_STATIC_DIR = resolve(import.meta.dirname, "../../web/dist");
 
 const { server } = await import("../src/index.ts");
+const { consoleCsp } = await import("../src/static.ts");
 let base = "";
 before(async () => {
   await new Promise<void>((r) => server.listen(0, r));
@@ -29,9 +30,10 @@ describe("static console hosting", () => {
     assert.match(csp, /script-src 'self'/);
     assert.equal(csp.includes("unsafe-eval"), false);
     assert.match(csp, /frame-ancestors 'none'/);
-    // The console must only be able to reach its own origin and Google's APIs; without this an
-    // injected script could post a decrypted file anywhere.
-    assert.match(csp, /connect-src 'self' https:\/\/www\.googleapis\.com/);
+    // The console must only be able to reach its own origin, and the Drive API where Drive is set up. Without
+    // this an injected script could post a decrypted file anywhere.
+    assert.match(csp, /connect-src 'self';/);
+    assert.match(consoleCsp(true), /connect-src 'self' https:\/\/www\.googleapis\.com;/);
   });
 
   it("never caches the shell but caches fingerprinted assets forever", async () => {
@@ -68,6 +70,15 @@ describe("static console hosting", () => {
     const response = await fetch(`${base}/some/deep/link`);
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type") ?? "", /text\/html/);
+  });
+
+  it("answers an unknown API address as an API", async () => {
+    // A page with a 200 is what a client would take for success, and then fail to read.
+    for (const path of ["/v1/nope", "/v1", "/v1/", "/v1/metrics", "/v1/vaults/x/y/z"]) {
+      const response = await fetch(`${base}${path}`);
+      assert.equal(response.status, 404, path);
+      assert.match(response.headers.get("content-type") ?? "", /application\/json/, path);
+    }
   });
 
   it("still routes the API ahead of static files", async () => {

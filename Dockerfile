@@ -6,14 +6,14 @@
 # configure, no CORS to get right between two origins, no database server to run.
 #
 #   docker build -t obscura .
-#   docker run -p 8787:8787 -v obscura-data:/data obscura
+#   docker run -p 127.0.0.1:8787:8787 -v obscura-data:/data -e OBSCURA_ORIGIN=http://localhost:8787 obscura
 #
 # What it does NOT do, deliberately: terminate TLS. Put it behind a proxy that does (Caddy,
-# Traefik, a cloud load balancer) and set OBSCURA_BEHIND_TLS=1 so HSTS is sent. Baking a TLS
-# terminator into the image would mean shipping certificate management nobody asked for.
+# Traefik, a cloud load balancer) and set OBSCURA_BEHIND_TLS=1 and OBSCURA_TRUST_PROXY=1. Baking a
+# TLS terminator into the image would mean shipping certificate management nobody asked for.
 
-# ── Build ─────────────────────────────────────────────────────────────────────
-FROM node:24-alpine AS build
+# ── Console ───────────────────────────────────────────────────────────────────
+FROM node:26-alpine AS console
 
 WORKDIR /src
 
@@ -25,14 +25,25 @@ COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 RUN npm ci
 
-COPY . .
-
-# The web console is a static bundle; the crypto core is compiled to JS for both.
+COPY packages packages
+COPY apps/web apps/web
 RUN npm run build -w @obscura/crypto-core \
  && npm run build -w @obscura/web
 
+# ── Server dependencies ───────────────────────────────────────────────────────
+# Installed on their own, so that the compiler and the bundler stay out of what runs.
+FROM node:26-alpine AS server
+
+WORKDIR /src
+
+COPY package.json package-lock.json ./
+COPY packages/crypto-core/package.json packages/crypto-core/
+COPY apps/server/package.json apps/server/
+COPY apps/web/package.json apps/web/
+RUN npm ci --omit=dev -w @obscura/server
+
 # ── Runtime ───────────────────────────────────────────────────────────────────
-FROM node:24-alpine AS runtime
+FROM node:26-alpine AS runtime
 
 # dumb-init so signals reach node directly. Without it node runs as PID 1, where the default SIGTERM
 # handler does not exist, and the graceful shutdown in src/index.ts never runs — every deploy would
@@ -47,24 +58,24 @@ ENV NODE_ENV=production \
 
 WORKDIR /app
 
-COPY --from=build /src/node_modules ./node_modules
-COPY --from=build /src/packages/crypto-core ./packages/crypto-core
-COPY --from=build /src/apps/server ./apps/server
-COPY --from=build /src/apps/web/dist ./web
-COPY --from=build /src/package.json ./package.json
+COPY --from=server /src/node_modules ./node_modules
+COPY package.json ./
+COPY apps/server/package.json ./apps/server/
+COPY apps/server/src ./apps/server/src
+COPY --from=console /src/apps/web/dist ./web
 
-# The database lives on a volume; the image itself stays read-only in practice.
-RUN mkdir -p /data && chown -R node:node /data /app
+# The database lives on a volume. Everything else belongs to root and is read-only for the server.
+RUN mkdir -p /data && chown node:node /data
 
 # Never root. The server needs no privileged port and no host access beyond its own data directory.
 USER node
 
 EXPOSE 8787
 
-# Readiness rather than liveness: this reports unhealthy when the database has gone away, which is
-# the state where the container should stop receiving traffic.
+# Readiness rather than liveness: this reports unhealthy when the database cannot be read or written,
+# which is the state where the container should stop receiving traffic.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8787)+'/v1/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
 ENTRYPOINT ["dumb-init", "--"]
-CMD ["node", "--experimental-strip-types", "apps/server/src/index.ts"]
+CMD ["node", "apps/server/src/index.ts"]

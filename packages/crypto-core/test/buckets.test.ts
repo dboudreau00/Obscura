@@ -37,7 +37,7 @@ describe("BucketRegistry", () => {
       (error: Error) => {
         assert.ok(error instanceof ObscuraError);
         // Two vaults interleaving objects in one folder is corruption that surfaces months later.
-        assert.match(error.message, /Separate buckets need separate locations/);
+        assert.match(error.message, /Two vaults cannot share one/);
         return true;
       },
     );
@@ -45,7 +45,26 @@ describe("BucketRegistry", () => {
 
   it("rejects duplicate names case-insensitively", () => {
     const registry = new BucketRegistry([createBucket("Photos", "photos", drive("A"))]);
-    assert.throws(() => registry.add(createBucket("photos", "files", drive("B"))), /both named/);
+    assert.throws(() => registry.add(createBucket("photos", "files", drive("B"))), /already a vault called "photos"/);
+  });
+
+  it("knows a folder by its key and browser storage by its directory", () => {
+    const registry = new BucketRegistry();
+    registry.add(createBucket("One", "files", { kind: "folder", name: "Vault", key: "k1" }));
+    registry.add(createBucket("Two", "files", { kind: "folder", name: "Vault", key: "k2" }));
+    registry.add(createBucket("Three", "files", { kind: "browser", directory: "v1" }));
+    assert.throws(() => registry.add(createBucket("Four", "files", { kind: "folder", name: "Other", key: "k1" })));
+    assert.throws(() => registry.add(createBucket("Five", "files", { kind: "browser", directory: "v1" })));
+  });
+
+  it("is as it was after a change that was refused", () => {
+    const registry = new BucketRegistry([createBucket("Photos", "photos", drive("A"))]);
+    const other = createBucket("Other", "files", drive("B"));
+    registry.add(other);
+    const before = registry.serialize();
+    assert.throws(() => registry.add(createBucket("photos", "files", drive("C"))));
+    assert.throws(() => registry.update(other.id, { name: "Photos" }));
+    assert.equal(registry.serialize(), before);
   });
 
   it("allows two memory buckets, which have no shared location", () => {
@@ -55,9 +74,16 @@ describe("BucketRegistry", () => {
     assert.equal(registry.list().length, 2);
   });
 
-  it("allows only one camera-roll bucket", () => {
-    const registry = new BucketRegistry([createBucket("Photos", "photos", drive("A"))]);
-    assert.throws(() => registry.add(createBucket("Phone", "photos", drive("B"))), /only one bucket/);
+  it("gives the camera roll to one bucket, and still takes a second one for photos", () => {
+    const photos = createBucket("Photos", "photos", drive("A"));
+    const registry = new BucketRegistry([photos]);
+    registry.add(createBucket("Phone", "photos", drive("B")));
+    assert.equal(registry.list().length, 2);
+    assert.equal(registry.cameraRollBucket()?.id, photos.id);
+    assert.throws(
+      () => new BucketRegistry([photos, createBucket("Phone", "photos", drive("B"))]),
+      /only one bucket/,
+    );
   });
 
   it("moves the camera-roll claim rather than duplicating it", () => {
@@ -114,7 +140,7 @@ describe("BucketRegistry", () => {
       ],
     });
     const restored = BucketRegistry.parse(legacy);
-    assert.equal(restored.list()[0]!.policy.autoLockMinutes, 5);
+    assert.equal(restored.list()[0]!.policy.autoLockMinutes, 15);
     assert.equal(restored.list()[0]!.policy.chunkSize, 262144);
   });
 

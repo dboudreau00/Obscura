@@ -1,8 +1,8 @@
 /**
  * Passphrase strength, as typing feedback.
  *
- * Ported from the Magic Patterns "Reactive UI" design. The colour travels red → amber → gold as the
- * score climbs, which is the point: the bar has to *move* while you type or it is decoration.
+ * The colour travels red → amber → gold as the score climbs, which is the point: the bar has to *move*
+ * while you type or it is decoration.
  *
  * **This measures surface characteristics, not guessability.** It counts length, case mixing,
  * digits, symbols and distinct characters — none of which know that `Pa$$w0rd1!` is in every
@@ -22,7 +22,8 @@ export interface Strength {
   color: string;
 }
 
-const RED = [212, 72, 59];
+/** Bright enough for the number, which is written in it: 6:1 on a panel. */
+const RED = [240, 113, 104];
 const AMBER = [224, 138, 43];
 const GOLD = [227, 178, 60];
 
@@ -56,7 +57,7 @@ export function measureStrength(value: string): Strength {
     score < 25
       ? "Very short"
       : score < 45
-        ? "Short — length helps most"
+        ? "Short. Length helps most"
         : score < 65
           ? "Mixed characters"
           : score < 85

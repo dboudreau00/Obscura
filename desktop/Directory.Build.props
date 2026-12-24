@@ -7,7 +7,10 @@
     every build attempt to reach nuget.org.
   -->
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <!-- .NET 10 is the long-term release (supported until November 2028). .NET 9 went out of support in
+         November 2026. -->
+    <TargetFramework>net10.0</TargetFramework>
+    <Version>0.6.0</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
@@ -28,11 +31,13 @@
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <AnalysisLevel>latest</AnalysisLevel>
     <!--
-      Invariant globalization: no ICU, so string comparison cannot vary with the host locale.
-      Directly load-bearing here — vault listings are sorted by code point, and the whole reason that
-      is normative is that a locale-aware sort had two implementations returning the same directory
-      in different orders.
+      Must stay false. Without .NET's Unicode tables `string.Normalize` returns its input unchanged and
+      raises nothing, so NFKC (spec section 3.1) silently did not happen and a password with a ² in it
+      opened a vault here and nowhere else. On Linux this needs libicu, which nearly every desktop has.
+
+      With the tables come cultures. Everything written to a vault is therefore formatted with
+      InvariantCulture, and every comparison is ordinal: listing order is normative.
     -->
-    <InvariantGlobalization>true</InvariantGlobalization>
+    <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
 </Project>

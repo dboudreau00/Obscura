@@ -3,8 +3,7 @@
  *
  * The stakes here are higher than usual. A blank page in most apps is an annoyance; in a vault
  * console it arrives while the user is midway through an import, and their reasonable conclusion is
- * that something happened to their files. So the fallback says the two things that are actually
- * true and actually reassuring: nothing was written, and the vault is untouched.
+ * that something happened to their files. So the fallback says that it did not.
  *
  * It also locks the vault. If the UI is in an unknown state, the safest thing to do with a master
  * key sitting in the worker is to get rid of it.
@@ -12,6 +11,7 @@
 
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
+import { takeAllBack } from "./pictures.ts";
 import { vaultClient } from "./vaultClient.ts";
 
 interface Props {
@@ -34,11 +34,8 @@ export class ErrorBoundary extends Component<Props, State> {
     // there should not be: a stack trace from a vault console can carry a file path, and file paths
     // are exactly what the encryption is hiding.
     console.error("Obscura UI error", error, info.componentStack);
-    void vaultClient()
-      .lock()
-      .catch(() => {
-        /* Already locked, or the worker is gone. Either way the key is not reachable. */
-      });
+    takeAllBack();
+    void vaultClient().shut();
   }
 
   render(): ReactNode {
@@ -47,24 +44,22 @@ export class ErrorBoundary extends Component<Props, State> {
 
     return (
       <div className="shell">
-        <section className="panel danger">
-          <h2>Something in the interface broke</h2>
-          <p>
-            Your vault is fine. This is a bug in the page, not in your files — nothing was written,
-            and the vault has been locked as a precaution.
-          </p>
-          <p className="code">{error.message}</p>
-          <div className="row">
-            <button onClick={() => window.location.reload()}>Reload the console</button>
-            <button className="link" onClick={() => this.setState({ error: null })}>
-              Try to carry on
-            </button>
-          </div>
-          <p className="hint">
-            Nothing about this error has been sent anywhere. If you want to report it, copy the
-            message above — but check it first: error text can contain file names.
-          </p>
-        </section>
+        <main className="broken">
+          <section className="panel" role="alert">
+            <h1>This page has broken</h1>
+            <p>Your files are not affected. The vault has been locked, to be safe.</p>
+            <p className="code">{error.message}</p>
+            <p className="hint">
+              Nothing about this was sent anywhere. If you want to report it, look at the message first: it can have a
+              file name in it.
+            </p>
+            <div className="actions">
+              <button type="button" className="primary" onClick={() => window.location.reload()}>
+                Reload the page
+              </button>
+            </div>
+          </section>
+        </main>
       </div>
     );
   }

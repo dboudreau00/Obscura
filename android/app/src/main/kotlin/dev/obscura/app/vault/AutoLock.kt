@@ -7,91 +7,64 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 
 /**
- * Locks the vault when the user stops looking at it.
+ * Locks the vault when nobody is looking at it any more.
  *
- * The inactivity timer in [VaultRepository] bounds how long a key can live, but it is the wrong
- * instrument on its own: it only fires when something *asks* for the vault, so a phone left on a
- * table with the app backgrounded keeps the master key resident until the next access — which might
- * be never. The moments that actually matter are the screen turning off and the app leaving the
- * foreground, and both are events, not timeouts.
+ * The idle timer in [VaultRepository] bounds how long a key can live. The moments that matter more are the screen
+ * going dark and the app leaving the foreground, and both are events, not timeouts.
  *
- * Screen-off is the important one. It is the physical act closest to "I have put this down", and it
- * is when a phone is most likely to change hands.
- *
- * Install once from [dev.obscura.app.ObscuraApplication].
+ * Installed once, by the application. Nothing here is logged: which vault was locked when is exactly the kind of thing
+ * this project does not write down, and logcat can be read by anyone with a cable.
  */
-class AutoLock private constructor(
-    private val application: Application,
-    private val repository: VaultRepository,
-) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+class AutoLock private constructor(private val repository: VaultRepository) : Application.ActivityLifecycleCallbacks {
 
-    /** Activities that are started but not yet stopped. Zero means the app is in the background. */
-    private var visibleActivities = 0
+    /** Activities on the screen. Zero means that the app is in the background. */
+    private var visible = 0
 
-    private val screenReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) lock("screen off")
-        }
+    /** A system dialog of ours is open in another app's process: a file picker. Leaving for it is not leaving. */
+    private var away = 0
+
+    /** Call before opening a picker, and [cameBack] with its answer. */
+    fun goingOut() {
+        away++
     }
 
-    private val lifecycleCallbacks = object : Application.ActivityLifecycleCallbacks {
-        override fun onActivityStarted(activity: Activity) {
-            visibleActivities++
-        }
-
-        override fun onActivityStopped(activity: Activity) {
-            visibleActivities--
-            // Counted rather than "onStop means backgrounded": a configuration change stops one
-            // activity and starts another, and locking the vault every time the user rotates the
-            // phone would be unusable.
-            //
-            // The suppression check is the other half, and it was found by running the app. Saving
-            // an export opens the system file picker, which is an activity in *another process* —
-            // so the app is genuinely backgrounded, the vault locked, and the write then failed
-            // against a locked vault. The user got a lock screen and a zero-byte file, which looks
-            // exactly like a successful save until they need it.
-            if (visibleActivities <= 0 && repository.lockOnBackground && !repository.autoLockSuppressed) {
-                lock("app backgrounded")
-            }
-        }
-
-        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
-        override fun onActivityResumed(activity: Activity) = Unit
-        override fun onActivityPaused(activity: Activity) = Unit
-        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-        override fun onActivityDestroyed(activity: Activity) = Unit
+    fun cameBack() {
+        away = maxOf(0, away - 1)
     }
 
-    private fun install() {
-        application.registerActivityLifecycleCallbacks(lifecycleCallbacks)
-        application.registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+    override fun onActivityStarted(activity: Activity) {
+        visible++
     }
 
-    private fun lock(reason: String) {
-        // Fire-and-forget: locking must not be able to fail or block whatever triggered it. The
-        // reason is deliberately not logged — which vault locked when is exactly the kind of
-        // metadata this project avoids writing down, and logcat is world-readable to anyone with
-        // adb.
-        scope.launch { repository.lock() }
+    override fun onActivityStopped(activity: Activity) {
+        visible--
+        if (visible > 0 || away > 0 || activity.isChangingConfigurations || !repository.settings.lockOnBackground) return
+        // The words are on the screen, and the next stop is the password manager they are going into. Locking now would
+        // throw them away and show others on the way back.
+        if (repository.phrase.value != null) return
+        repository.lock()
     }
+
+    override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+    override fun onActivityResumed(activity: Activity) = Unit
+    override fun onActivityPaused(activity: Activity) = Unit
+    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+    override fun onActivityDestroyed(activity: Activity) = Unit
 
     companion object {
-        @Volatile
-        private var instance: AutoLock? = null
-
-        fun install(application: Application, repository: VaultRepository) {
-            if (instance != null) return
-            synchronized(this) {
-                if (instance != null) return
-                instance = AutoLock(application, repository).also { it.install() }
-            }
+        fun install(application: Application, repository: VaultRepository): AutoLock {
+            val lock = AutoLock(repository)
+            application.registerActivityLifecycleCallbacks(lock)
+            application.registerReceiver(
+                object : BroadcastReceiver() {
+                    // The physical "I have put this down". Nothing holds it back, not even something that is running.
+                    override fun onReceive(context: Context?, intent: Intent?) = repository.lock()
+                },
+                IntentFilter(Intent.ACTION_SCREEN_OFF),
+            )
+            return lock
         }
     }
 }

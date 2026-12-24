@@ -3,7 +3,7 @@
  *
  * This screen is the highest-risk surface in the product. Everywhere else, a mistake
  * costs a retry; here it costs the vault, permanently, with no support ticket behind
- * it. So the flow is deliberately slower than it needs to be:
+ * it. So the flow is deliberately slower than it needs to be, and it has the page to itself:
  *
  * - the words start **covered**. Screen shares, shoulders, and the screenshot someone
  *   takes "to save it for later" are the realistic threats, and a phrase that is
@@ -19,262 +19,207 @@
  * phrase, which is worse.
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
+import { Icon } from "./Icon.tsx";
 import { Info } from "./Info.tsx";
-import { LockMark } from "./LockMark.tsx";
+import type { Notify } from "./Toasts.tsx";
+import { save } from "./format.ts";
+import type { NewPhrase } from "./protocol.ts";
 
-export interface RecoveryPhraseProps {
-  phrase: string;
-  /** The same secret in Crockford base32, for anyone who prefers a single string. */
-  code: string;
-  /** Computed in the worker — the main thread never reconstructs the secret to derive it. */
-  fingerprint: string;
-  /** Copy tweak: a rotated phrase replaces one that may already be written down. */
-  rotated?: boolean;
+export interface RecoveryPhraseProps extends NewPhrase {
+  /** There was one before this, and it may be written down somewhere. */
+  replaces: boolean;
   onDone: () => void;
-  onNotify: (message: string, tone?: "good" | "bad") => void;
+  onNotify: Notify;
 }
 
 /** Three distinct word positions, chosen from the CSPRNG rather than from Math.random. */
 function pickPositions(count: number, total: number): number[] {
   const chosen = new Set<number>();
   while (chosen.size < Math.min(count, total)) {
-    for (const byte of crypto.getRandomValues(new Uint8Array(16))) {
-      chosen.add(byte % total);
-      if (chosen.size === Math.min(count, total)) break;
-    }
+    const [random] = crypto.getRandomValues(new Uint32Array(1));
+    chosen.add((random as number) % total);
   }
   return [...chosen].sort((a, b) => a - b);
 }
 
-export function RecoveryPhrase({
-  phrase,
-  code,
-  fingerprint,
-  rotated,
-  onDone,
-  onNotify,
-}: RecoveryPhraseProps) {
+export function RecoveryPhrase({ phrase, code, fingerprint, replaces, onDone, onNotify }: RecoveryPhraseProps) {
   const words = useMemo(() => phrase.split(" "), [phrase]);
   // Fixed for the life of this component: re-rolling the quiz on every keystroke
   // would let someone retry their way past it without ever knowing a word.
   const quizPositions = useMemo(() => pickPositions(3, words.length), [words.length]);
 
-  const [revealed, setRevealed] = useState(false);
-  const [stage, setStage] = useState<"show" | "confirm">("show");
+  const [stage, setStage] = useState<"covered" | "shown" | "quiz">("covered");
   const [showCode, setShowCode] = useState(false);
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [checked, setChecked] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
 
-  const correct = (index: number) =>
-    (answers[index] ?? "").trim().toLowerCase() === (words[index] as string);
+  // Each stage replaces the one before it. Without this the focus would be on a button that is gone.
+  useEffect(() => {
+    heading.current?.focus();
+    window.scrollTo(0, 0);
+  }, [stage]);
+
+  const correct = (index: number) => (answers[index] ?? "").trim().toLowerCase() === (words[index] as string);
   const allCorrect = quizPositions.every(correct);
 
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(phrase);
-      onNotify("Phrase copied. Clear your clipboard when you are done.", "good");
+      onNotify("Copied. Clear the clipboard once you have pasted it.", "good");
     } catch {
-      onNotify("The browser refused clipboard access — select the words and copy manually.", "bad");
+      onNotify("The browser did not allow that. Select the words and copy them by hand.", "bad");
     }
   };
 
-  const download = () => {
+  const saveFile = () => {
     const body =
       `Obscura recovery phrase\n` +
       `Written ${new Date().toISOString().slice(0, 10)}\n` +
       `Check value: ${fingerprint}\n\n` +
       words.map((word, i) => `${String(i + 1).padStart(2, " ")}. ${word}`).join("\n") +
-      `\n\nShort form: ${code}\n\n` +
-      `Anyone holding this can open the vault. Nobody can reset it for you.\n`;
-    const url = URL.createObjectURL(new Blob([body], { type: "text/plain" }));
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `obscura-recovery-${fingerprint || "phrase"}.txt`;
-    anchor.click();
-    URL.revokeObjectURL(url);
-    onNotify("Saved. A file on the same disk as the vault is not a backup — move it.", "bad");
+      `\n\nThe same as one code: ${code}\n\n` +
+      `Anyone who has this can open the vault. Nobody can reset it for you.\n`;
+    save(new Blob([body], { type: "text/plain" }), `obscura-recovery-${fingerprint}.txt`);
+    onNotify("Saved. Move the file to another place than the vault.");
+  };
+
+  const check = (event: FormEvent) => {
+    event.preventDefault();
+    if (checked && allCorrect) onDone();
+    else setChecked(true);
   };
 
   return (
-    <section className="panel accent rise">
-      <h2>
-        <LockMark state="unlocked" size={18} idPrefix="rp" />
-        {rotated ? "New recovery phrase" : "Your recovery phrase"}
-        <Info title="Why 24 words?" label="about the recovery phrase">
-          <p>
-            The phrase carries <strong>256 bits of randomness</strong> — the same secret as the short
-            code below it, written in a form you can copy onto paper without misreading it. Words
-            fail loudly: a misspelling is not in the list, and a swapped pair fails the built-in
-            checksum. A mistyped character in a base32 code fails silently, on the day you need it.
-          </p>
-          <p>
-            It is the standard BIP-39 English wordlist, so any offline tool that handles seed
-            phrases can read it back. Obscura is not required to recover it.
-          </p>
-        </Info>
-      </h2>
+    <section className="phrase">
+      <h1 tabIndex={-1} ref={heading}>
+        {stage === "quiz" ? "Check your copy" : replaces ? "Your new recovery phrase" : "Your recovery phrase"}
+      </h1>
 
-      {rotated ? (
-        <p className="hint" style={{ marginTop: 0 }}>
-          The previous phrase stopped working the moment this one appeared. Replace whatever you
-          wrote down before.
-        </p>
-      ) : (
-        <p className="hint" style={{ marginTop: 0 }}>
-          Shown once. It is not stored anywhere and cannot be shown again.
-        </p>
+      {stage === "covered" && (
+        <>
+          <p>
+            24 words that open this vault if you forget the password. Write them down on paper.
+            {replaces && " The phrase from before no longer works."}
+          </p>
+          <p>
+            They are shown this one time. Without the password and without these words, nobody can open the vault, not
+            even us.
+          </p>
+          <div className="actions">
+            <button type="button" className="primary large" onClick={() => setStage("shown")}>
+              Show the phrase
+            </button>
+          </div>
+        </>
       )}
 
-      {stage === "show" ? (
+      {stage === "shown" && (
         <>
-          {!revealed ? (
-            <div className="empty">
-              <LockMark state="locked" size={54} idPrefix="rp2" />
-              <strong>Ready when you are</strong>
-              <p>
-                Make sure nobody is watching your screen and you are not sharing it. The words appear
-                once.
-              </p>
-              <button onClick={() => setRevealed(true)}>Reveal the phrase</button>
-            </div>
-          ) : (
-            <>
-              <div className="phrase-grid stagger">
-                {words.map((word, index) => (
-                  <div className="phrase-word" key={index}>
-                    <span className="n">{index + 1}</span>
-                    {word}
-                  </div>
-                ))}
-              </div>
+          <div className="panel">
+            <ol className="phrase-grid">
+              {words.map((word, index) => (
+                <li className="phrase-word" key={index}>
+                  <span className="n" aria-hidden>
+                    {index + 1}
+                  </span>
+                  <span className="word">{word}</span>
+                </li>
+              ))}
+            </ol>
 
-              <div className="row">
-                <button className="ghost" onClick={() => void copy()}>
-                  Copy
-                </button>
-                <button className="ghost" onClick={download}>
-                  Save as a file
-                </button>
-                <button className="ghost" onClick={() => window.print()}>
-                  Print
-                </button>
-                <button className="ghost" onClick={() => setShowCode((current) => !current)}>
-                  {showCode ? "Hide short form" : "Short form instead"}
-                </button>
-                <span className="spacer" style={{ flex: 1 }} />
-                <button onClick={() => setStage("confirm")}>I have written it down</button>
-              </div>
-
-              {showCode && (
-                <>
-                  <p className="code">{code}</p>
-                  <p className="hint">
-                    The same secret in base32. Either one opens the vault — you do not need both.
-                  </p>
-                </>
-              )}
-
-              <div className="notice">
-                <span className="mark">✦</span>
-                <div>
-                  Check value <span className="fingerprint">{fingerprint}</span>
-                  <Info title="What the check value is for" label="about the check value">
-                    <p>
-                      Two bytes of a hash of the phrase. Type the phrase back in later and Obscura
-                      shows the same four characters — so you can verify a transcription without
-                      unlocking anything, and without the vault being anywhere near you.
-                    </p>
-                    <p>
-                      It reveals nothing useful: 16 bits of a hash cannot be worked backwards into a
-                      256-bit secret. Write it at the top of the page, not next to the words.
-                    </p>
-                  </Info>
-                </div>
-              </div>
-            </>
-          )}
-        </>
-      ) : (
-        <>
-          <p style={{ marginTop: 0 }}>
-            Three of them, to check the words actually left the screen.
-          </p>
-          <div className="phrase-grid">
-            {quizPositions.map((position) => (
-              <label
-                className={
-                  !checked || !answers[position]
-                    ? "phrase-word quiz"
-                    : correct(position)
-                      ? "phrase-word quiz ok"
-                      : "phrase-word quiz bad"
-                }
-                key={position}
-              >
-                <span className="n">{position + 1}</span>
-                <input
-                  value={answers[position] ?? ""}
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder="word"
-                  onChange={(event) => {
-                    setChecked(false);
-                    setAnswers((current) => ({ ...current, [position]: event.target.value }));
-                  }}
-                />
-              </label>
-            ))}
-          </div>
-
-          <div className={allCorrect && checked ? "phrase-status ok" : "phrase-status"}>
-            {checked && !allCorrect
-              ? "That is not what was on screen. Check your copy against the numbers."
-              : allCorrect && checked
-                ? "Matches."
-                : " "}
-          </div>
-
-          <div className="row">
-            <button className="ghost" onClick={() => setStage("show")}>
-              Show it again
-            </button>
-            <span style={{ flex: 1 }} />
-            {!(checked && allCorrect) ? (
-              <button
-                onClick={() => {
-                  setChecked(true);
-                  if (!allCorrect) onNotify("Those words do not match. Nothing has been lost — check your copy.", "bad");
-                }}
-                disabled={quizPositions.some((position) => !(answers[position] ?? "").trim())}
-              >
-                Check
-              </button>
-            ) : (
-              <button onClick={onDone}>Done — take me to the vault</button>
+            <p className="verify">
+              Check value <span className="fingerprint">{fingerprint}</span>{" "}
+              <Info title="What the check value is for" label="about the check value">
+                <p>
+                  Type the phrase into the unlock screen later, and the same four characters appear if your copy is
+                  right. They give nothing away, so write them next to the words.
+                </p>
+              </Info>
+            </p>
+            {showCode && (
+              <>
+                <p className="code">{code}</p>
+                <p className="hint">The same key as one code, for a password manager. You need one of the two.</p>
+              </>
             )}
           </div>
 
-          <div className="notice bad">
-            <span className="mark">!</span>
-            <div>
-              If you lose your password <em>and</em> this phrase, the files are gone. Not
-              &ldquo;contact support&rdquo; gone — unreadable, by you, by us, by Google, by anyone.
-              <Info title="Why nobody can reset it" label="about unrecoverable loss">
-                <p>
-                  Your files are encrypted with a key that exists only on your devices, wrapped
-                  under your password and this phrase. The server holds accounts and opaque blobs;
-                  Google holds ciphertext with meaningless names. Neither ever sees a key.
-                </p>
-                <p>
-                  That is the property you are here for. A reset button would mean somebody else
-                  could open your vault, and no wording on this page would change that.
-                </p>
-              </Info>
-            </div>
+          <div className="actions">
+            <button type="button" className="link plain" onClick={() => void copy()}>
+              Copy
+            </button>
+            <button type="button" className="link plain" onClick={saveFile}>
+              Save as a file
+            </button>
+            <button type="button" className="link plain" onClick={() => window.print()}>
+              Print
+            </button>
+            <button type="button" className="link plain" onClick={() => setShowCode((current) => !current)}>
+              {showCode ? "Hide the code" : "Show as one code"}
+            </button>
+            <button type="button" className="primary large" onClick={() => setStage("quiz")}>
+              I have written it down
+              <Icon name="arrow" />
+            </button>
           </div>
         </>
+      )}
+
+      {stage === "quiz" && (
+        <form onSubmit={check}>
+          <p>Type these three words from your copy.</p>
+          <div className="panel">
+            <div className="phrase-grid three">
+              {quizPositions.map((position) => (
+                <label
+                  className={`phrase-word quiz${checked && answers[position] ? (correct(position) ? " ok" : " bad") : ""}`}
+                  key={position}
+                >
+                  <span className="n">{position + 1}</span>
+                  <input
+                    value={answers[position] ?? ""}
+                    aria-label={`Word ${position + 1}`}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    onChange={(event) => {
+                      setChecked(false);
+                      setAnswers((current) => ({ ...current, [position]: event.target.value }));
+                    }}
+                  />
+                </label>
+              ))}
+            </div>
+
+            <p className={checked ? (allCorrect ? "phrase-status ok" : "phrase-status bad") : "phrase-status"} role="status">
+              {checked && (allCorrect ? "That is right." : "That is not what was on the screen. Compare the numbers.")}
+            </p>
+          </div>
+
+          <div className="actions">
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                // Covered again: whoever is looking over the shoulder now may not have been there before.
+                setChecked(false);
+                setStage("covered");
+              }}
+            >
+              Show the phrase again
+            </button>
+            <button
+              type="submit"
+              className="primary large"
+              disabled={quizPositions.some((position) => !(answers[position] ?? "").trim())}
+            >
+              {checked && allCorrect ? "Open the vault" : "Check"}
+            </button>
+          </div>
+        </form>
       )}
     </section>
   );

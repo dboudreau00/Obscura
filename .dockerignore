@@ -5,13 +5,13 @@ node_modules
 **/build
 .git
 .gitignore
+.github
 
-# Android build output and the SDK path file — large, irrelevant to the server image, and
-# local.properties is machine-specific.
-android/.gradle
-android/.kotlin
-android/local.properties
-android/**/build
+# Not part of the server or the console.
+android
+desktop
+docs
+tools
 
 # Never bake a local database or a filled-in .env into an image.
 *.sqlite

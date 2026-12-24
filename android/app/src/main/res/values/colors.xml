@@ -5,6 +5,4 @@
     <!-- The icon's plate sits a shade lighter than the window, so the mark has something to sit on
          rather than floating on the launcher wallpaper. -->
     <color name="ic_launcher_background">#101016</color>
-    <color name="obscura_gold">#E3B23C</color>
-    <color name="obscura_gold_bright">#F5D181</color>
 </resources>

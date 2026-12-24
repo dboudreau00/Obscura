@@ -1,10 +1,10 @@
-# Obscura Vault Format `OBSCURA-1` — Normative Specification
+# Obscura Vault Format `OBSCURA-1`: normative Specification
 
-This document is **normative**. Two independent implementations exist (TypeScript in
-`packages/crypto-core`, Kotlin in `android/core-crypto`) and both MUST agree byte-for-byte on the
-shared test vectors in `packages/crypto-core/vectors/`.
+This document is **normative**. Three independent implementations exist (TypeScript in
+`packages/crypto-core`, Kotlin in `android/core-crypto`, C# in `desktop/Obscura.Core`) and all three
+MUST agree byte-for-byte on the shared test vectors in `packages/crypto-core/vectors/`.
 
-Status: **v1 draft — unreviewed.** Not yet audited. Do not store data you cannot afford to lose
+Status: **v1 draft, unreviewed.** Not yet audited. Do not store data you cannot afford to lose
 until the format is frozen and independently reviewed.
 
 All multi-byte integers are **big-endian**. All byte strings written as `b64u` are unpadded
@@ -42,11 +42,22 @@ A vault's root secret is 64 bytes from the CSPRNG:
 masterKey = encKey(32) || macKey(32)
 ```
 
-- `encKey` — AES-256 key. Wraps per-file content keys and encrypts file headers.
-- `macKey` — HMAC-SHA-256 key. Derives directory hashes and the filename subkey.
+- `encKey`: AES-256 key. Wraps per-file content keys and encrypts file headers.
+- `macKey`: HMAC-SHA-256 key. Derives directory hashes and the filename subkey.
 
 `masterKey` is generated on-device at vault creation and **never leaves the device in plaintext**.
-It exists in memory only while the vault is unlocked, and implementations SHOULD zero it on lock.
+It exists in memory only while the vault is unlocked, and implementations MUST zero it on lock.
+
+**Locking during an operation.** A zeroed key still encrypts. An operation that outlives the lock would
+store a file under 32 zero bytes, readable by anyone and missing from the vault, and report success. So:
+
+1. `destroy` sets a destroyed flag, visible to other threads, **before** it zeroes anything.
+2. Every accessor of `encKey`, `macKey` and `filenameKey` fails with the implementation's *locked* error
+   once the flag is set.
+3. A write checks the flag again after its last encryption and before the object becomes visible in
+   storage. If it is set, the write stores nothing and fails with the *locked* error.
+
+A caller that receives the *locked* error MUST treat the file as not stored and keep it queued.
 
 Two subkeys are derived from it:
 
@@ -75,13 +86,13 @@ Adding a device, enrolling a passkey, or issuing a recovery code appends a wrap;
 **Argon2 parameters read from a manifest or a key backup MUST be bounded before use**, to
 `8 ≤ m ≤ 1048576`, `1 ≤ t ≤ 16`, `1 ≤ p ≤ 4`, integers throughout.
 
-The ceiling is the security-relevant half. Both files are untrusted — the manifest is plaintext JSON
+The ceiling is the security-relevant half. Both files are untrusted: the manifest is plaintext JSON
 in a folder anyone with write access can edit, and a key backup is a file users are invited to
 receive and open. Argon2's cost is linear in `m`, so an unbounded value is a denial-of-service
 written by whoever can touch the file: `m = 4194304` asks for four gigabytes on every unlock attempt,
 and the device is killed instead. For a vault, being locked out of your own data is the harm.
 
-The floor rejects only what is *invalid* — zero, negative, and non-integer values, which degenerate
+The floor rejects only what is *invalid*: zero, negative, and non-integer values, which degenerate
 the KDF; 8 KiB per lane is Argon2's own minimum. It deliberately does **not** try to reject "weak"
 parameters: rewriting a wrap's cost does not weaken it, it breaks it, since the KEK no longer
 derives. Choosing a weak profile is a decision only the code creating a vault can make.
@@ -125,7 +136,7 @@ Passkey and device wraps are convenience layers on top; losing them must never l
 
 ## 4. Vault manifest
 
-Written to `<bucket root>/vault.obscura.json`. It contains **no secrets** — only wrapped blobs — so
+Written to `<bucket root>/vault.obscura.json`. It contains **no secrets**, only wrapped blobs, so
 it is safe for the storage provider to hold.
 
 ```jsonc
@@ -140,7 +151,25 @@ it is safe for the storage provider to hold.
 ```
 
 Rotating the master key means re-encrypting every file. Rotating a *password* means re-deriving one
-KEK and rewriting one wrap — cheap, and the common case.
+KEK and rewriting one wrap: cheap, and the common case.
+
+### 4.1 Reading and replacing the manifest
+
+- A reader MUST refuse a `version` higher than the one it implements, and say that a newer Obscura made
+  the vault. Opening it would mean writing old-format data into it.
+- Creating a vault MUST fail if a manifest already exists at that location. If the check itself fails,
+  that is an error, never an answer of "absent". The manifest holds the only wrapped copies of the key,
+  so replacing it destroys the vault.
+- A damaged manifest is reported as damaged. Only a manifest that is not there means "no vault here".
+- Every change to the wraps starts from the manifest **as stored now**, not from a copy read at unlock:
+  read, check `vaultId`, change, write, then use the new manifest for the rest of the session.
+- Fields a reader does not know are kept when the manifest is written back.
+
+### 4.2 Passwords that were never normalised
+
+Desktop builds before 0.6 skipped the NFKC step of section 3.1. A desktop client therefore tries NFKC first
+and the raw UTF-8 bytes second. When only the second one opens the wrap, it MUST replace that wrap with a
+normalised one straight away, because no other client can open it.
 
 ---
 
@@ -181,7 +210,7 @@ chunk(i)     = AES-256-GCM(fileKey, nonce(i), aad(i)).encrypt(plaintextChunk(i))
 
 The ciphertext file is `header || chunk(0) || chunk(1) || …`.
 
-Binding `hdrTag` into every chunk's AAD ties each chunk to one specific header — chunks cannot be
+Binding `hdrTag` into every chunk's AAD ties each chunk to one specific header: chunks cannot be
 transplanted between files. Binding `i` prevents reordering. Binding `chunkCount`, together with the
 authenticated `plaintextSize` in the header, makes truncation and extension detectable: an attacker
 who drops trailing chunks produces a file whose remaining chunks all fail authentication.
@@ -215,7 +244,7 @@ produces two different ciphertexts, so an observer cannot correlate names across
 
 Base64url is chosen over Base64 because `/` and `+` are hostile to path handling. Names whose
 `storedName` would exceed the backend's limit (Drive allows 255 UTF-8 bytes) MUST be **rejected at
-write time** — see §7.3.
+write time**, see §7.3.
 
 A decrypted name MUST be re-validated against the same rules as a name being encrypted: non-empty,
 not `.` or `..`, and containing no `/`, `\`, or NUL. Authentication proves a key holder wrote the
@@ -229,7 +258,7 @@ wrote it, and a name carrying a separator flows onward into export archives and 
 ### 7.1 Directory IDs
 
 Every directory has a **directory ID**: the root's is the empty string; every other is a fresh
-random 128-bit value, b64u-encoded. Directory IDs are the pivot that flattens the tree — a directory's
+random 128-bit value, b64u-encoded. Directory IDs are the pivot that flattens the tree: a directory's
 physical location depends only on its ID, not on its path, so path depth and folder nesting are
 invisible to the storage provider, and moving a subtree is a metadata-only operation.
 
@@ -245,8 +274,8 @@ number of children.
 
 Inside `dirPath(dirId)`:
 
-- A regular file `foo.jpg` is stored as one object named `<encName>.obs` — the ciphertext of §5.
-- A subdirectory `bar` is stored as an object named `<encName>.obs` whose *content* is the ciphertext
+- A regular file `foo.jpg` is stored as one object named `<encName>.obs`: the ciphertext of §5.
+- A subdirectory `bar` is stored as an object named `<encName>.obsd` whose *content* is the ciphertext
   (§5, same format) of the subdirectory's directory ID. Resolving a path therefore costs one small
   read per level, and those reads cache aggressively.
 
@@ -256,7 +285,7 @@ own directory ID. It exists so an empty directory is still addressable and so a 
 
 ### 7.2.1 Listing order (normative)
 
-`list()` returns entries sorted by **UTF-16 code point**, ascending — not by locale collation.
+`list()` returns entries sorted by **UTF-16 code unit**, ascending, not by locale collation.
 
 This is normative rather than cosmetic. Locale-aware comparison (`String.localeCompare`,
 `Collator`) depends on the host locale and the ICU version, so the browser and the phone returned
@@ -267,7 +296,7 @@ order to the UI.
 ### 7.3 Long names
 
 An implementation MUST refuse to write a name whose `storedName` would exceed
-`MAX_STORED_NAME_BYTES` (250). The usable plaintext limit follows from the encoding — a name is
+`MAX_STORED_NAME_BYTES` (250). The usable plaintext limit follows from the encoding: a name is
 sealed with a 16-byte tag and then base64url-encoded, so
 
 ```
@@ -284,7 +313,7 @@ a 168-byte name is rejected is not guessable from the name the user typed.
 > Only the alias half was ever implemented, and only in TypeScript. The sibling object was written by
 > nobody, so nothing could recover the real name; and `.obs.s` is not a suffix `kindOf` recognises,
 > so `list` skipped those objects entirely. The result was a file that was stored, was readable by
-> exact path, and was **invisible to every caller that enumerates** — the file browser, `fsck`, and
+> exact path, and was **invisible to every caller that enumerates**: the file browser, `fsck`, and
 > vault export, which omitted it while reporting no failure. Kotlin and C# implemented no shortening
 > at all, so the same name resolved to a different object on each platform.
 >
@@ -293,13 +322,53 @@ a 168-byte name is rejected is not guessable from the name the user typed.
 > refused write is recoverable and a silently unlisted file is not. `fsck` reports any surviving
 > alias as `unreachable-long-name`.
 
+### 7.4 Names that are already in use
+
+A write of user content MUST NOT replace an existing file unless the user chose to replace it. The same
+holds for a move and for a restore from the trash. The name to use instead comes from `freeName`:
+
+1. The wanted name, if it is free.
+2. Otherwise `stem (n)ext` for n = 2, 3, ... The extension starts at the last dot, unless that dot is the
+   first character.
+3. If the result is over 168 bytes, whole code points are dropped from the end of the stem until it fits.
+   An extension too long to leave room for a stem is treated as part of the stem.
+
+`vectors/freename.json` pins the results. Internal state files that are replaced on purpose are exempt.
+
+### 7.5 Entries that cannot be read
+
+Sync tools leave conflict copies such as `<encName> (1).obs` beside the original. `list` MUST skip a name
+that does not decrypt instead of failing, and MUST make the skipped stored names available so the client
+can say how many there are. An export records each one as a failure and carries on.
+
+### 7.6 Trash
+
+Deleting a file moves it to `.obscura/trash/<id>`, where `id` is `trs_` followed by b64u of 12 random bytes.
+Each item has its own record at `.obscura/trash/<id>.json`:
+
+```json
+{ "version": 1, "id": "trs_...", "originalPath": "Photos/a.jpg", "size": 123, "deletedAt": "2026-12-23T15:04:05.000Z" }
+```
+
+- **Delete:** write the record, then move the file.
+- **Restore:** move the file to `freeName` of its original path, creating folders as needed, then delete the record.
+- **Purge:** delete the file, then the record. If the file cannot be deleted, keep the record.
+- **List:** newest `deletedAt` first, then by `id`. An item exists if its file exists. A record without a file is
+  ignored. A file without a record is still listed, with an unknown original path, and is restored to
+  `Recovered/<id>`. A record that cannot be read for a storage reason is an error, not an empty trash.
+
+Versions before 0.6 kept one shared `index.json` in that folder. Readers MUST merge its entries with the
+records. Nothing writes it any more, because two deletes at once lost entries from it.
+
+Everything under `.obscura/` is internal and is not shown among the user's files.
+
 ---
 
 ## 8. Threat model for the format
 
 **Protected against:** the storage provider (Google) reading file contents, filenames, folder names,
 or directory structure; anyone who obtains the ciphertext; a fully compromised Obscura server;
-tampering, reordering, truncation, and cross-file chunk transplant.
+changes to the bytes of a file, and reordering, truncation or transplant of its chunks.
 
 **Not protected against (by design or by limitation):**
 
@@ -310,8 +379,10 @@ tampering, reordering, truncation, and cross-file chunk transplant.
   visible even though names and nesting are not.
 - **A compromised unlocked device.** If the vault is unlocked, the master key is in memory.
 - **Duplicate filenames within one directory.** Deterministic name encryption reveals equality.
-- **Rubber-hose / coercion.** There is no duress or decoy vault in v1. (`XaultWallet` and `Veilmint`
-  in this workspace both implement duress unlock — the pattern could be lifted here later.)
+- **Rollback, swapping and removal of whole files.** Content is bound to its vault, not to its name or to a
+  version. A storage provider can put back an older copy of a file, exchange two files, or remove one, and
+  v1 does not detect it.
+- **Rubber-hose / coercion.** There is no duress or decoy vault in v1.
 
 ---
 
@@ -322,27 +393,28 @@ are the contract between implementations. Each covers a fixed master key and fix
 
 | Vector | Covers |
 |---|---|
-| `keywrap.json` | Argon2id → KEK → wrap/unwrap round trip |
+| `keywrap.json` | Argon2id → KEK → wrap/unwrap round trip, including passwords that NFKC changes |
 | `content.json` | Empty, sub-chunk, exact-chunk-multiple, and multi-chunk files |
 | `filename.json` | Determinism, per-directory divergence |
 | `dirhash.json` | Directory ID → physical path |
-| `vault.json` | **A complete vault** — manifest, directory markers, pointers, and files |
+| `freename.json` | The name used when the wanted one is taken (section 7.4) |
+| `vault.json` | **A complete vault**: manifest, directory markers, pointers, and files |
 
-**The Kotlin implementation MUST pass the same vectors.** A vector mismatch is a release blocker —
-it means an Android-written vault will not open on the web, or vice versa.
+**Every implementation MUST pass the same vectors.** A mismatch is a release blocker: it means that a
+vault written by one will not open in another.
 
 ### 9.1 Why `vault.json` exists
 
 The first four vectors cover primitives, and primitives are not enough. Two implementations can
-agree on every cipher and still disagree on how a *vault* is assembled — marker naming, pointer
+agree on every cipher and still disagree on how a *vault* is assembled: marker naming, pointer
 content, path hashing, manifest validation, listing order. That kind of divergence is silent: the
 phone writes a vault the browser cannot list, and it surfaces only after a user has trusted it with
 their photos.
 
 So `vault.json` carries a whole byte-fixed vault: every stored object as hex, the password and
 Argon2 parameters that open it, and the expected listing of each directory, the expected plaintext
-of each file, and the expected result of four ranged reads. Both implementations load the objects
-into a backend, unlock, and assert all of it — then write a new file in and re-read it, proving the
+of each file, and the expected result of four ranged reads. Every implementation loads the objects
+into a backend, unlocks, and asserts all of it, then writes a new file in and re-reads it, proving the
 fixture is a live vault rather than a decodable blob.
 
 It earned this section on its first run by catching the listing-order divergence in §7.2.1.

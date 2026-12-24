@@ -53,7 +53,7 @@ function u64(value: number): number[] {
 async function deflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
   const stream = new CompressionStream("deflate-raw");
   const writer = stream.writable.getWriter();
-  void writer.write(bytes).then(() => writer.close());
+  void writer.write(new Uint8Array(bytes)).then(() => writer.close());
   const chunks: Uint8Array[] = [];
   let total = 0;
   const reader = stream.readable.getReader();
@@ -76,7 +76,15 @@ export async function buildZip(
   entries: FixtureEntry[],
   options: { forceZip64Eocd?: boolean } = {},
 ): Promise<Uint8Array> {
-  const parts: number[] = [];
+  // Pieces rather than one array of numbers, so that an entry can be as large as a video.
+  const pieces: Uint8Array[] = [];
+  let length = 0;
+  const emit = (...parts: Array<number[] | Uint8Array>): void => {
+    for (const part of parts) {
+      pieces.push(part instanceof Uint8Array ? part : Uint8Array.from(part));
+      length += part.length;
+    }
+  };
   const central: number[] = [];
   let count = 0;
 
@@ -88,25 +96,25 @@ export async function buildZip(
     const method = entry.method ?? (entry.deflate ? 8 : 0);
     const crc = entry.badCrc ? (crc32(raw) ^ 0xffff) >>> 0 : crc32(raw);
     const flags = 0x0800 | (entry.encrypted ? 0x0001 : 0);
-    const localOffset = parts.length;
+    const localOffset = length;
 
     const localExtra = new Uint8Array(entry.localExtraBytes ?? 0).fill(0);
 
-    parts.push(
-      ...u32(0x04034b50),
-      ...u16(entry.zip64 ? 45 : 20),
-      ...u16(flags),
-      ...u16(method),
-      ...u16(0x6000), // 12:00:00
-      ...u16(0x5621), // 2023-01-01
-      ...u32(crc),
-      ...u32(entry.zip64 ? 0xffffffff : deflated.length),
-      ...u32(entry.zip64 ? 0xffffffff : raw.length),
-      ...u16(nameBytes.length),
-      ...u16(localExtra.length),
-      ...nameBytes,
-      ...localExtra,
-      ...deflated,
+    emit(
+      u32(0x04034b50),
+      u16(entry.zip64 ? 45 : 20),
+      u16(flags),
+      u16(method),
+      u16(0x6000), // 12:00:00
+      u16(0x5621), // 2023-01-01
+      u32(crc),
+      u32(entry.zip64 ? 0xffffffff : deflated.length),
+      u32(entry.zip64 ? 0xffffffff : raw.length),
+      u16(nameBytes.length),
+      u16(localExtra.length),
+      nameBytes,
+      localExtra,
+      deflated,
     );
 
     // ZIP64 extra field: only the fields that saturated, in order (uncompressed, compressed,
@@ -137,42 +145,48 @@ export async function buildZip(
     count++;
   }
 
-  const centralOffset = parts.length;
-  parts.push(...central);
+  const centralOffset = length;
+  emit(central);
 
   const useZip64Eocd = options.forceZip64Eocd ?? entries.some((e) => e.zip64);
   if (useZip64Eocd) {
-    const zip64EocdOffset = parts.length;
-    parts.push(
-      ...u32(0x06064b50),
-      ...u64(44), // size of this record, excluding the 12-byte prefix
-      ...u16(45),
-      ...u16(45),
-      ...u32(0),
-      ...u32(0),
-      ...u64(count),
-      ...u64(count),
-      ...u64(central.length),
-      ...u64(centralOffset),
-      ...u32(0x07064b50),
-      ...u32(0),
-      ...u64(zip64EocdOffset),
-      ...u32(1),
+    const zip64EocdOffset = length;
+    emit(
+      u32(0x06064b50),
+      u64(44), // size of this record, excluding the 12-byte prefix
+      u16(45),
+      u16(45),
+      u32(0),
+      u32(0),
+      u64(count),
+      u64(count),
+      u64(central.length),
+      u64(centralOffset),
+      u32(0x07064b50),
+      u32(0),
+      u64(zip64EocdOffset),
+      u32(1),
     );
   }
 
-  parts.push(
-    ...u32(0x06054b50),
-    ...u16(0),
-    ...u16(0),
-    ...u16(useZip64Eocd ? 0xffff : count),
-    ...u16(useZip64Eocd ? 0xffff : count),
-    ...u32(useZip64Eocd ? 0xffffffff : central.length),
-    ...u32(useZip64Eocd ? 0xffffffff : centralOffset),
-    ...u16(0),
+  emit(
+    u32(0x06054b50),
+    u16(0),
+    u16(0),
+    u16(useZip64Eocd ? 0xffff : count),
+    u16(useZip64Eocd ? 0xffff : count),
+    u32(useZip64Eocd ? 0xffffffff : central.length),
+    u32(useZip64Eocd ? 0xffffffff : centralOffset),
+    u16(0),
   );
 
-  return Uint8Array.from(parts);
+  const out = new Uint8Array(length);
+  let at = 0;
+  for (const piece of pieces) {
+    out.set(piece, at);
+    at += piece.length;
+  }
+  return out;
 }
 
 /** A Takeout sidecar, shaped like the real thing. */

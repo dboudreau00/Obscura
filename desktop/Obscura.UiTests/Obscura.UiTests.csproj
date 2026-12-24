@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A console program, not a test project, for the same reason as Obscura.Vectors: `dotnet test` finds nothing on the
+    development machine. It runs the real window with real rendering and without a display, so it also runs on a
+    CI machine: dotnet run -project Obscura.UiTests
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Obscura.UiTests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Headless" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Skia" Version="12.2.2" />
+    <PackageReference Include="Avalonia.HarfBuzz" Version="12.2.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Obscura.Desktop\Obscura.Desktop.csproj" />
+  </ItemGroup>
+
+</Project>

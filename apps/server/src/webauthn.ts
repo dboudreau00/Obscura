@@ -21,17 +21,34 @@ import {
 } from "@simplewebauthn/server";
 
 import type { Database, UserRow } from "./db.ts";
+import { HttpError } from "./http.ts";
+import { log } from "./observability.ts";
 
 const RP_NAME = "Obscura";
-const RP_ID = process.env.OBSCURA_RP_ID ?? "localhost";
-const ORIGIN = process.env.OBSCURA_ORIGIN ?? "http://localhost:5173";
 
-export async function beginPasskeyRegistration(db: Database, user: UserRow) {
+/** Who the passkeys are for. All addresses of the console share one relying party. */
+export interface RelyingParty {
+  rpId: string;
+  origins: string[];
+}
+
+/**
+ * Refuse a passkey, whatever is wrong with it.
+ *
+ * 400 and not 401: a client that gets a 401 takes its session for expired, renews it and asks again. The
+ * reason goes to the log only. It helps the person who runs the server, and nobody who is guessing.
+ */
+function refuse(reason: unknown): HttpError {
+  log("info", "passkey refused", { reason: reason instanceof Error ? reason.message : String(reason) });
+  return new HttpError(400, "That passkey was not accepted.");
+}
+
+export async function beginPasskeyRegistration(db: Database, party: RelyingParty, user: UserRow) {
   const existing = db.listCredentials(user.id);
 
   const options = await generateRegistrationOptions({
     rpName: RP_NAME,
-    rpID: RP_ID,
+    rpID: party.rpId,
     userName: user.email,
     userID: new TextEncoder().encode(user.id),
     attestationType: "none",
@@ -54,26 +71,27 @@ export async function beginPasskeyRegistration(db: Database, user: UserRow) {
 
 export async function finishPasskeyRegistration(
   db: Database,
+  party: RelyingParty,
   userId: string,
   params: { challengeId: string; response: never; label?: string; prfCapable?: boolean },
 ) {
   const pending = db.takeChallenge(params.challengeId, "webauthn-register");
-  if (!pending || pending.userId !== userId) throw new Error("registration challenge expired");
+  if (!pending || pending.userId !== userId) throw refuse("registration challenge expired");
 
   const verification = await verifyRegistrationResponse({
     response: params.response,
     expectedChallenge: pending.challenge,
-    expectedOrigin: ORIGIN,
-    expectedRPID: RP_ID,
+    expectedOrigin: party.origins,
+    expectedRPID: party.rpId,
     requireUserVerification: true,
+  }).catch((error: unknown) => {
+    throw refuse(error);
   });
 
-  if (!verification.verified || !verification.registrationInfo) {
-    throw new Error("passkey registration failed verification");
-  }
+  if (!verification.verified || !verification.registrationInfo) throw refuse("registration failed verification");
 
   const { credential } = verification.registrationInfo;
-  db.saveCredential({
+  const saved = db.saveCredential({
     id: credential.id,
     userId,
     publicKey: credential.publicKey,
@@ -82,13 +100,14 @@ export async function finishPasskeyRegistration(
     label: params.label,
     prfCapable: params.prfCapable,
   });
+  if (!saved) throw new HttpError(409, "This passkey is registered already.");
 
   return { verified: true, credentialId: credential.id, prfCapable: Boolean(params.prfCapable) };
 }
 
-export async function beginPasskeyLogin(db: Database) {
+export async function beginPasskeyLogin(db: Database, party: RelyingParty) {
   const options = await generateAuthenticationOptions({
-    rpID: RP_ID,
+    rpID: party.rpId,
     userVerification: "required",
     // No allowCredentials: discoverable credentials let the user pick without typing an identifier,
     // and it avoids leaking which accounts exist.
@@ -99,20 +118,21 @@ export async function beginPasskeyLogin(db: Database) {
 
 export async function finishPasskeyLogin(
   db: Database,
+  party: RelyingParty,
   params: { challengeId: string; response: never },
 ): Promise<{ userId: string; credentialId: string }> {
   const pending = db.takeChallenge(params.challengeId, "webauthn-login");
-  if (!pending) throw new Error("login challenge expired");
+  if (!pending) throw refuse("login challenge expired");
 
-  const credentialId = (params.response as unknown as { id: string }).id;
-  const stored = db.getCredential(credentialId);
-  if (!stored) throw new Error("unknown credential");
+  const credentialId = (params.response as { id?: unknown } | undefined)?.id;
+  const stored = typeof credentialId === "string" ? db.getCredential(credentialId) : undefined;
+  if (!stored) throw refuse("unknown credential");
 
   const verification = await verifyAuthenticationResponse({
     response: params.response,
     expectedChallenge: pending.challenge,
-    expectedOrigin: ORIGIN,
-    expectedRPID: RP_ID,
+    expectedOrigin: party.origins,
+    expectedRPID: party.rpId,
     requireUserVerification: true,
     credential: {
       id: stored.id,
@@ -121,15 +141,17 @@ export async function finishPasskeyLogin(
       publicKey: new Uint8Array(stored.public_key),
       counter: stored.counter,
     },
+  }).catch((error: unknown) => {
+    throw refuse(error);
   });
 
-  if (!verification.verified) throw new Error("passkey assertion failed verification");
+  if (!verification.verified) throw refuse("assertion failed verification");
 
   // A counter that fails to advance can indicate a cloned authenticator. Not all authenticators
   // implement counters (many passkeys report 0), so only enforce when the stored value is non-zero.
   const { newCounter } = verification.authenticationInfo;
   if (stored.counter > 0 && newCounter <= stored.counter) {
-    throw new Error("authenticator counter did not advance — possible cloned credential");
+    throw refuse("the authenticator's counter did not advance, which can mean a cloned one");
   }
   db.updateCredentialCounter(stored.id, newCounter);
 

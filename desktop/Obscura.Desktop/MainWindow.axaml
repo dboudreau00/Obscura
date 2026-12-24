@@ -3,70 +3,66 @@
         xmlns:local="clr-namespace:Obscura.Desktop"
         x:Class="Obscura.Desktop.MainWindow"
         Title="Obscura"
-        Width="1000" Height="720"
-        MinWidth="720" MinHeight="560"
-        Background="#07070A">
+        Icon="avares://Obscura.Desktop/Assets/obscura.ico"
+        Width="1100" Height="720"
+        MinWidth="720" MinHeight="560">
 
-  <Grid RowDefinitions="Auto,*,Auto">
+  <Panel>
+    <Panel IsHitTestVisible="False">
+      <Border Classes="ground" />
+      <Border Classes="pool left" />
+      <Border Classes="pool right" />
+      <Border x:Name="PoolBehindLock" Classes="pool middle" />
+    </Panel>
 
-    <!-- Masthead. The lock is the app's state indicator, not an illustration: it sits closed, works
-         visibly while Argon2 grinds, strains and drops back when a password is wrong, and swings
-         open on success. -->
-    <Border Grid.Row="0" Padding="28,22,28,18">
-      <StackPanel Orientation="Horizontal" Spacing="18">
-        <local:LockMark x:Name="HeaderLock" Width="52" Height="53.7" VerticalAlignment="Center" />
-        <StackPanel VerticalAlignment="Center" Spacing="2">
-          <TextBlock Classes="wordmark" Text="OBSCURA" />
-          <TextBlock Classes="muted" MaxWidth="520"
-                     Text="Encrypted on this machine before anything is written. Whoever holds the storage gets opaque blobs with opaque names." />
-        </StackPanel>
-        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center"
-                    HorizontalAlignment="Right">
-          <Button x:Name="LockButton" Classes="ghost" Content="Lock" IsVisible="False" />
-        </StackPanel>
-      </StackPanel>
-    </Border>
+    <Grid x:Name="Frame" ColumnDefinitions="Auto,*">
+      <!-- The lock is the app's state indicator, not an illustration: it sits closed, works visibly while Argon2
+           grinds, strains and drops back when a password is wrong, and swings open on success. -->
+      <Border x:Name="Side" Grid.Column="0" Classes="side" IsVisible="False">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top" Spacing="4">
+            <local:LockMark x:Name="SideLock" Width="68" HorizontalAlignment="Center" />
+            <TextBlock Classes="wordmark" Text="OBSCURA" FontSize="18" LetterSpacing="3.6" Padding="3.6,0,0,0" />
+          </StackPanel>
+          <Button x:Name="LockButton" DockPanel.Dock="Bottom" Classes="second" Content="Lock" HorizontalAlignment="Stretch" TabIndex="2" />
+          <StackPanel x:Name="Nav" Spacing="4" Margin="0,22,0,0" KeyboardNavigation.TabIndex="1" />
+        </DockPanel>
+      </Border>
 
-    <!--
-      HorizontalScrollBarVisibility="Disabled" is doing real work, not tidying: without it the
-      ScrollViewer offers its content unbounded width, so a wrapping TextBlock never wraps and long
-      sentences were being clipped at the window edge instead. Disabled constrains the content to
-      the viewport, which is what makes the wrapping actually happen.
-    -->
-    <ScrollViewer Grid.Row="1" Padding="28,0,28,20"
-                  HorizontalScrollBarVisibility="Disabled"
-                  VerticalScrollBarVisibility="Auto">
-      <!--
-        MaxWidth is doing two jobs.
+      <Grid Grid.Column="1" RowDefinitions="*,Auto">
+        <ContentControl x:Name="Screen" Classes="screen" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+        <Border x:Name="Fade" Classes="fade" IsVisible="False" />
 
-        The visible one is typographic: a paragraph set across a maximised 4K window is unreadable,
-        and 880px is about the widest comfortable measure for this size of text.
+        <!-- Under the page and not over it, so that no button is ever behind it. What is at the top of the page stays
+             where it is when this comes and goes. -->
+        <Panel x:Name="Below" Grid.Row="1" HorizontalAlignment="Center" Margin="20,0">
+          <!-- What is being worked on, once it takes longer than a moment. -->
+          <Border x:Name="Job" Classes="panel" IsVisible="False" Width="470" Margin="0,4,0,18">
+            <Panel>
+              <Border Classes="glint" />
+              <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" Margin="22,12,12,14">
+                <TextBlock x:Name="JobText" Classes="name" FontSize="17" VerticalAlignment="Center" MinHeight="24"
+                           AutomationProperties.LiveSetting="Polite" />
+                <Button x:Name="CancelButton" Grid.Column="1" Classes="link" Content="Cancel" />
+                <ProgressBar x:Name="Bar" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,10,2" />
+              </Grid>
+            </Panel>
+          </Border>
 
-        The other is a layout bound. Without an upper limit, a long paragraph could measure wider
-        than the card holding it and paint straight through the border — a Border does not clip its
-        child by default, so the text was running past the panel and being cut off at the window
-        edge instead of wrapping inside the card.
-      -->
-      <!--
-        Stretch, not Center. A centred ContentControl is measured at its content's desired width, so
-        the cards shrank to whatever the widest button needed and sat in a narrow column with a huge
-        gutter either side. Stretch fills the available width, and MaxWidth still caps the line
-        length. Left-aligned matches the masthead above it.
-      -->
-      <ContentControl x:Name="Screen" Classes="screen"
-                      MaxWidth="880" HorizontalAlignment="Stretch" />
-    </ScrollViewer>
-
-    <Border Grid.Row="2" Background="#0B0B0F" BorderBrush="#1E1E28" BorderThickness="0,1,0,0"
-            Padding="20,10">
-      <Grid ColumnDefinitions="Auto,*,Auto">
-        <Ellipse x:Name="Beacon" Grid.Column="0" Width="7" Height="7" Fill="#7D7768"
-                 VerticalAlignment="Center" Margin="0,0,10,0" />
-        <TextBlock x:Name="StatusText" Grid.Column="1" Classes="faint" Text="No vault open."
-                   VerticalAlignment="Center" />
-        <TextBlock x:Name="StatusRight" Grid.Column="2" Classes="faint" Text="Locked"
-                   VerticalAlignment="Center" />
+          <!-- What happened, and what to do about it. -->
+          <Border x:Name="Notice" Classes="notice" IsVisible="False" MaxWidth="760" Margin="0,4,0,18">
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+              <Panel x:Name="NoticeSign" Margin="0,0,12,0" VerticalAlignment="Center" />
+              <TextBlock x:Name="NoticeText" Grid.Column="1" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,4"
+                         AutomationProperties.LiveSetting="Assertive" />
+              <Button x:Name="NoticeAction" Grid.Column="2" Classes="link" Margin="10,0,0,0" IsVisible="False" />
+              <Button x:Name="NoticeClose" Grid.Column="3" Classes="link" Margin="4,0,0,0" AutomationProperties.Name="Close" />
+            </Grid>
+          </Border>
+        </Panel>
       </Grid>
-    </Border>
-  </Grid>
+    </Grid>
+
+    <Panel x:Name="Overlay" Classes="scrim" IsVisible="False" />
+  </Panel>
 </Window>

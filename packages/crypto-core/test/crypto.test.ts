@@ -4,8 +4,10 @@ import { describe, it } from "node:test";
 import {
   ARGON2_MOBILE,
   DEFAULT_CHUNK_SIZE,
+  FormatError,
   HEADER_LEN,
   IntegrityError,
+  LockedError,
   MasterKey,
   MemoryBackend,
   UnlockError,
@@ -23,7 +25,7 @@ import {
   directoryPath,
   encryptContent,
   encryptName,
-  encryptStream,
+  sealStream,
   fromRecoveryCode,
   parseHeader,
   plaintextSizeOf,
@@ -103,11 +105,30 @@ describe("key wrapping", () => {
     }
   });
 
-  it("zeroes key material on destroy", () => {
+  it("zeroes key material on destroy and gives none of it out afterwards", () => {
     const mk = key();
+    const held = [mk.encKey, mk.macKey, mk.filenameKey];
     mk.destroy();
     assert.equal(mk.destroyed, true);
-    assert.throws(() => mk.raw, /destroyed/);
+    for (const bytes of held) assert.ok(bytes.every((byte) => byte === 0));
+    // Zeros are a working key. The only safe answer is none at all.
+    for (const read of [() => mk.encKey, () => mk.macKey, () => mk.filenameKey, () => mk.raw, () => mk.assertLive()]) {
+      assert.throws(read, LockedError);
+    }
+  });
+
+  it("calls a wrap that is not in the format damaged, not a wrong password", () => {
+    const wrap = createPasswordWrap(key(), VAULT_ID, "pw", { params: FAST_ARGON2 });
+    for (const broken of [
+      { ...wrap, nonce: "!!" },
+      { ...wrap, ciphertext: wrap.ciphertext.slice(0, 40) },
+      { ...wrap, kdf: { ...wrap.kdf, salt: "AAAA" } },
+    ]) {
+      assert.throws(
+        () => unlockWithPassword(broken as typeof wrap, VAULT_ID, "pw"),
+        (error: unknown) => error instanceof FormatError && /damaged/.test(error.message),
+      );
+    }
   });
 });
 
@@ -157,7 +178,7 @@ describe("content encryption", () => {
     const ct = encryptContent(mk.encKey, VAULT_ID, randomBytes(5000));
     for (const offset of [0, 40, HEADER_LEN, HEADER_LEN + 100, ct.length - 1]) {
       const tampered = ct.slice();
-      tampered[offset] ^= 0x01;
+      tampered[offset]! ^= 0x01;
       assert.throws(
         () => decryptContent(mk.encKey, VAULT_ID, tampered),
         (err: unknown) => err instanceof Error,
@@ -197,15 +218,32 @@ describe("content encryption", () => {
     assert.throws(() => decryptContent(mk.encKey, VAULT_ID, frankenstein), IntegrityError);
   });
 
-  it("streams to the same bytes as the one-shot encoder", () => {
+  it("refuses header flags it does not know", () => {
+    // The flags are outside the header's authentication, so nothing else would notice them.
+    const mk = key();
+    const ct = encryptContent(mk.encKey, VAULT_ID, randomBytes(10));
+    ct[11] = 1;
+    assert.throws(() => decryptContent(mk.encKey, VAULT_ID, ct), FormatError);
+  });
+
+  it("answers a range past the end with nothing", () => {
+    const header = { chunkSize: 1024, plaintextSize: 3000, chunkCount: 3 };
+    for (const [start, length] of [[3000, 10], [9999, 1], [0, 0]] as const) {
+      const range = contentRange(start, length, header);
+      assert.ok(range.end < range.start && range.lastChunk < range.firstChunk, `${start}+${length}`);
+    }
+    // One that only runs over the end stops at the last chunk.
+    assert.equal(contentRange(2900, 5000, header).lastChunk, 2);
+  });
+
+  it("streams to something the one-shot decoder opens", async () => {
     const mk = key();
     const pt = randomBytes(DEFAULT_CHUNK_SIZE * 2 + 777);
-    const stream = encryptStream(mk.encKey, VAULT_ID, pt.length);
-    const parts: Uint8Array[] = [stream.header];
-    for (let i = 0; i < pt.length; i += 7777) {
-      parts.push(...stream.update(pt.subarray(i, Math.min(i + 7777, pt.length))));
-    }
-    parts.push(...stream.finish());
+    const source = function* () {
+      for (let i = 0; i < pt.length; i += 7777) yield pt.subarray(i, i + 7777);
+    };
+    const parts: Uint8Array[] = [];
+    for await (const part of sealStream(mk.encKey, VAULT_ID, pt.length, source())) parts.push(part);
     const joined = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
     let offset = 0;
     for (const p of parts) {

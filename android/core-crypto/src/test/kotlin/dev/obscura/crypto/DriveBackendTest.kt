@@ -1,435 +1,435 @@
 package dev.obscura.crypto
 
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
-import java.net.InetSocketAddress
-import java.net.URLDecoder
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
 
-/**
- * Exercises [DriveBackend] against a fake Drive v3 served over real HTTP.
- *
- * A mock object would prove nothing here — every bug this class can have lives in the bytes on the
- * wire: the query string, the multipart body framing, the `Range` header, the resumable handshake,
- * the `X-HTTP-Method-Override` that stands in for PATCH. So this runs a real
- * `com.sun.net.httpserver` (JDK built-in, no dependency), speaks the subset of the Drive API the
- * backend uses, and lets `HttpURLConnection` do its actual work.
- *
- * What it does *not* prove: that Google behaves the way this fake does. Quota responses, eventual
- * consistency in folder listings, and 429 backoff are all real behaviours this cannot model. It
- * catches logic errors, not API-contract surprises.
- */
+/** [DriveBackend] against [FakeDrive]. Nothing here has talked to Google. */
+class DriveBackendTest {
+    private val drive = FakeDrive()
+    private val backend = drive.client()
 
-private var drivePassed = 0
-private var driveFailed = 0
+    @After
+    fun stop() = drive.close()
 
-private fun ok(name: String, condition: Boolean, detail: String = "") {
-    if (condition) {
-        drivePassed++
-        println("  PASS  $name")
-    } else {
-        driveFailed++
-        println("  FAIL  $name${if (detail.isEmpty()) "" else " — $detail"}")
-    }
-}
-
-private fun eq(name: String, expected: Any?, actual: Any?) =
-    ok(name, expected == actual, "expected $expected, got $actual")
-
-private fun throws(name: String, expected: Class<out Exception>, body: () -> Unit) {
-    try {
-        body()
-        ok(name, false, "no exception thrown")
-    } catch (error: Exception) {
-        ok(name, expected.isInstance(error), "threw ${error::class.simpleName}: ${error.message}")
-    }
-}
-
-/** A minimal, in-memory Google Drive. */
-private class FakeDrive {
-    class Entry(
-        val id: String,
-        var name: String,
-        val mimeType: String,
-        val parent: String?,
-        var data: ByteArray = ByteArray(0),
-        val revisions: MutableList<Pair<String, ByteArray>> = mutableListOf(),
-    )
-
-    val entries = LinkedHashMap<String, Entry>()
-    val requests = mutableListOf<String>()
-    /** Set to reject the next content read, to prove errors surface rather than returning garbage. */
-    var failNextDownloadWith = 0
-    private var counter = 0
-    private val pendingSessions = LinkedHashMap<String, String?>()
-
-    val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-    val port: Int get() = server.address.port
-
-    fun start() {
-        server.createContext("/") { exchange ->
-            // Without this, a throw inside a handler is swallowed by the JDK server and the client
-            // sees only "Connection reset" — which reads like a network fault rather than a bug in
-            // the fake, and costs an hour.
-            try {
-                handle(exchange)
-            } catch (error: Throwable) {
-                println("  !! fake Drive handler failed: ${error::class.simpleName}: ${error.message}")
-                runCatching { send(exchange, 500, "handler failed: $error".toByteArray()) }
-            }
-        }
-        server.executor = null
-        server.start()
+    private fun bytes(text: String) = text.toByteArray()
+    private fun pattern(size: Int) = ByteArray(size) { patternAt(it.toLong()) }
+    private fun count(pattern: String) = drive.requests.count { Regex(pattern).containsMatchIn(it) }
+    private fun trouble(on: String, status: Int, reason: String = "", retryAfter: String? = null, landed: Boolean = false, times: Int = 1) {
+        drive.troubles += FakeDrive.Trouble(Regex(on), status, reason, retryAfter, landed, times)
     }
 
-    fun stop() = server.stop(0)
+    // ── the ordinary case ───────────────────────────────────────────────────
 
-    private fun nextId(prefix: String) = "$prefix${++counter}"
+    @Test
+    fun `stores, reads, lists and deletes`() {
+        backend.put("d/AB/CDEF/file.obs", bytes("encrypted-bytes"))
+        assertArrayEquals(bytes("encrypted-bytes"), backend.get("d/AB/CDEF/file.obs"))
+        assertArrayEquals(bytes("encrypted"), backend.get("d/AB/CDEF/file.obs", 0L..8L))
+        assertArrayEquals(bytes("bytes"), backend.get("d/AB/CDEF/file.obs", 10L..999L))
+        assertEquals(0, backend.get("d/AB/CDEF/file.obs", 500L..999L).size)
+        assertEquals(15L, backend.stat("d/AB/CDEF/file.obs"))
+        assertNull(backend.stat("d/AB/CDEF/nope.obs"))
+        assertNull(backend.stat("d/ZZ/nope.obs"))
+        failsWith<NotFoundException>("missing") { backend.get("d/AB/CDEF/never.obs") }
 
-    private fun send(exchange: HttpExchange, status: Int, body: ByteArray, headers: Map<String, String> = emptyMap()) {
-        headers.forEach { (key, value) -> exchange.responseHeaders.add(key, value) }
-        exchange.sendResponseHeaders(status, if (body.isEmpty()) -1L else body.size.toLong())
-        if (body.isNotEmpty()) exchange.responseBody.use { it.write(body) }
-        exchange.close()
-    }
+        backend.put("d/AB/CDEF/second.obs", bytes("two"))
+        backend.put("d/AB/OTHER/third.obs", bytes("three"))
+        backend.put("top.json", bytes("{}"))
+        assertEquals(listOf("d/AB/CDEF/file.obs", "d/AB/CDEF/second.obs"), backend.list("d/AB/CDEF/"))
+        // The integrity check compares the whole store with the tree. One level was all it used to get here.
+        assertEquals(listOf("d/AB/CDEF/file.obs", "d/AB/CDEF/second.obs", "d/AB/OTHER/third.obs", "top.json"), backend.list(""))
+        assertEquals(emptyList<String>(), backend.list("d/ZZ/NOPE/"))
+        assertEquals(listOf(15L, 3L), backend.listObjects("d/AB/CDEF/").map { it.size })
+        assertEquals("one folder each for Obscura, d, AB, CDEF and OTHER", 5, drive.stored.values.count { it.mimeType.endsWith("folder") })
 
-    private fun sendJson(exchange: HttpExchange, json: String) =
-        send(exchange, 200, json.toByteArray(Charsets.UTF_8), mapOf("Content-Type" to "application/json"))
-
-    private fun quote(value: String) = ObscuraJson.quote(value)
-
-    private fun entryJson(entry: Entry): String =
-        "{\"id\":${quote(entry.id)},\"name\":${quote(entry.name)}," +
-            "\"mimeType\":${quote(entry.mimeType)},\"size\":${quote(entry.data.size.toString())}}"
-
-    /** Parses the subset of Drive query syntax the backend emits. */
-    private fun matching(query: String): List<Entry> {
-        val name = Regex("name='((?:[^'\\\\]|\\\\.)*)'").find(query)?.groupValues?.get(1)
-            ?.replace("\\'", "'")?.replace("\\\\", "\\")
-        val mime = Regex("mimeType='([^']*)'").find(query)?.groupValues?.get(1)
-        val parent = Regex("'([^']*)' in parents").find(query)?.groupValues?.get(1)
-
-        return entries.values.filter { entry ->
-            (name == null || entry.name == name) &&
-                (mime == null || entry.mimeType == mime) &&
-                (parent == null || entry.parent == parent) &&
-                // A root-folder lookup has no parent clause; it must not match nested files.
-                (parent != null || name != null)
-        }
-    }
-
-    private fun handle(exchange: HttpExchange) {
-        val method = exchange.requestHeaders.getFirst("X-HTTP-Method-Override") ?: exchange.requestMethod
-        val uri = exchange.requestURI
-        val path = uri.path
-        val rawQuery = uri.rawQuery.orEmpty()
-        requests += "$method $path?$rawQuery"
-
-        // A resumable session URI is itself the authenticated channel — Google's upload guide shows
-        // the PUT carrying only Content-Length and Content-Range, no bearer token. Demanding one
-        // here would fail a client that is behaving correctly.
-        if (!path.startsWith("/session/") &&
-            exchange.requestHeaders.getFirst("Authorization") != "Bearer test-token"
-        ) {
-            // Drain first. Responding to a large upload without reading its body gives the client a
-            // connection reset instead of the 401, which reads as a network fault and hides the
-            // real cause.
-            exchange.requestBody.readBytes()
-            send(exchange, 401, "unauthorised".toByteArray())
-            return
-        }
-
-        val params = rawQuery.split("&").filter { it.contains("=") }.associate {
-            val (key, value) = it.split("=", limit = 2)
-            key to URLDecoder.decode(value, "UTF-8")
-        }
-
-        when {
-            // Resumable session upload target.
-            path.startsWith("/session/") && method == "PUT" -> {
-                val id = pendingSessions.remove(path.removePrefix("/session/"))
-                val body = exchange.requestBody.readBytes()
-                if (id != null) {
-                    val entry = entries[id]!!
-                    entry.revisions += nextId("rev") to entry.data
-                    entry.data = body
-                } else {
-                    // A create-style resumable session: the metadata was stashed under the session.
-                    send(exchange, 500, "session had no target".toByteArray())
-                    return
-                }
-                sendJson(exchange, "{\"id\":${quote(id)}}")
-            }
-
-            path.endsWith("/upload") && params["uploadType"] == "resumable" && method == "POST" -> {
-                val metadata = ObscuraJson.parseObject(String(exchange.requestBody.readBytes(), Charsets.UTF_8))
-                val id = nextId("file")
-                entries[id] = Entry(
-                    id,
-                    metadata["name"] as String,
-                    metadata["mimeType"] as String,
-                    (metadata["parents"] as? List<*>)?.firstOrNull() as String?,
-                )
-                val session = nextId("sess")
-                pendingSessions[session] = id
-                send(exchange, 200, ByteArray(0), mapOf("Location" to "http://127.0.0.1:$port/session/$session"))
-            }
-
-            path.startsWith("/upload/") && params["uploadType"] == "resumable" && method == "PATCH" -> {
-                val id = path.removePrefix("/upload/")
-                exchange.requestBody.readBytes()
-                if (entries[id] == null) {
-                    send(exchange, 404, ByteArray(0))
-                    return
-                }
-                val session = nextId("sess")
-                pendingSessions[session] = id
-                send(exchange, 200, ByteArray(0), mapOf("Location" to "http://127.0.0.1:$port/session/$session"))
-            }
-
-            path.endsWith("/upload") && params["uploadType"] == "multipart" && method == "POST" -> {
-                val contentType = exchange.requestHeaders.getFirst("Content-Type") ?: ""
-                val boundary = Regex("boundary=(\\S+)").find(contentType)?.groupValues?.get(1)
-                if (boundary == null) {
-                    send(exchange, 400, "no boundary".toByteArray())
-                    return
-                }
-                val body = exchange.requestBody.readBytes()
-                val (metadataJson, content) = splitMultipart(body, boundary)
-                val metadata = ObscuraJson.parseObject(metadataJson)
-                val id = nextId("file")
-                entries[id] = Entry(
-                    id,
-                    metadata["name"] as String,
-                    metadata["mimeType"] as String,
-                    (metadata["parents"] as? List<*>)?.firstOrNull() as String?,
-                    content,
-                )
-                sendJson(exchange, entryJson(entries[id]!!))
-            }
-
-            path.startsWith("/upload/") && params["uploadType"] == "media" && method == "PATCH" -> {
-                val id = path.removePrefix("/upload/")
-                val entry = entries[id]
-                if (entry == null) {
-                    send(exchange, 404, ByteArray(0))
-                    return
-                }
-                entry.revisions += nextId("rev") to entry.data
-                entry.data = exchange.requestBody.readBytes()
-                sendJson(exchange, entryJson(entry))
-            }
-
-            path == "/files" && method == "POST" -> {
-                val metadata = ObscuraJson.parseObject(String(exchange.requestBody.readBytes(), Charsets.UTF_8))
-                val id = nextId("folder")
-                entries[id] = Entry(
-                    id,
-                    metadata["name"] as String,
-                    metadata["mimeType"] as String,
-                    (metadata["parents"] as? List<*>)?.firstOrNull() as String?,
-                )
-                sendJson(exchange, entryJson(entries[id]!!))
-            }
-
-            path == "/files" && method == "GET" -> {
-                val found = matching(params["q"].orEmpty())
-                sendJson(exchange, "{\"files\":[${found.joinToString(",") { entryJson(it) }}]}")
-            }
-
-            Regex("^/files/[^/]+/revisions$").matches(path) && method == "GET" -> {
-                val entry = entries[path.split("/")[2]]
-                if (entry == null) {
-                    send(exchange, 404, ByteArray(0))
-                    return
-                }
-                val all = entry.revisions.map { it.first } + listOf("head")
-                sendJson(exchange, "{\"revisions\":[${all.joinToString(",") { "{\"id\":${quote(it)}}" }}]}")
-            }
-
-            Regex("^/files/[^/]+/revisions/[^/]+$").matches(path) && method == "DELETE" -> {
-                val parts = path.split("/")
-                val entry = entries[parts[2]]
-                if (parts[4] == "head") {
-                    // Drive refuses to delete the head revision — the case that must never be
-                    // mistaken for a successful purge.
-                    send(exchange, 400, "cannot delete head".toByteArray())
-                    return
-                }
-                entry?.revisions?.removeAll { it.first == parts[4] }
-                send(exchange, 204, ByteArray(0))
-            }
-
-            path.startsWith("/files/") && method == "GET" && params["alt"] == "media" -> {
-                if (failNextDownloadWith != 0) {
-                    val status = failNextDownloadWith
-                    failNextDownloadWith = 0
-                    send(exchange, status, "{\"error\":\"storageQuotaExceeded\"}".toByteArray())
-                    return
-                }
-                val entry = entries[path.removePrefix("/files/")]
-                if (entry == null) {
-                    send(exchange, 404, ByteArray(0))
-                    return
-                }
-                val range = exchange.requestHeaders.getFirst("Range")
-                if (range == null) {
-                    send(exchange, 200, entry.data)
-                } else {
-                    val (from, to) = Regex("bytes=(\\d+)-(\\d+)").find(range)!!.destructured
-                    val start = from.toInt().coerceIn(0, entry.data.size)
-                    val end = (to.toInt() + 1).coerceIn(start, entry.data.size)
-                    send(exchange, 206, entry.data.copyOfRange(start, end))
-                }
-            }
-
-            path.startsWith("/files/") && method == "GET" -> {
-                val entry = entries[path.removePrefix("/files/")]
-                if (entry == null) send(exchange, 404, ByteArray(0))
-                else sendJson(exchange, entryJson(entry))
-            }
-
-            path.startsWith("/files/") && method == "DELETE" -> {
-                entries.remove(path.removePrefix("/files/"))
-                send(exchange, 204, ByteArray(0))
-            }
-
-            else -> send(exchange, 404, "no route for $method $path".toByteArray())
-        }
-    }
-
-    /**
-     * Splits a `multipart/related` body at the byte level.
-     *
-     * Deliberately not via a String round-trip: decoding binary content as text and re-encoding it
-     * corrupts anything above 0x7F, and the payloads here are ciphertext. That exact bug already bit
-     * the TypeScript fake once.
-     */
-    private fun splitMultipart(body: ByteArray, boundary: String): Pair<String, ByteArray> {
-        val separator = "\r\n\r\n".toByteArray(Charsets.US_ASCII)
-        val firstBlank = indexOf(body, separator, 0)
-        val metadataEnd = indexOf(body, "\r\n--$boundary".toByteArray(Charsets.US_ASCII), firstBlank)
-        val metadata = String(body, firstBlank + 4, metadataEnd - firstBlank - 4, Charsets.UTF_8)
-
-        val contentHeaderEnd = indexOf(body, separator, metadataEnd)
-        val contentStart = contentHeaderEnd + 4
-        val contentEnd = lastIndexOf(body, "\r\n--$boundary--".toByteArray(Charsets.US_ASCII))
-        return metadata to body.copyOfRange(contentStart, contentEnd)
-    }
-
-    private fun indexOf(haystack: ByteArray, needle: ByteArray, from: Int): Int {
-        outer@ for (i in from..haystack.size - needle.size) {
-            for (j in needle.indices) if (haystack[i + j] != needle[j]) continue@outer
-            return i
-        }
-        return -1
-    }
-
-    private fun lastIndexOf(haystack: ByteArray, needle: ByteArray): Int {
-        outer@ for (i in haystack.size - needle.size downTo 0) {
-            for (j in needle.indices) if (haystack[i + j] != needle[j]) continue@outer
-            return i
-        }
-        return -1
-    }
-}
-
-/** Runs the Drive backend checks. Returns the failure count. */
-fun runDriveBackendChecks(): Int {
-    drivePassed = 0
-    driveFailed = 0
-    println("\nDriveBackend (against a fake Drive over real HTTP)")
-
-    val fake = FakeDrive()
-    fake.start()
-    try {
-        val base = "http://127.0.0.1:${fake.port}"
-        val backend = DriveBackend(
-            accessTokenProvider = { "test-token" },
-            rootFolderName = "Obscura",
-            filesEndpoint = "$base/files",
-            uploadEndpoint = "$base/upload",
-        )
-
-        // ── round trip ──────────────────────────────────────────────────────
-        val payload = "encrypted-bytes".toByteArray()
-        backend.put("d/AB/CDEF/file.obs", payload)
-        ok("round trip", backend.get("d/AB/CDEF/file.obs").contentEquals(payload))
-        eq("stat reports size", payload.size.toLong(), backend.stat("d/AB/CDEF/file.obs"))
-        eq("stat of a missing object", null, backend.stat("d/AB/CDEF/nope.obs"))
-
-        // The vault reads a 92-byte header before downloading anything — if Range is wrong, every
-        // size lookup and every video seek is wrong.
-        ok("ranged read", backend.get("d/AB/CDEF/file.obs", 0L..8L).contentEquals("encrypted".toByteArray()))
-        ok("ranged read mid-file", backend.get("d/AB/CDEF/file.obs", 10L..14L).contentEquals("bytes".toByteArray()))
-
-        // ── folder mapping ──────────────────────────────────────────────────
-        backend.put("d/AB/CDEF/second.obs", "two".toByteArray())
-        backend.put("d/AB/OTHER/third.obs", "three".toByteArray())
-        eq(
-            "list is scoped to one directory",
-            listOf("d/AB/CDEF/file.obs", "d/AB/CDEF/second.obs"),
-            backend.list("d/AB/CDEF/"),
-        )
-        eq("list of a missing directory is empty", emptyList<String>(), backend.list("d/ZZ/NOPE/"))
-        // Folders must be reused, not recreated: one Obscura root, one d, one AB, CDEF and OTHER.
-        eq(
-            "folders are created once and cached",
-            5,
-            fake.entries.values.count { it.mimeType == "application/vnd.google-apps.folder" },
-        )
-
-        // ── overwrite in place ──────────────────────────────────────────────
-        val before = fake.entries.values.first { it.name == "file.obs" }.id
-        backend.put("d/AB/CDEF/file.obs", "replaced".toByteArray())
-        val after = fake.entries.values.first { it.name == "file.obs" }.id
-        eq("put over an existing path keeps the file id", before, after)
-        ok("content was replaced", backend.get("d/AB/CDEF/file.obs").contentEquals("replaced".toByteArray()))
-
-        // ── revisions ───────────────────────────────────────────────────────
-        val revisions = backend.listRevisions(before)
-        ok("revisions are listed", revisions.isNotEmpty())
-        ok("last revision is marked head", revisions.last().isHead)
-        backend.deleteRevision(before, revisions.first().id)
-        ok("non-head revision deleted", backend.listRevisions(before).size < revisions.size)
-        // Drive refuses to delete the head revision. Silently treating that as success would tell a
-        // user their plaintext was purged when it was not.
-        throws("head revision deletion is surfaced", StorageException::class.java) {
-            backend.deleteRevision(before, "head")
-        }
-
-        // ── large upload takes the resumable path ───────────────────────────
-        val large = ByteArray(6 * 1024 * 1024) { (it % 251).toByte() }
-        backend.put("d/AB/CDEF/large.obs", large)
-        ok("resumable upload round trip", backend.get("d/AB/CDEF/large.obs").contentEquals(large))
-        ok(
-            "large upload used a resumable session",
-            fake.requests.any { it.contains("uploadType=resumable") },
-        )
-
-        // ── delete ──────────────────────────────────────────────────────────
         backend.delete("d/AB/CDEF/second.obs")
-        eq("deleted object is gone", listOf("d/AB/CDEF/file.obs", "d/AB/CDEF/large.obs"), backend.list("d/AB/CDEF/"))
-        backend.delete("d/AB/CDEF/already-gone.obs") // must not throw
-
-        // ── failures ────────────────────────────────────────────────────────
-        throws("missing object throws NotFound", NotFoundException::class.java) {
-            backend.get("d/AB/CDEF/never-existed.obs")
-        }
-        fake.failNextDownloadWith = 403
-        throws("quota errors surface", StorageException::class.java) { backend.get("d/AB/CDEF/file.obs") }
-
-        val badToken = DriveBackend({ "wrong" }, "Obscura", "$base/files", "$base/upload")
-        throws("a rejected token surfaces", StorageException::class.java) { badToken.list("") }
-
-        // ── names that would break a naive query ────────────────────────────
-        val quoted = DriveBackend({ "test-token" }, "Obscura's \"folder\"", "$base/files", "$base/upload")
-        quoted.put("odd/it's a name.obs", "quoted".toByteArray())
-        ok("apostrophes in names survive the query", quoted.get("odd/it's a name.obs").contentEquals("quoted".toByteArray()))
-    } finally {
-        fake.stop()
+        backend.delete("d/AB/CDEF/second.obs")
+        assertEquals(listOf("d/AB/CDEF/file.obs"), backend.list("d/AB/CDEF/"))
     }
 
-    println("\n${"=".repeat(60)}")
-    println("drive checks — passed: $drivePassed   failed: $driveFailed")
-    return driveFailed
+    @Test
+    fun `looking for a vault does not make a folder`() {
+        assertNull(backend.stat(VaultManifest.MANIFEST_PATH))
+        assertEquals(emptyList<String>(), backend.list("d/"))
+        assertEquals(VaultState.NONE, ObscuraVault.inspect(backend).state)
+        assertEquals(0, drive.stored.size)
+    }
+
+    @Test
+    fun `replacing keeps the file and its id`() {
+        backend.put("a.obs", bytes("one"))
+        val id = drive.named("a.obs").single().id
+        backend.put("a.obs", bytes("two"))
+        assertEquals(id, drive.named("a.obs").single().id)
+        assertArrayEquals(bytes("two"), backend.get("a.obs"))
+        failsWith<AlreadyExistsException>("not asked to") { backend.put("a.obs", bytes("three").inputStream(), 5, replace = false) }
+        assertArrayEquals(bytes("two"), backend.get("a.obs"))
+    }
+
+    @Test
+    fun `quotes in a name survive the query`() {
+        val quoted = drive.client(root = "Obscura's \\ \"folder\"")
+        quoted.put("odd/it's a \\ name.obs", bytes("quoted"))
+        assertArrayEquals(bytes("quoted"), quoted.get("odd/it's a \\ name.obs"))
+        assertEquals(listOf("odd/it's a \\ name.obs"), quoted.list("odd/"))
+    }
+
+    // ── moving ──────────────────────────────────────────────────────────────
+
+    @Test
+    fun `a move changes the name and the folder, not the bytes`() {
+        backend.put("d/AA/a.obs", bytes("a"))
+        backend.put("d/BB/b.obs", bytes("b"))
+        val id = drive.named("a.obs").single().id
+        drive.requests.clear()
+        backend.move("d/AA/a.obs", "d/CC/moved.obs")
+        assertEquals("no content travels", 0, count("alt=media|/upload"))
+        assertEquals(id, drive.named("moved.obs").single().id)
+        assertEquals(listOf("d/BB/b.obs", "d/CC/moved.obs"), backend.list("d/"))
+        backend.move("d/CC/moved.obs", "d/CC/again.obs")
+        assertArrayEquals(bytes("a"), backend.get("d/CC/again.obs"))
+
+        failsWith<AlreadyExistsException>("occupied") { backend.move("d/CC/again.obs", "d/BB/b.obs") }
+        failsWith<NotFoundException>("missing") { backend.move("d/CC/nope.obs", "d/BB/c.obs") }
+        assertEquals(listOf("d/BB/b.obs", "d/CC/again.obs"), backend.list("d/"))
+    }
+
+    @Test
+    fun `a move whose answer was lost is not an error`() {
+        backend.put("d/AA/a.obs", bytes("a"))
+        // The repeat fails: the old parent it names is not a parent any more.
+        trouble("^PATCH", 503, landed = true)
+        backend.move("d/AA/a.obs", "d/BB/b.obs")
+        assertEquals(listOf("d/BB/b.obs"), backend.list("d/"))
+
+        trouble("^PATCH", 403, "insufficientFilePermissions")
+        failsWith<StorageException>("refused", "insufficientFilePermissions") { backend.move("d/BB/b.obs", "d/AA/a.obs") }
+        assertEquals(listOf("d/BB/b.obs"), backend.list("d/"))
+    }
+
+    // ── trouble that passes ─────────────────────────────────────────────────
+
+    @Test
+    fun `every passing error is waited out, for every kind of request`() {
+        backend.put("d/AA/a.obs", bytes("a"))
+        val passing = listOf(403 to "rateLimitExceeded", 403 to "userRateLimitExceeded", 429 to "rateLimitExceeded", 500 to "", 502 to "", 503 to "", 504 to "", 0 to "")
+        for ((status, reason) in passing) {
+            for ((on, act) in mapOf<String, () -> Unit>(
+                "^GET /files " to { assertEquals(1L, backend.stat("d/AA/a.obs")) },
+                "alt=media" to { assertArrayEquals(bytes("a"), backend.get("d/AA/a.obs")) },
+                "uploadType=multipart" to { backend.put("d/AA/new-$status-$reason.obs", bytes("n")) },
+                "uploadType=media" to { backend.put("d/AA/a.obs", bytes("a")) },
+                "^DELETE" to { backend.delete("d/AA/new-$status-$reason.obs") },
+                "^PATCH /files" to { backend.move("d/AA/a.obs", "d/BB/a.obs"); backend.move("d/BB/a.obs", "d/AA/a.obs") },
+            )) {
+                drive.waits.clear()
+                trouble(on, status, reason)
+                act()
+                assertEquals("$status $reason on $on was met", 0, drive.troubles.last().times)
+                // The JDK itself repeats a request without a body when a connection it had kept open turns out dead.
+                assertTrue("$status $reason on $on: ${drive.waits}", drive.waits.size == 1 || status == 0 && drive.waits.isEmpty())
+                assertTrue("a second or a little more: ${drive.waits}", drive.waits.all { it in 1000..2000 })
+            }
+        }
+        assertEquals("d/AA/a.obs", backend.list("").single())
+    }
+
+    @Test
+    fun `waits grow, follow Google when it says how long, and end`() {
+        backend.put("a.obs", bytes("a"))
+        drive.waits.clear()
+        trouble("alt=media", 503, times = 4)
+        backend.get("a.obs")
+        assertEquals(listOf(1L, 2L, 4L, 8L), drive.waits.zip(listOf(1000, 2000, 4000, 8000)).map { (wait, least) -> if (wait in least..least + 1000) least / 1000L else -wait })
+
+        drive.waits.clear()
+        trouble("alt=media", 429, "rateLimitExceeded", retryAfter = "7")
+        backend.get("a.obs")
+        assertEquals(listOf(7000L), drive.waits)
+
+        drive.requests.clear()
+        trouble("alt=media", 503, times = 100)
+        failsWith<StorageException>("busy", "busy") { backend.get("a.obs") }
+        assertEquals(6, count("alt=media"))
+        drive.troubles.clear()
+        trouble("alt=media", 0, times = 100)
+        failsWith<StorageException>("offline", "cannot be reached") { backend.get("a.obs") }
+    }
+
+    @Test
+    fun `without any connection it is said within seconds`() {
+        val drive = FakeDrive()
+        val client = drive.client()
+        drive.close()
+        failsWith<StorageException>("offline", "cannot be reached") { client.stat("vault.obscura.json") }
+        assertEquals("two short waits", 2, drive.waits.size)
+        assertTrue(drive.waits.sum() < 6_000)
+    }
+
+    @Test
+    fun `what waiting cannot fix is said at once and in words`() {
+        backend.put("a.obs", bytes("a"))
+        for ((reason, saying) in mapOf("storageQuotaExceeded" to "Drive is full", "dailyLimitExceeded" to "daily limit", "domainPolicy" to "domainPolicy")) {
+            drive.waits.clear()
+            trouble("alt=media", 403, reason)
+            failsWith<StorageException>(reason, saying) { backend.get("a.obs") }
+            assertEquals(reason, 0, drive.waits.size)
+        }
+    }
+
+    @Test
+    fun `an expired token is replaced once, and then the user is asked`() {
+        val asked = ArrayList<String?>()
+        var tokens = listOf("old", "fresh")
+        drive.token = "old"
+        val client = drive.client(accessToken = { refused ->
+            asked += refused
+            if (refused != null) tokens = tokens - refused
+            tokens.first()
+        })
+        client.put("a.obs", bytes("a"))
+        drive.token = "fresh"
+        asked.clear()
+        assertArrayEquals(bytes("a"), client.get("a.obs"))
+        assertEquals("the refused token is handed back once", listOf("old"), asked.filterNotNull())
+
+        drive.token = "someone else's"
+        tokens = listOf("fresh", "also refused")
+        failsWith<SignInRequiredException>("no good token") { client.get("a.obs") }
+        assertEquals("nothing is waited for", 0, drive.waits.size)
+    }
+
+    @Test
+    fun `a create whose answer was lost makes one file`() {
+        backend.put("warm.obs", bytes("x"))
+        for (status in listOf(0, 503)) {
+            trouble("^POST /upload uploadType=multipart", status, landed = true)
+            backend.put("d$status/a.obs", bytes("a"))
+            assertEquals(1, drive.named("a.obs").count { it.parents.single() == drive.named("d$status").single().id })
+            trouble("^POST /files ", status, landed = true)
+            backend.put("new$status/b.obs", bytes("b"))
+            assertEquals(1, drive.named("new$status").size)
+        }
+        // 409 is looked up, not believed: here the id is in use and no such file can be found.
+        trouble("^POST /upload uploadType=multipart", 409, "fileIdInUse")
+        failsWith<NotFoundException>("no file behind the conflict") { backend.put("ghost.obs", bytes("g")) }
+    }
+
+    // ── large files ─────────────────────────────────────────────────────────
+
+    private fun putLarge(name: String, size: Long = 9_500_000) = backend.put(name, PatternInput(size), size)
+
+    private fun assertLarge(name: String, size: Long = 9_500_000) {
+        val sink = PatternOutput()
+        backend.open(name).use { it.copyTo(sink) }
+        sink.assertIs(name, size)
+        assertEquals(1, drive.named(name).size)
+    }
+
+    @Test
+    fun `a large file goes up in pieces and comes down in windows`() {
+        putLarge("large.obs")
+        assertEquals("three pieces of at most 4 MiB", 3, count("^PUT /session"))
+        drive.requests.clear()
+        assertLarge("large.obs")
+        assertEquals(3, count("alt=media"))
+        val id = drive.named("large.obs").single().id
+        putLarge("large.obs", 6_000_000)
+        assertEquals(id, drive.named("large.obs").single().id)
+        assertLarge("large.obs", 6_000_000)
+    }
+
+    @Test
+    fun `an upload goes on from what Google has`() {
+        // Google takes part of each piece.
+        drive.acceptAtMost = 1024 * 1024
+        putLarge("partly.obs")
+        assertLarge("partly.obs")
+        assertEquals("progress is not trouble", 0, drive.waits.size)
+        drive.acceptAtMost = Int.MAX_VALUE
+
+        // The connection drops, before or after the piece arrived, in the first, a middle and the last piece.
+        for ((n, on) in listOf("bytes 0-", "bytes 4194304-", "bytes 8388608-").withIndex()) {
+            for (landed in listOf(false, true)) {
+                for (status in listOf(0, 503)) {
+                    drive.requests.clear()
+                    trouble("^PUT /session.*\\[$on", status, landed = landed)
+                    putLarge("$n-$landed-$status.obs")
+                    assertLarge("$n-$landed-$status.obs")
+                    assertEquals("asks how much arrived", 1, count("bytes \\*/9500000"))
+                    val sent = drive.requests.mapNotNull { Regex(", (\\d+) bytes]").find(it)?.groupValues?.get(1)?.toLong() }.sum()
+                    assertTrue("sends at most one piece twice, sent $sent", sent <= 9_500_000 + 4 * 1024 * 1024)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `an upload that cannot be finished leaves nothing behind`() {
+        trouble("^PUT /session.*\\[bytes 4194304-", 503, times = 100)
+        failsWith<StorageException>("gives up") { putLarge("never.obs") }
+        drive.troubles.clear()
+        assertNull(backend.stat("never.obs"))
+
+        drive.requests.clear()
+        drive.onRequest = { if ("/session/" in it && count("bytes 4194304-") == 1) drive.forgetSessions() }
+        failsWith<StorageException>("the session expired", "interrupted for too long") { putLarge("expired.obs") }
+        drive.onRequest = {}
+        assertNull(backend.stat("expired.obs"))
+
+        failsWith<SourceChangedException>("the source is short") { backend.put("short.obs", PatternInput(9_000_000), 9_500_000) }
+        failsWith<SourceChangedException>("the source is long") { backend.put("long.obs", PatternInput(9_500_001), 9_500_000) }
+        failsWith<SourceChangedException>("a small one too") { backend.put("small.obs", PatternInput(11), 10) }
+        assertEquals(emptyList<String>(), backend.list(""))
+    }
+
+    @Test
+    fun `a lock during a large upload stores nothing`() {
+        val vault = newVault(backend)
+        val before = drive.stored.size
+        failsWith<VaultLockedException>("write") {
+            vault.writeFile("video.mp4", 9_000_000, PatternInput(9_000_000) { if (it > 5_000_000) vault.lock() })
+        }
+        assertTrue("pieces had gone up already", count("^PUT /session") > 0)
+        assertEquals(before, drive.stored.size)
+    }
+
+    // ── a store that is not tidy ────────────────────────────────────────────
+
+    @Test
+    fun `lists are read to the last page`() {
+        drive.pageLimit = 2
+        repeat(7) { backend.put("d/AA/$it.obs", bytes("$it")) }
+        assertEquals(7, backend.list("d/AA/").size)
+        assertEquals(7, drive.client().list("").size)
+        assertArrayEquals(bytes("6"), drive.client().get("d/AA/6.obs"))
+    }
+
+    @Test
+    fun `of two files with one name every device takes the oldest`() {
+        backend.put("d/AA/a.obs", bytes("first"))
+        val folder = drive.named("AA").single().id
+        drive.add("a.obs", folder, bytes("second"))
+        drive.add("a.obs", folder, bytes("third!"))
+        drive.pageLimit = 1
+        for (client in listOf(backend, drive.client())) {
+            assertArrayEquals(bytes("first"), client.get("d/AA/a.obs"))
+            assertEquals(listOf(StoredObject("d/AA/a.obs", 5)), client.listObjects("d/AA/").map { it.copy(modified = null) })
+        }
+    }
+
+    @Test
+    fun `of two root folders the one with the vault is used`() {
+        val folder = "application/vnd.google-apps.folder"
+        drive.add("Obscura", null, mimeType = folder)
+        val right = drive.add("Obscura", null, mimeType = folder)
+        drive.add(VaultManifest.MANIFEST_PATH, right.id, bytes("{}"))
+        assertArrayEquals(bytes("{}"), backend.get(VaultManifest.MANIFEST_PATH))
+        assertEquals(right.id, backend.rootFolderId)
+
+        val third = drive.add("Obscura", null, mimeType = folder)
+        drive.add(VaultManifest.MANIFEST_PATH, third.id, bytes("{}"))
+        failsWith<StorageException>("two vaults", "each holds a vault") { drive.client().stat(VaultManifest.MANIFEST_PATH) }
+        // A device that remembers its folder is not confused by a later one, and says so when its own is gone.
+        val remembering = drive.client(knownRootId = right.id)
+        assertEquals(2L, remembering.stat(VaultManifest.MANIFEST_PATH))
+        right.trashed = true
+        failsWith<StorageGoneException>("in Drive's trash") { drive.client(knownRootId = right.id).stat(VaultManifest.MANIFEST_PATH) }
+    }
+
+    @Test
+    fun `new files that listings do not show yet are still found, and deleted ones are not`() {
+        drive.hideNewFor = 6
+        backend.put("d/AA/a.obs", bytes("a"))
+        assertArrayEquals(bytes("a"), backend.get("d/AA/a.obs"))
+        backend.put("d/AA/b.obs", bytes("b"))
+        assertEquals("no second folder was made", 1, drive.named("AA").size)
+        backend.move("d/AA/b.obs", "d/AA/c.obs")
+        assertArrayEquals(bytes("b"), backend.get("d/AA/c.obs"))
+        assertNull(backend.stat("d/AA/b.obs"))
+        backend.delete("d/AA/c.obs")
+        assertNull(backend.stat("d/AA/c.obs"))
+    }
+
+    @Test
+    fun `revisions are all listed and the current one is known by its id`() {
+        repeat(5) { backend.put("a.obs", bytes("version $it")) }
+        val file = drive.named("a.obs").single()
+        drive.pageLimit = 2
+        val revisions = backend.listRevisions(file.id)
+        assertEquals(5, revisions.size)
+        assertEquals(file.head, revisions.single { it.isHead }.id)
+        revisions.filter { !it.isHead }.forEach { backend.deleteRevision(file.id, it.id) }
+        assertEquals(1, backend.listRevisions(file.id).size)
+        failsWith<StorageException>("the current one cannot go") { backend.deleteRevision(file.id, file.head) }
+    }
+
+    // ── a whole vault ───────────────────────────────────────────────────────
+
+    @Test
+    fun `a vault lives through its life on a busy Drive`() {
+        drive.pageLimit = 3
+        drive.hideNewFor = 1
+        // Every ninth request fails in one of the ways above.
+        var n = 0
+        drive.onRequest = {
+            if (++n % 9 == 0) trouble(".", listOf(403, 503, 0)[n / 9 % 3], if (n / 9 % 3 == 0) "userRateLimitExceeded" else "", landed = n % 2 == 0)
+        }
+        val vault = newVault(backend)
+        vault.write("Photos/2026/a.jpg", "a")
+        vault.write("Photos/2026/a.jpg", "a again", IfExists.RENAME)
+        vault.writeFile("Photos/video.mp4", 6_000_000, PatternInput(6_000_000))
+        vault.renameFolder("Photos", "Pictures")
+        val item = Trash.move(vault, "Pictures/2026/a.jpg")
+        assertEquals("a (2).jpg", vault.names("Pictures/2026"))
+        assertEquals("Pictures/2026/a.jpg", Trash.restore(vault, item.id))
+        Keyring.changePassword(vault, PASSWORD, "another", FAST)
+        drive.onRequest = {}
+
+        val phone = reopen(drive.client(), "another")
+        assertEquals("2026 | video.mp4", phone.names("Pictures"))
+        assertEquals("a / a again", phone.text("Pictures/2026/a.jpg") + " / " + phone.text("Pictures/2026/a (2).jpg"))
+        PatternOutput().also { phone.readTo("Pictures/video.mp4", it) }.assertIs("video", 6_000_000)
+        assertEquals(patternAt(5_000_000), phone.readRange("Pictures/video.mp4", 5_000_000, 1)[0])
+        assertEquals(3, VaultExporter.export(phone, ByteArrayOutputStream()).files)
+        assertEquals(3, Trash.moveFolder(phone, "Pictures").items.size)
+        assertEquals(".obscura", vault.names())
+        assertTrue("the trouble was real", drive.waits.size > 5)
+    }
+
+    @Test
+    fun `nothing is stored in a folder that was deleted on another device`() {
+        val vault = newVault(backend)
+        vault.write("first.txt", "first")
+        drive.named("Obscura").single().trashed = true
+        val before = drive.stored.size
+        failsWith<ManifestMissingException>("a deleted vault") { vault.write("second.txt", "second") }
+        assertEquals("nothing was made in it", before, drive.stored.size)
+        drive.named("Obscura").single().trashed = false
+        assertEquals("first", vault.text("first.txt"))
+    }
+
+    @Test
+    fun `two devices that make a folder at the same moment share it`() {
+        newVault(backend)
+        val web = reopen(drive.client())
+        val phone = reopen(drive.client())
+        var acted = false
+        drive.onRequest = { line ->
+            // The web is about to store its pointer. It has already seen that there is none.
+            if (!acted && line.startsWith("POST /upload")) {
+                acted = true
+                phone.write("Trip/phone.jpg", "phone")
+            }
+        }
+        web.write("Trip/web.jpg", "web")
+        assertEquals("both made a pointer", 2, drive.stored.values.count { it.name.endsWith(".obsd") })
+        assertEquals("phone.jpg | web.jpg", web.names("Trip"))
+        assertEquals("phone.jpg | web.jpg", phone.names("Trip"))
+    }
 }

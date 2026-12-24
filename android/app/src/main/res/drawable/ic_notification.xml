@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The padlock of the launcher icon in one color, which is all the status bar shows. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeColor="#FFFFFF"
+        android:fillColor="#00000000"
+        android:pathData="M8,10 L8,7.5 A4,4 0 0 1 16,7.5 L16,10" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M6,10 L18,10 A2,2 0 0 1 20,12 L20,19 A2,2 0 0 1 18,21 L6,21 A2,2 0 0 1 4,19 L4,12 A2,2 0 0 1 6,10 Z M12,12.6 A1.7,1.7 0 0 0 11.2,15.8 L10.8,18.4 L13.2,18.4 L12.8,15.8 A1.7,1.7 0 0 0 12,12.6 Z" />
+</vector>

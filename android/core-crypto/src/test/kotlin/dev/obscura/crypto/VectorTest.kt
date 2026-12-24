@@ -178,6 +178,29 @@ fun runVectors(vectorDir: File): Int {
         check("decrypt name: \"$name\"", name, ObscuraCrypto.decryptName(nameKey, dirId, case.getString("storedName")))
     }
 
+    // ── Free names ───────────────────────────────────────────────────────────
+    //
+    // The name a file gets when the one it wants is taken. The phone and the browser meet in the same folder, so
+    // they have to agree on it.
+    println("\nfreename.json")
+    val freename = load(vectorDir, "freename.json").getJSONArray("cases")
+    for (i in 0 until freename.length()) {
+        val case = freename.getJSONObject(i)
+        val wanted = case.getString("wanted")
+        val taken = case.getJSONArray("taken").let { list -> List(list.length()) { list.getString(it) }.toMutableSet() }
+        check("free name: \"${wanted.take(24)}\" with ${taken.size} taken", case.getString("free"), ObscuraCrypto.freeName(wanted) { it in taken })
+
+        // The property behind the cases: never a taken name, never one the vault would refuse.
+        taken += wanted
+        checkTrue(
+            "twelve clashes in a row stay usable: \"${wanted.take(24)}\"",
+            (1..12).all {
+                val free = ObscuraCrypto.freeName(wanted) { name -> name in taken }
+                taken.add(free) && ObscuraCrypto.utf8(free).size <= ObscuraCrypto.maxNameBytes(false) && '\uFFFD' !in free
+            },
+        )
+    }
+
     // ── Directory hashing ────────────────────────────────────────────────────
     println("\ndirhash.json")
     val dirhash = load(vectorDir, "dirhash.json")
@@ -207,6 +230,7 @@ fun runVectors(vectorDir: File): Int {
     )
     checkTrue("wordlist has 2048 words", RecoveryPhrase.words.size == 2048)
     checkTrue("word count", RecoveryPhrase.WORD_COUNT == mnemonic.getInt("wordCount"))
+        checkTrue("no word is longer than the pages have room for", RecoveryPhrase.words.maxOf { it.length } == RecoveryPhrase.LONGEST_WORD)
     checkTrue("entropy size", RecoveryPhrase.ENTROPY_BYTES == mnemonic.getInt("entropyBytes"))
 
     val phraseCases = mnemonic.getJSONArray("cases")
@@ -259,57 +283,6 @@ fun runVectors(vectorDir: File): Int {
     return failed
 }
 
-/**
- * Open a vault another implementation wrote, on a real disk, and write into it.
- *
- * The vector fixtures are all produced by the TypeScript reference, so they can only ever prove this
- * implementation *reads* what the reference writes. This is the other direction, and it is run
- * against a folder the C# desktop implementation created — three implementations, one vault, no
- * fixture in between.
- */
-private fun runInterop(dir: File): Int {
-    println("\nlive interop — ${dir.absolutePath}")
-    val backend = FileSystemBackend(dir)
-    val vault = ObscuraVault.unlockWithPassword(backend, "correct horse battery staple")
-    if (vault == null) {
-        println("  FAIL  could not unlock the interop vault")
-        return 1
-    }
-    println("  PASS  unlocked ${vault.vaultId}")
-    println("  ..    Photos/2026: ${vault.list("Photos/2026").joinToString(", ") { it.name }}")
-    println("  ..    notes.txt: ${String(vault.readFile("notes.txt"), Charsets.UTF_8)}")
-    println("  ..    from TypeScript: ${String(vault.readFile("Photos/2026/from-typescript.txt"), Charsets.UTF_8)}")
-    vault.writeFile("Photos/2026/from-kotlin.txt", "round trip".toByteArray(Charsets.UTF_8))
-    println("  PASS  wrote Photos/2026/from-kotlin.txt")
-
-    // The sealed key backup written by the C# implementation. If this opens, the seal is one
-    // cross-implementation format rather than three that happen to share a filename — and a user
-    // who seals a backup on their desktop can actually restore it from their phone.
-    val sealedFile = File(dir, "sealed-key-backup.json")
-    if (sealedFile.exists()) {
-        val recovered = VaultExporter.openKeyBackup(sealedFile.readText(Charsets.UTF_8), passphrase = "seal me")
-        val manifest = VaultManifest.parse(recovered)
-        if (manifest.vaultId == vault.vaultId) {
-            println("  PASS  opened the C#-sealed key backup (${manifest.vaultId})")
-        } else {
-            println("  FAIL  sealed backup opened but names a different vault: ${manifest.vaultId}")
-            return 1
-        }
-
-        // And re-seal it here, so the C# side proves it can read a Kotlin-written seal too.
-        File(dir, "sealed-by-kotlin.json").writeText(
-            VaultExporter.sealedKeyBackup(
-                vault,
-                passphrase = "seal me",
-                profile = ObscuraVault.Argon2Profile(1024, 1, 1),
-            ),
-            Charsets.UTF_8,
-        )
-        println("  PASS  re-sealed as sealed-by-kotlin.json")
-    }
-    return 0
-}
-
 fun main(args: Array<String>) {
     if (args.size >= 2 && args[0] == "--interop") {
         kotlin.system.exitProcess(runInterop(File(args[1])))
@@ -319,7 +292,6 @@ fun main(args: Array<String>) {
     // mismatched vault layout still means an Android vault the web cannot open.
     val failures = runVectors(dir) +
         runVaultFixture(dir) +
-        runDriveBackendChecks() +
         runFileSystemBackendChecks() +
         runVaultExporterChecks()
     if (failures > 0) {

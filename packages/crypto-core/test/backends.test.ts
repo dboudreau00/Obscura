@@ -1,18 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { join, parse } from "node:path";
+import { after, describe, it, mock } from "node:test";
 
 import {
   GoogleDriveBackend,
   MemoryBackend,
+  NotFoundError,
+  SignInRequiredError,
+  StorageFullError,
+  StorageUnavailableError,
   Vault,
+  maxNameBytes,
   randomBytes,
   type StorageBackend,
 } from "../src/index.ts";
 import { LocalFsBackend } from "../src/node.ts";
-import { FakeDrive } from "./fake-drive.ts";
+import { FakeDrive, googleError } from "./fake-drive.ts";
 
 const FAST_ARGON2 = { m: 1024, t: 1, p: 1 };
 const cleanups: Array<() => Promise<void>> = [];
@@ -53,6 +58,14 @@ function conformanceSuite(name: string, create: () => Promise<StorageBackend>) {
       );
     });
 
+    it("gives what there is of a range that runs past the end, down to nothing", async () => {
+      const backend = await create();
+      const data = randomBytes(100);
+      await backend.put("short.obs", data);
+      assert.deepEqual(await backend.get("short.obs", { start: 90, end: 500 }), data.subarray(90));
+      assert.equal((await backend.get("short.obs", { start: 100, end: 500 })).length, 0);
+    });
+
     it("reports stat for present and absent objects", async () => {
       const backend = await create();
       await backend.put("s.obs", randomBytes(77));
@@ -71,6 +84,61 @@ function conformanceSuite(name: string, create: () => Promise<StorageBackend>) {
         listed.map((p) => p.split("/").pop()).sort(),
         ["a.obs", "b.obs"],
       );
+    });
+
+    it("lists the whole store from the top, at any depth", async () => {
+      // One folder deep was enough for browsing, so a backend that stopped there looked fine, and the
+      // integrity check that starts from here called a vault with lost files healthy.
+      const backend = await create();
+      const paths = ["d/AA/one/a.obs", "d/AA/one/b.obs", "d/BB/two/c.obs", "vault.obscura.json"];
+      for (const path of paths) await backend.put(path, randomBytes(10));
+      assert.deepEqual((await backend.list("")).sort(), paths);
+      assert.deepEqual((await backend.list("d/")).sort(), paths.slice(0, 3));
+      assert.deepEqual(await backend.list("d/ZZ/none/"), []);
+    });
+
+    it("lists sizes that match what is stored, where it lists them at all", async () => {
+      const backend = await create();
+      if (!backend.listObjects) return;
+      await backend.put("d/AA/one/a.obs", randomBytes(10));
+      await backend.put("d/AA/one/b.obs", randomBytes(2000));
+      const listed = await backend.listObjects("d/AA/one/");
+      assert.deepEqual(
+        listed.map(({ path, size }) => ({ path, size })).sort((a, b) => (a.path < b.path ? -1 : 1)),
+        [{ path: "d/AA/one/a.obs", size: 10 }, { path: "d/AA/one/b.obs", size: 2000 }],
+      );
+      for (const { modifiedAt } of listed) assert.ok(Math.abs(Date.now() - (modifiedAt as number)) < 60_000);
+    });
+
+    it("stores a stream whole or not at all, where it takes streams", async () => {
+      const backend = await create();
+      if (!backend.putStream) return;
+      const data = randomBytes(700_000);
+      const parts = function* (upTo = data.length) {
+        for (let at = 0; at < upTo; at += 100_000) yield data.subarray(at, Math.min(at + 100_000, upTo));
+      };
+      await backend.putStream("d/AA/one/s.obs", data.length, parts());
+      assert.deepEqual(await backend.get("d/AA/one/s.obs"), data);
+
+      const broken = async function* () {
+        yield* parts(300_000);
+        throw new Error("source failed");
+      };
+      const late = async function* () {
+        yield* parts();
+        throw new Error("failed after the last byte");
+      };
+      for (const [path, source, error] of [
+        ["d/AA/one/new.obs", broken(), /source failed/],
+        ["d/AA/one/new.obs", late(), /after the last byte/],
+        ["d/AA/one/s.obs", late(), /after the last byte/],
+        ["d/AA/one/s.obs", broken(), /source failed/],
+        ["d/AA/one/new.obs", parts(300_000), /bytes/],
+      ] as const) {
+        await assert.rejects(() => backend.putStream!(path, data.length, source), error);
+      }
+      assert.deepEqual(await backend.list(""), ["d/AA/one/s.obs"]);
+      assert.deepEqual(await backend.get("d/AA/one/s.obs"), data, "the old object is untouched");
     });
 
     it("deletes, and tolerates deleting what is not there", async () => {
@@ -133,6 +201,112 @@ describe("LocalFsBackend hardening", () => {
     await assert.rejects(() => backend.put("../escaped.obs", new Uint8Array([1])), /escapes/);
     await assert.rejects(() => backend.get("../../etc/passwd"), /escapes/);
   });
+
+  async function folder() {
+    const dir = await mkdtemp(join(tmpdir(), "obscura-fs-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    return { dir, backend: new LocalFsBackend(dir) };
+  }
+
+  it("works at the root of a drive", async () => {
+    // Only looks. A USB stick is the usual case, and every path on it used to count as an escape.
+    const root = new LocalFsBackend(parse(process.cwd()).root);
+    assert.equal(await root.stat("obscura-test-no-such-object.obs"), null);
+    await assert.rejects(() => root.get("obscura-test-no-such-object.obs"), NotFoundError);
+  });
+
+  it("says that the folder is gone, and does not bring it back", async () => {
+    const { dir, backend } = await folder();
+    const { vault } = await Vault.create(backend, "pw", { argon2: FAST_ARGON2 });
+    await vault.writeFile("a.txt", randomBytes(5));
+    await rm(dir, { recursive: true });
+    for (const [name, call] of [
+      ["put", () => backend.put("d/AA/x.obs", randomBytes(1))],
+      ["get", () => backend.get("vault.obscura.json")],
+      ["stat", () => backend.stat("vault.obscura.json")],
+      ["list", () => backend.list("")],
+      ["delete", () => backend.delete("d/AA/x.obs")],
+      ["move", () => backend.move("a", "b")],
+      ["inspect", () => Vault.inspect(backend)],
+      ["create", () => Vault.create(backend, "pw", { argon2: FAST_ARGON2 })],
+      ["vault list", () => vault.list("")],
+      ["vault write", () => vault.writeFile("b.txt", randomBytes(5))],
+    ] as Array<[string, () => Promise<unknown>]>) {
+      await assert.rejects(call, StorageUnavailableError, name);
+    }
+    await assert.rejects(() => readdir(dir), { code: "ENOENT" });
+  });
+
+  it("does not answer 'absent' for something it could not look at", async () => {
+    const { dir } = await folder();
+    // A path with a NUL cannot be looked up at all, which stands in for any failure that is not "missing".
+    await assert.rejects(() => new LocalFsBackend(dir).stat("bad\0name.obs"), (error: unknown) => !(error instanceof NotFoundError));
+  });
+
+  it("flushes the bytes to disk before the rename makes them visible", async () => {
+    const { dir, backend } = await folder();
+    const probe = await open(join(dir, "probe"), "w");
+    const handles = Object.getPrototypeOf(probe) as { sync: () => Promise<void> };
+    await probe.close();
+    const visibleAtSync: string[][] = [];
+    const original = handles.sync;
+    const spy = mock.method(handles, "sync", async function (this: unknown) {
+      visibleAtSync.push((await readdir(dir)).filter((name) => name.endsWith(".obs")));
+      return original.call(this);
+    });
+    try {
+      await backend.put("a.obs", randomBytes(10));
+    } finally {
+      spy.mock.restore();
+    }
+    assert.deepEqual(visibleAtSync, [[]], "one flush, while the object was not there yet");
+    assert.ok(await backend.stat("a.obs"));
+  });
+
+  it("stores the longest name the format allows", async () => {
+    const { dir, backend } = await folder();
+    const { vault } = await Vault.create(backend, "pw", { argon2: FAST_ARGON2 });
+    const name = "n".repeat(maxNameBytes("file"));
+    await vault.writeFile(name, randomBytes(5));
+    assert.deepEqual((await vault.list("")).map((entry) => entry.name), [name]);
+    assert.ok(dir);
+  });
+
+  it("does not list what an interrupted write left behind, in any implementation's spelling", async () => {
+    const { dir, backend } = await folder();
+    await mkdir(join(dir, "d", "AA"), { recursive: true });
+    for (const name of [".tmp-abc.tmp", "xyz.obs.tmp"]) await writeFile(join(dir, "d", "AA", name), "half");
+    await backend.put("d/AA/whole.obs", randomBytes(3));
+    assert.deepEqual(await backend.list(""), ["d/AA/whole.obs"]);
+    assert.deepEqual((await readdir(join(dir, "d", "AA"))).sort(), [".tmp-abc.tmp", "whole.obs", "xyz.obs.tmp"]);
+  });
+
+  it("leaves nothing behind when a write fails", async () => {
+    const { dir, backend } = await folder();
+    await mkdir(join(dir, "taken.obs")); // a folder in the way makes the final rename fail
+    await writeFile(join(dir, "taken.obs", "inside"), "x");
+    await assert.rejects(() => backend.put("taken.obs", randomBytes(3)));
+    assert.deepEqual(await readdir(dir), ["taken.obs"]);
+  });
+
+  it("survives many writes to one object at the same moment", async () => {
+    const { dir, backend } = await folder();
+    await Promise.all(Array.from({ length: 40 }, (_, i) => backend.put("same.obs", new Uint8Array(1000).fill(i))));
+    const stored = await backend.get("same.obs");
+    assert.equal(stored.length, 1000);
+    assert.ok(stored.every((byte) => byte === stored[0]), "bytes of two writes mixed");
+    assert.deepEqual(await readdir(dir), ["same.obs"]);
+  });
+
+  it("opens a vault someone moved to another folder", async () => {
+    const { dir, backend } = await folder();
+    const { vault } = await Vault.create(backend, "pw", { argon2: FAST_ARGON2 });
+    await vault.writeFile("Trip/a.txt", new TextEncoder().encode("a"));
+    await rename(dir, `${dir}-moved`);
+    cleanups.push(() => rm(`${dir}-moved`, { recursive: true, force: true }));
+    const moved = await Vault.unlockWithPassword(new LocalFsBackend(`${dir}-moved`), "pw");
+    assert.deepEqual((await moved.list("Trip")).map((entry) => entry.name), ["a.txt"]);
+  });
 });
 
 describe("GoogleDriveBackend specifics", () => {
@@ -189,20 +363,14 @@ describe("GoogleDriveBackend specifics", () => {
     assert.equal(before, after, "overwrite must preserve identity, not recreate the file");
   });
 
-  it("exposes revisions and refuses to delete the head", async () => {
+  it("drops earlier versions of an object and never the current one", async () => {
     const { drive, backend } = makeBackend();
-    await backend.put("rev.obs", new Uint8Array([1]));
-    const fileId = [...drive.files.values()].find((f) => f.name === "rev.obs")?.id as string;
-    await backend.updateContent(fileId, new Uint8Array([2]));
-
-    const revisions = await backend.listRevisions(fileId);
-    assert.equal(revisions.length, 2);
-    assert.equal(revisions[1]?.isHead, true);
-
-    await backend.deleteRevision(fileId, revisions[0]!.id);
-    assert.equal((await backend.listRevisions(fileId)).length, 1);
-    // The head holds the current ciphertext and must never be removable.
-    await assert.rejects(() => backend.deleteRevision(fileId, revisions[1]!.id), /revision delete failed/);
+    for (const byte of [1, 2, 3]) await backend.put("rev.obs", new Uint8Array([byte]));
+    const [file] = drive.named("rev.obs");
+    assert.equal(file?.revisions.length, 3);
+    assert.equal(await backend.dropHistory("rev.obs"), 0);
+    assert.equal(file?.revisions.length, 1);
+    assert.deepEqual(await backend.get("rev.obs"), new Uint8Array([3]));
   });
 
   it("surfaces a quota error distinctly from a scope error", async () => {
@@ -211,12 +379,15 @@ describe("GoogleDriveBackend specifics", () => {
       getAccessToken: async () => "t",
       fetchImpl: async (url, init) => {
         if ((init?.method ?? "GET") === "POST" && url.includes("upload")) {
-          return new Response("storageQuotaExceeded", { status: 403 });
+          return googleError(403, "storageQuotaExceeded");
         }
         return drive.fetch(url, init);
       },
     });
-    await assert.rejects(() => backend.put("q.obs", randomBytes(10)), /quota exceeded/i);
+    await assert.rejects(
+      () => backend.put("q.obs", randomBytes(10)),
+      (error: unknown) => error instanceof StorageFullError && /full/.test(error.message),
+    );
   });
 
   it("reports an expired token clearly", async () => {
@@ -224,6 +395,6 @@ describe("GoogleDriveBackend specifics", () => {
       getAccessToken: async () => "expired",
       fetchImpl: async () => new Response("", { status: 401 }),
     });
-    await assert.rejects(() => backend.put("x.obs", new Uint8Array([1])), /re-authorise/);
+    await assert.rejects(() => backend.put("x.obs", new Uint8Array([1])), SignInRequiredError);
   });
 });

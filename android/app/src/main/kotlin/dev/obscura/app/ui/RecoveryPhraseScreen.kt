@@ -9,337 +9,219 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.obscura.app.vault.VaultRepository.NewPhrase
 import dev.obscura.crypto.RecoveryPhrase
 
 /**
- * The recovery phrase: shown once, confirmed once, then gone.
+ * The recovery phrase: shown, asked for, and gone.
  *
- * This screen is the highest-risk surface in the product. Everywhere else a mistake costs a retry;
- * here it costs the vault, permanently, with no support ticket behind it. So the flow is
- * deliberately slower than it needs to be:
+ * Everywhere else a mistake costs a retry. Here it costs the vault, with no support ticket behind it, so the way
+ * through is slower than it needs to be:
  *
- * - the words start **covered**. A screen share, a shoulder, or the screenshot someone takes "to
- *   save it for later" are the realistic threats, and a phrase visible by default has already lost
- *   to all three. (FLAG_SECURE blocks the screenshot, which is exactly why the user must be told to
- *   write it down instead of assuming they can capture it.)
- * - the user is **quizzed on three positions** before continuing. Not ceremony — it is the only
- *   evidence available that the phrase left the screen. A checkbox saying "I saved it" is a checkbox.
- * - the check value gives them a way to verify a transcription later without the app.
+ * - The words start covered. A shoulder and a shared screen are the realistic threats.
+ * - Three of them are asked for. A box to tick that says "I saved it" is a box to tick.
+ * - A check value lets someone make sure of a copy later on.
  *
- * The escape hatch matters too: the same 32 bytes are also available as the short base32 code, for
- * people who would rather paste one string into a password manager than write out 24 words.
- * Refusing that would just push them to photograph the phrase, which is worse.
+ * Copying is allowed. Refusing it would only make people take a photo of the page with another phone.
  */
 @Composable
 fun RecoveryPhraseScreen(
-    phrase: String,
-    code: String,
-    rotated: Boolean = false,
-    onDone: () -> Unit,
+    phrase: NewPhrase,
     onNotify: (String) -> Unit,
+    onDone: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Only for a phrase that replaces another one. */
+    onKeepOld: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val words = remember(phrase) { phrase.split(" ") }
-    val fingerprint = remember(phrase) {
-        runCatching { RecoveryPhrase.fingerprint(RecoveryPhrase.decode(phrase)) }.getOrDefault("")
+    val words = remember(phrase) { phrase.words.split(" ") }
+    // Chosen once. Other ones after each try would let someone guess their way through without knowing a word.
+    val asked = remember(phrase) { RecoveryPhrase.confirmationPositions(3) }
+    var visible by remember(phrase) { mutableStateOf(false) }
+    var confirming by remember(phrase) { mutableStateOf(false) }
+    var answers by remember(phrase) { mutableStateOf(mapOf<Int, String>()) }
+    var checked by remember(phrase) { mutableStateOf(false) }
+    fun isRight(position: Int) = answers[position].orEmpty().trim().equals(words[position], ignoreCase = true)
+    fun check() {
+        checked = true
+        if (asked.all(::isRight)) onDone()
     }
-    // Fixed for the life of this screen: re-rolling on every keystroke would let someone retry
-    // their way past the quiz without ever knowing a word.
-    val quizPositions = remember { RecoveryPhrase.confirmationPositions(3) }
 
-    var revealed by remember { mutableStateOf(false) }
-    var confirming by remember { mutableStateOf(false) }
-    var showCode by remember { mutableStateOf(false) }
-    var answers by remember { mutableStateOf(mapOf<Int, String>()) }
-    var checked by remember { mutableStateOf(false) }
-
-    fun correct(index: Int) = answers[index].orEmpty().trim().lowercase() == words.getOrNull(index)
-    val allCorrect = quizPositions.all { correct(it) }
+    // The button is at the end of the words. The questions after it begin at the top, and on a small screen out of sight.
+    val scroll = rememberScrollState()
+    LaunchedEffect(confirming) { scroll.scrollTo(0) }
 
     Column(
-        modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .imePadding()
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier.fillMaxSize().verticalScroll(scroll).imePadding().padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            LockMark(state = LockState.Unlocked, size = 34.dp)
             Text(
-                if (rotated) "New recovery phrase" else "Your recovery phrase",
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.weight(1f),
+                if (phrase.replaces) "Your new recovery phrase" else "Your recovery phrase",
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.weight(1f).semantics { heading() },
             )
             InfoBubble(
-                title = "Why 24 words?",
+                title = "Why words",
                 label = "about the recovery phrase",
                 body = listOf(
-                    "The phrase carries 256 bits of randomness — the same secret as the short code, " +
-                        "written in a form you can copy onto paper without misreading it.",
-                    "Words fail loudly. A misspelling is not in the list, and a swapped pair fails the " +
-                        "built-in checksum. A mistyped character in a base32 code fails silently, on " +
-                        "the day you need it.",
-                    "It is the standard BIP-39 English wordlist, so any offline tool that handles seed " +
-                        "phrases can read it back. Obscura is not required to recover it.",
+                    "They carry the same 256 random bits as a key file, in a form that can be copied onto paper. A misspelt word is " +
+                        "not in the list, and two swapped ones fail a checksum, so mistakes show up when you type them.",
+                    "It is the standard BIP-39 list. Other tools can read it back too.",
                 ),
             )
         }
-
-        Muted(
-            if (rotated) {
-                "The previous phrase stopped working the moment this one appeared. Replace whatever " +
-                    "you wrote down before."
-            } else {
-                "Shown once. It is not stored anywhere and cannot be shown again."
-            },
+        // Not while three of them are asked for. By then they are not shown any more.
+        if (!confirming) Text(
+            "Write these 24 words down, in order. They open the vault if you forget the password, and they are shown only now." +
+                if (phrase.replaces) " The old phrase works until you have confirmed them." else "",
+            style = MaterialTheme.typography.bodyLarge, color = Words.quiet,
         )
 
-        AnimatedContent(
-            targetState = confirming,
-            transitionSpec = { (fadeIn(tween(220))).togetherWith(fadeOut(tween(160))) },
-            label = "phraseStage",
-        ) { isConfirming ->
-            if (!isConfirming) {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    if (!revealed) {
-                        ObscuraCard(accent = true) {
-                            Text("Ready when you are", style = MaterialTheme.typography.titleMedium)
-                            Muted(
-                                "Make sure nobody is looking at your screen. Obscura blocks " +
-                                    "screenshots, so you will need pen and paper — that is the point.",
-                            )
-                            Button(onClick = { revealed = true }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Reveal the phrase")
-                            }
-                        }
-                    } else {
+        AnimatedContent(confirming, transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) }, label = "stage") { quiz ->
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (quiz) {
+                    SectionTitle("Type three of them from your copy")
+                    asked.forEach { position ->
+                        WordField(
+                            answers[position].orEmpty(),
+                            { checked = false; answers = answers + (position to it) },
+                            "Word ${position + 1}",
+                            isWrong = checked && !isRight(position),
+                            isLast = position == asked.last(),
+                            onDone = ::check,
+                        )
+                    }
+                    if (checked && !asked.all(::isRight)) Problem("These are not the words you were shown. Check your copy, or look at the words again.")
+                    GoldButton("Done", ::check, Modifier.fillMaxWidth())
+                    SecondButton("Show the words again", { confirming = false }, Modifier.fillMaxWidth())
+                } else if (!visible) {
+                    ObscuraCard {
+                        Text("Make sure that nobody is looking at your screen.", style = MaterialTheme.typography.bodyLarge)
+                        GoldButton("Show the words", { visible = true }, Modifier.fillMaxWidth())
+                    }
+                } else {
+                    ObscuraCard {
                         PhraseGrid(words)
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    copyToClipboard(context, phrase)
-                                    onNotify("Copied. Clear your clipboard when you are done.")
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) { Text("Copy") }
-                            OutlinedButton(
-                                onClick = { showCode = !showCode },
-                                modifier = Modifier.weight(1f),
-                            ) { Text(if (showCode) "Hide short form" else "Short form") }
-                        }
-
-                        if (showCode) {
-                            ObscuraCard {
-                                Text(code, style = MaterialTheme.typography.bodyMedium.merge(MonoStyle))
-                                Muted("The same secret in base32. Either one opens the vault.")
-                            }
-                        }
-
-                        ObscuraCard(accent = true) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Text(
-                                    fingerprint,
-                                    style = MaterialTheme.typography.headlineSmall.merge(MonoStyle),
-                                    color = Gold.bright,
-                                )
-                                Text(
-                                    "check value",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
+                        // One below the other when they have no room side by side. The four characters stay together.
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                            Text("Check value", style = MaterialTheme.typography.bodyMedium)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(remember(phrase) { RecoveryPhrase.fingerprint(RecoveryPhrase.decode(phrase.words)) }, style = MonoStyle, color = Gold.bright, fontSize = 20.sp)
                                 InfoBubble(
                                     title = "What the check value is for",
                                     label = "about the check value",
                                     body = listOf(
-                                        "Two bytes of a hash of the phrase. Type the phrase back in later " +
-                                            "and Obscura shows the same four characters — so you can " +
-                                            "verify a transcription without unlocking anything.",
-                                        "It reveals nothing useful: 16 bits of a hash cannot be worked " +
-                                            "backwards into a 256-bit secret. Write it at the top of the " +
-                                            "page, not next to the words.",
+                                        "Type the phrase in later, and Obscura shows the same four characters if your copy is right. They give " +
+                                            "away nothing about the phrase.",
                                     ),
                                 )
                             }
-                        }
-
-                        Button(
-                            onClick = { confirming = true },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("I have written it down") }
-                    }
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(
-                        "Three of them, to check the words actually left the screen.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-
-                    quizPositions.forEach { position ->
-                        OutlinedTextField(
-                            value = answers[position].orEmpty(),
-                            onValueChange = {
-                                checked = false
-                                answers = answers + (position to it)
-                            },
-                            label = { Text("Word ${position + 1}") },
-                            singleLine = true,
-                            isError = checked && !correct(position),
-                            textStyle = MonoStyle.merge(MaterialTheme.typography.bodyLarge),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    if (checked) {
-                        Text(
-                            if (allCorrect) {
-                                "Matches."
-                            } else {
-                                "That is not what was on screen. Check your copy against the numbers."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (allCorrect) ObscuraStatus.good else MaterialTheme.colorScheme.error,
-                        )
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = { confirming = false },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Show it again") }
-
-                        if (checked && allCorrect) {
-                            Button(onClick = onDone, modifier = Modifier.weight(1f)) { Text("Done") }
-                        } else {
-                            Button(
-                                onClick = { checked = true },
-                                enabled = quizPositions.all { answers[it].orEmpty().isNotBlank() },
-                                modifier = Modifier.weight(1f),
-                            ) { Text("Check") }
+                            Spacer(Modifier.weight(1f))
+                            Link("Copy", {
+                                copy(context, phrase.words)
+                                onNotify("Copied. Clear the clipboard when you have pasted it, because other apps can read it.")
+                            }, color = Words.main)
                         }
                     }
-
-                    ObscuraCard(danger = true) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                "If you lose your password and this phrase, the files are gone.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            InfoBubble(
-                                title = "Why nobody can reset it",
-                                label = "about unrecoverable loss",
-                                body = listOf(
-                                    "Your files are encrypted with a key that exists only on your " +
-                                        "devices, wrapped under your password and this phrase. Nothing " +
-                                        "outside this phone ever sees a key.",
-                                    "That is the property you are here for. A reset button would mean " +
-                                        "somebody else could open your vault, and no wording on this " +
-                                        "screen would change that.",
-                                ),
-                            )
-                        }
-                    }
+                    GoldButton("I have written them down", { confirming = true }, Modifier.fillMaxWidth())
                 }
             }
         }
+        if (onKeepOld != null) Link("Not now", onKeepOld, Modifier.fillMaxWidth(), color = Words.quiet)
     }
 }
 
 /**
- * Twenty-four numbered chips in two columns.
+ * Twenty-four numbered words in two columns.
  *
- * Plain rows rather than a `LazyVerticalGrid`: this sits inside a vertically scrolling column, and a
- * lazy grid there either throws on unbounded height or needs a hard-coded one that goes wrong the
- * moment the font scale changes. Twenty-four items do not need laziness.
+ * Plain rows and not a lazy grid: inside a page that scrolls, a lazy one needs a fixed height, and that goes wrong as
+ * soon as someone uses a larger font.
  */
 @Composable
-private fun PhraseGrid(words: List<String>) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        words.chunked(2).forEachIndexed { rowIndex, pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                pair.forEachIndexed { columnIndex, word ->
-                    PhraseChip(rowIndex * 2 + columnIndex + 1, word, Modifier.weight(1f))
-                }
-                // Keeps the last row aligned when a phrase length is ever made odd.
-                if (pair.size == 1) Box(Modifier.weight(1f))
+private fun PhraseGrid(words: List<String>) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    // These are copied by hand, and nobody sees that a letter is missing. So the room is measured with the letters as
+    // large as they are set in the system, for as many of the widest letter as the longest word has. No word is wider.
+    val measurer = rememberTextMeasurer()
+    fun width(text: String, style: TextStyle) = measurer.measure(text, style, softWrap = false).size.width
+    fun widest(style: TextStyle) = maxOf(width("m".repeat(RecoveryPhrase.LONGEST_WORD), style), width("w".repeat(RecoveryPhrase.LONGEST_WORD), style))
+    val beside = with(LocalDensity.current) { maxOf(NUMBER.roundToPx(), width("24", NumberStyle)) + 2 * SIDE.roundToPx() + GAP.roundToPx() }
+    val gap = with(LocalDensity.current) { GAP.roundToPx() }
+    fun room(columns: Int) = (constraints.maxWidth - gap * (columns - 1)) / columns - beside - 1
+
+    val columns = if (room(2) >= widest(WordStyle)) 2 else 1
+    // In a window narrower than any phone the letters get smaller, until all of them have room in one line. Tried and not
+    // calculated: neither the system nor the typeface makes everything smaller by the same factor.
+    var style = WordStyle
+    while (widest(style) > room(columns) && style.fontSize > 2.sp) style = style.copy(fontSize = style.fontSize * 0.95f, letterSpacing = style.letterSpacing * 0.95f)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(GAP)) {
+        words.chunked(columns).forEachIndexed { row, line ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GAP)) {
+                line.forEachIndexed { column, word -> PhraseWord(row * columns + column + 1, word, style, Modifier.weight(1f)) }
             }
         }
     }
 }
 
+private val WordStyle = MonoStyle.copy(fontSize = 17.sp)
+private val NumberStyle = MonoStyle.copy(fontSize = 13.sp)
+private val NUMBER = 18.dp
+private val SIDE = 10.dp
+private val GAP = 8.dp
+
 @Composable
-private fun PhraseChip(number: Int, word: String, modifier: Modifier = Modifier) {
+private fun PhraseWord(number: Int, word: String, style: TextStyle, modifier: Modifier) {
     Row(
         modifier
-            .border(1.dp, Ink.line, MaterialTheme.shapes.extraSmall)
-            .background(Ink.n950, MaterialTheme.shapes.extraSmall)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
+            .background(Color(0xFF0A0A10), MaterialTheme.shapes.extraSmall)
+            .heightIn(min = 44.dp)
+            .padding(horizontal = SIDE),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(GAP),
     ) {
-        Text(
-            "$number",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.End,
-            fontSize = 11.sp,
-            modifier = Modifier.width(18.dp),
-        )
-        Text(
-            word,
-            style = MaterialTheme.typography.bodyMedium.merge(MonoStyle),
-            color = Gold.bright,
-        )
+        Text("$number", style = NumberStyle, color = Words.quiet, textAlign = TextAlign.End, modifier = Modifier.widthIn(min = NUMBER))
+        // Without a limit on lines, which would cut off what has no room.
+        Text(word, style = style, color = Gold.bright)
     }
 }
 
-private fun copyToClipboard(context: Context, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    // Marked sensitive so Android 13+ suppresses the clipboard preview toast, which would otherwise
-    // render the first words of the phrase on screen for anyone standing nearby.
-    val clip = ClipData.newPlainText("Obscura recovery phrase", text).apply {
-        description.extras = android.os.PersistableBundle().apply {
-            putBoolean("android.content.extra.IS_SENSITIVE", true)
-        }
-    }
-    clipboard.setPrimaryClip(clip)
+private fun copy(context: Context, text: String) {
+    val clip = ClipData.newPlainText("Obscura recovery phrase", text)
+    // Android 13 and later show what was copied. This tells them not to.
+    clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
 }

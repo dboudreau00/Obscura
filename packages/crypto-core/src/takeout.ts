@@ -24,15 +24,16 @@
 
 import { sha256 } from "@noble/hashes/sha2.js";
 import { fromUtf8, toHex, utf8 } from "./encoding.ts";
-import { ObscuraError } from "./errors.ts";
-import type { Vault } from "./vault.ts";
+import { FormatError, IntegrityError, stopsTheBatch } from "./errors.ts";
+import type { ByteStream } from "./types.ts";
+import { INTERNAL_DIR, type Vault } from "./vault.ts";
 import { ZipReader, type ByteSource, type ZipEntry } from "./zip.ts";
 
 /** Where imported media lands inside the vault. */
 export const TAKEOUT_ROOT = "Photos";
 /** Vault-internal bookkeeping. Leading dot keeps it out of the way in a file browser. */
-export const TAKEOUT_STATE_DIR = ".obscura/takeout";
-export const MEDIA_INDEX_DIR = ".obscura/index";
+export const TAKEOUT_STATE_DIR = `${INTERNAL_DIR}/takeout`;
+export const MEDIA_INDEX_DIR = `${INTERNAL_DIR}/index`;
 
 const MEDIA_EXTENSIONS = new Set([
   "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "tif", "tiff", "bmp", "raw",
@@ -111,6 +112,8 @@ export interface ImportSummary {
   failures: { entry: string; reason: string }[];
   /** Media items whose sidecar could not be located at all. */
   withoutMetadata: number;
+  /** True when the run was stopped before the end of the archive. */
+  stopped: boolean;
 }
 
 // ── sidecar name matching ───────────────────────────────────────────────────────────────────────
@@ -390,9 +393,12 @@ export function serializeCheckpoint(checkpoint: TakeoutCheckpoint): string {
 }
 
 export function parseCheckpoint(json: string): TakeoutCheckpoint {
+  return checkpointFrom(parseObject(json));
+}
+
+function checkpointFrom(root: Record<string, unknown> | null): TakeoutCheckpoint {
   // A corrupt checkpoint must not block an import. Worst case the user re-uploads; the content-hash
   // check still prevents duplicates from landing in the vault.
-  const root = parseObject(json);
   if (!root) return emptyCheckpoint();
   return {
     hashes: new Set(Array.isArray(root.hashes) ? (root.hashes as string[]) : []),
@@ -403,12 +409,23 @@ export function parseCheckpoint(json: string): TakeoutCheckpoint {
 // ── import driver ───────────────────────────────────────────────────────────────────────────────
 
 export interface ImportOptions {
-  /** Refuse entries above this size rather than exhausting memory. Default 4 GiB. */
+  /** Refuse entries above this size. No limit by default: long videos are streamed, not held in memory. */
   maxItemBytes?: number;
   /** Flush the checkpoint and index every N items. Default 25. */
   flushEvery?: number;
   onProgress?: (progress: ImportProgress) => void;
   onSkip?: (entry: string, reason: SkipReason) => void;
+  /** Stop between items. Everything imported so far is kept and a later run carries on from there. */
+  signal?: { aborted: boolean };
+}
+
+/** Items up to this size are held in memory for a moment. Larger ones are read twice instead. */
+const HOLD_BYTES = 16 * 1024 * 1024;
+
+async function hashOf(source: ByteStream): Promise<string> {
+  const hash = sha256.create();
+  for await (const part of source) hash.update(part);
+  return toHex(hash.digest());
 }
 
 /** Vault path for an item: `Photos/YYYY/MM/name`, or `Photos/undated/name`. */
@@ -427,6 +444,9 @@ export function vaultPathFor(fileName: string, metadata: TakeoutMetadata, fallba
  * Ordering that matters: an item is recorded in the checkpoint only *after* `writeFile` resolves.
  * Recording first would mean an interrupted upload is remembered as done, and the photo is silently
  * missing from the vault forever — the failure mode nobody checks for.
+ *
+ * One bad item is counted and skipped. A vault that was locked, or storage that is gone, ends the run with
+ * that error instead: every later item would fail for the same reason, and none of them would be at fault.
  */
 export async function importArchive(
   vault: Vault,
@@ -436,7 +456,7 @@ export async function importArchive(
   index: ImportedItem[],
   options: ImportOptions = {},
 ): Promise<ImportSummary> {
-  const maxItemBytes = options.maxItemBytes ?? 4 * 1024 * 1024 * 1024;
+  const maxItemBytes = options.maxItemBytes ?? Number.POSITIVE_INFINITY;
   const flushEvery = options.flushEvery ?? 25;
 
   const zip = await ZipReader.open(source);
@@ -447,6 +467,7 @@ export async function importArchive(
     failed: 0,
     failures: [],
     withoutMetadata: 0,
+    stopped: false,
   };
 
   const albumTitles = new Map<string, string>();
@@ -469,6 +490,10 @@ export async function importArchive(
   let sinceFlush = 0;
 
   for (const entry of media) {
+    if (options.signal?.aborted) {
+      summary.stopped = true;
+      break;
+    }
     processed++;
     const entryKey = entryKeyFor(archiveName, entry.name);
 
@@ -498,8 +523,9 @@ export async function importArchive(
     }
 
     try {
-      const bytes = await zip.readEntry(entry, { maxBytes: maxItemBytes });
-      const hash = toHex(sha256(bytes));
+      const size = entry.uncompressedSize;
+      const bytes = size <= HOLD_BYTES ? await zip.readEntry(entry) : null;
+      const hash = await hashOf(bytes ? [bytes] : zip.streamEntry(entry));
       const album = albumOf(entry.name, albumTitles);
 
       // Album folders repeat the same bytes. Record the membership, skip the upload.
@@ -517,14 +543,19 @@ export async function importArchive(
       if (!sidecar) summary.withoutMetadata++;
 
       const fileName = metadata.title && !metadata.title.includes("/") ? metadata.title : baseNameOf(entry.name);
-      const vaultPath = await uniquePath(vault, vaultPathFor(fileName, metadata, entry.modifiedAt));
-
-      await vault.writeFile(vaultPath, bytes);
+      const wanted = vaultPathFor(fileName, metadata, entry.modifiedAt);
+      // Progress is saved every few items, so a run that was cut off has stored more than it remembers. The
+      // file is already there then, and storing it again would leave the photo in the vault twice.
+      const vaultPath = (await holdsSameFile(vault, wanted, size, hash))
+        ? wanted
+        : bytes
+          ? await vault.writeFile(wanted, bytes, "rename")
+          : await vault.writeStream(wanted, size, zip.streamEntry(entry), "rename");
 
       const record: ImportedItem = {
         vaultPath,
         archivePath: entry.name,
-        size: bytes.length,
+        size,
         sha256: hash,
         metadata,
         albums: album ? [album] : [],
@@ -541,6 +572,7 @@ export async function importArchive(
         sinceFlush = 0;
       }
     } catch (error) {
+      if (stopsTheBatch(error)) throw error;
       // One corrupt or unreadable item must not abort a multi-hour import. It is counted, named,
       // and left out of the checkpoint so a later run retries it.
       summary.failed++;
@@ -556,17 +588,22 @@ export async function importArchive(
   return summary;
 }
 
-/** Avoid clobbering an existing vault file when two archives hold different photos of one name. */
-async function uniquePath(vault: Vault, path: string): Promise<string> {
-  if (!(await vault.exists(path))) return path;
-  const dot = path.lastIndexOf(".");
-  const stem = dot < 0 ? path : path.slice(0, dot);
-  const ext = dot < 0 ? "" : path.slice(dot);
-  for (let n = 2; n < 1000; n++) {
-    const candidate = `${stem} (${n})${ext}`;
-    if (!(await vault.exists(candidate))) return candidate;
+/** Whether the vault already has exactly this file at this path. Reads it only when the size matches. */
+async function holdsSameFile(vault: Vault, path: string, size: number, hash: string): Promise<boolean> {
+  if (!(await vault.exists(path))) return false;
+  try {
+    if ((await vault.sizeOf(path)) !== size) return false;
+    const stored = sha256.create();
+    await vault.readStream(path, (part) => void stored.update(part));
+    return toHex(stored.digest()) === hash;
+  } catch (error) {
+    if (isDamaged(error)) return false; // the one that is there is broken, so this copy is wanted
+    throw error;
   }
-  throw new ObscuraError(`could not find a free name for ${path}`);
+}
+
+function isDamaged(error: unknown): boolean {
+  return error instanceof IntegrityError || error instanceof FormatError;
 }
 
 export const CHECKPOINT_PATH = `${TAKEOUT_STATE_DIR}/checkpoint.json`;
@@ -584,25 +621,36 @@ export async function saveState(
   checkpoint: TakeoutCheckpoint,
   index: ImportedItem[],
 ): Promise<void> {
-  await vault.writeFile(CHECKPOINT_PATH, utf8(serializeCheckpoint(checkpoint)));
-  await vault.writeFile(INDEX_PATH, utf8(JSON.stringify({ version: 1, items: index })));
+  // Replaced on purpose: these two files are state, not something a person stored.
+  await vault.writeFile(CHECKPOINT_PATH, utf8(serializeCheckpoint(checkpoint)), "replace");
+  await vault.writeFile(INDEX_PATH, utf8(JSON.stringify({ version: 1, items: index })), "replace");
+}
+
+/**
+ * Read one state file: null when there is none, and null when it is damaged, after moving it aside.
+ *
+ * Any other failure is passed on. A read that failed used to count as "no state yet", and the next save then
+ * replaced the index of a whole library with an empty one. A damaged index is kept too, because the places
+ * and people in it come from sidecar files that may be long gone.
+ */
+async function readState(vault: Vault, path: string): Promise<Record<string, unknown> | null> {
+  if (!(await vault.exists(path))) return null;
+  let bytes: Uint8Array = new Uint8Array(0);
+  try {
+    bytes = await vault.readFile(path);
+  } catch (error) {
+    if (!isDamaged(error)) throw error;
+  }
+  const state = parseObject(new TextDecoder().decode(bytes));
+  if (state) return state;
+  await vault.moveFile(path, path.replace(/\.json$/, ".damaged.json"), "rename");
+  return null;
 }
 
 export async function loadState(
   vault: Vault,
 ): Promise<{ checkpoint: TakeoutCheckpoint; index: ImportedItem[] }> {
-  const checkpoint = (await vault.exists(CHECKPOINT_PATH))
-    ? parseCheckpoint(fromUtf8(await vault.readFile(CHECKPOINT_PATH)))
-    : emptyCheckpoint();
-
-  let index: ImportedItem[] = [];
-  if (await vault.exists(INDEX_PATH)) {
-    try {
-      const parsed = JSON.parse(fromUtf8(await vault.readFile(INDEX_PATH))) as { items?: unknown };
-      if (Array.isArray(parsed.items)) index = parsed.items as ImportedItem[];
-    } catch {
-      // Same reasoning as the checkpoint: rebuildable state must never block the vault.
-    }
-  }
-  return { checkpoint, index };
+  const checkpoint = checkpointFrom(await readState(vault, CHECKPOINT_PATH));
+  const items = (await readState(vault, INDEX_PATH))?.items;
+  return { checkpoint, index: Array.isArray(items) ? (items as ImportedItem[]) : [] };
 }

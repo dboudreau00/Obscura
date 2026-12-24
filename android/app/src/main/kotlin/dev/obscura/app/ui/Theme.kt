@@ -1,6 +1,5 @@
 package dev.obscura.app.ui
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -36,110 +35,91 @@ object Gold {
     val shadow = Color(0xFF6B4D13)
     /** For fills behind gold text — 12% of the accent over the surface. */
     val veil = Color(0x1FE3B23C)
+
+    /** What is written on gold. */
+    val ink = Color(0xFF1A1102)
 }
 
 object Ink {
     val n950 = Color(0xFF07070A)
-    val n900 = Color(0xFF0B0B0F)
     val n850 = Color(0xFF101016)
     val n800 = Color(0xFF15151D)
     val n750 = Color(0xFF1B1B25)
+    val n700 = Color(0xFF22222D)
     val line = Color(0xFF2A2A36)
+    /** The rim of a panel. */
+    val rim = Color(0xFF32323E)
+    /** The rim of what can be touched or filled in. */
+    val edge = Color(0xFF41414E)
+    /** Where something is filled in. */
+    val sunken = Color(0xFF09090E)
+}
+
+object Words {
+    val main = Color(0xFFF4EFE4)
+    /** 9:1 on a panel. There is no fainter one: what is worth writing is worth being read. */
+    val quiet = Color(0xFFBBB5A9)
+    val danger = Color(0xFFFF9297)
 }
 
 private val ObscuraColors = darkColorScheme(
-    primary = Gold.primary,
-    onPrimary = Color(0xFF1A1305),
+    primary = Gold.bright,
+    onPrimary = Gold.ink,
     primaryContainer = Color(0xFF2A2110),
     onPrimaryContainer = Gold.pale,
     secondary = Gold.deep,
-    onSecondary = Color(0xFF1A1305),
+    onSecondary = Gold.ink,
     secondaryContainer = Color(0xFF241D0E),
     onSecondaryContainer = Gold.bright,
-    tertiary = Color(0xFF86C98D),
-    onTertiary = Color(0xFF07070A),
+    tertiary = Gold.bright,
+    onTertiary = Gold.ink,
     background = Ink.n950,
-    onBackground = Color(0xFFF4EFE4),
+    onBackground = Words.main,
     surface = Ink.n800,
-    onSurface = Color(0xFFF4EFE4),
+    onSurface = Words.main,
     surfaceVariant = Ink.n750,
-    onSurfaceVariant = Color(0xFFB6AE9C),
-    surfaceContainer = Ink.n850,
+    onSurfaceVariant = Words.quiet,
+    surfaceContainer = Ink.n750,
     surfaceContainerHigh = Ink.n750,
-    outline = Ink.line,
-    outlineVariant = Color(0xFF1E1E28),
-    error = Color(0xFFE56B73),
-    onError = Color(0xFF07070A),
+    outline = Ink.edge,
+    outlineVariant = Ink.line,
+    error = Words.danger,
+    onError = Ink.n950,
     errorContainer = Color(0xFF3A1F27),
     onErrorContainer = Color(0xFFFFD9DF),
-    scrim = Color(0xCC000000),
-    // Snackbars use the *inverse* roles, and Material's dark defaults make those light — so every
-    // message came up as a white slab across the bottom of a black-and-gold app. Found by looking
-    // at a screenshot; nothing about it fails a build.
-    inverseSurface = Ink.n750,
-    inverseOnSurface = Color(0xFFF4EFE4),
-    inversePrimary = Gold.primary,
+    scrim = Color(0xB8000000),
 )
 
-/** Status colours used by the backup screen. Not part of the Material scheme, so named here. */
-object ObscuraStatus {
-    val good = Color(0xFF86C98D)
-    val warn = Color(0xFFE0A54A)
-    val bad = Color(0xFFE56B73)
-    val muted = Color(0xFFB6AE9C)
-}
-
-/**
- * Typography.
- *
- * A serif display face for the wordmark and section titles, sans for everything else. The serif is
- * doing one job: it is the difference between "an app that stores files" and "a thing that holds
- * something valuable", and it costs nothing because it is a system family on every Android build.
- */
+/** The faces of the system: serif for names and titles, its own for controls, and one of equal widths for what is copied. No font is shipped. */
 private val ObscuraType = Typography().let { base ->
+    fun serif(size: Int, line: Int, spacing: Double = 0.0) =
+        TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, fontSize = size.sp, lineHeight = line.sp, letterSpacing = spacing.sp)
     base.copy(
-        displaySmall = base.displaySmall.copy(
-            fontFamily = FontFamily.Serif,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 6.sp,
-        ),
-        headlineMedium = base.headlineMedium.copy(
-            fontFamily = FontFamily.Serif,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 1.sp,
-        ),
-        headlineSmall = base.headlineSmall.copy(
-            fontFamily = FontFamily.Serif,
-            fontWeight = FontWeight.Medium,
-        ),
-        titleMedium = base.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-        labelLarge = base.labelLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp),
-        labelSmall = base.labelSmall.copy(letterSpacing = 1.2.sp),
+        // The name of a page, of a part of it, and of a file.
+        headlineMedium = serif(32, 38, -0.6),
+        headlineSmall = serif(24, 30, -0.4),
+        titleLarge = serif(22, 28, -0.3),
+        titleMedium = serif(17, 23),
+        bodyLarge = base.bodyLarge.copy(fontSize = 16.sp, lineHeight = 23.sp, letterSpacing = 0.sp),
+        bodyMedium = base.bodyMedium.copy(fontSize = 15.sp, lineHeight = 22.sp, letterSpacing = 0.sp),
+        bodySmall = base.bodySmall.copy(fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.sp),
+        labelLarge = base.labelLarge.copy(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+        labelMedium = base.labelMedium.copy(fontSize = 13.sp, lineHeight = 17.sp, letterSpacing = 0.sp),
     )
 }
 
-/** Monospace, for anything the user might have to transcribe: phrases, codes, check values. */
-val MonoStyle = TextStyle(fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
+/** One width for every letter, for anything someone has to copy: phrases, codes, check values. */
+val MonoStyle = TextStyle(fontFamily = FontFamily.Monospace, letterSpacing = 0.5.sp)
 
 private val ObscuraShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(30.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(14.dp),
+    extraLarge = RoundedCornerShape(26.dp),
 )
 
 @Composable
 fun ObscuraTheme(content: @Composable () -> Unit) {
-    // `isSystemInDarkTheme` is read but deliberately not acted on — see the note above. Referencing
-    // it here keeps the decision visible to the next person rather than looking like an oversight.
-    @Suppress("UNUSED_VARIABLE")
-    val systemDark = isSystemInDarkTheme()
-
-    MaterialTheme(
-        colorScheme = ObscuraColors,
-        typography = ObscuraType,
-        shapes = ObscuraShapes,
-        content = content,
-    )
+    MaterialTheme(colorScheme = ObscuraColors, typography = ObscuraType, shapes = ObscuraShapes, content = content)
 }

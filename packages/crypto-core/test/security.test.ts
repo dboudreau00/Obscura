@@ -81,7 +81,7 @@ describe("names that cannot round-trip are refused, not silently hidden", () => 
     // a second person with the password, running a client that does not bound what it writes.
     assert.throws(
       () => encryptName(vault.masterKey, "", "../../etc/passwd"),
-      (error: unknown) => error instanceof FormatError && /illegal name/.test((error as Error).message),
+      (error: unknown) => error instanceof FormatError && /cannot be used as a name/.test((error as Error).message),
     );
     assert.throws(() => encryptName(vault.masterKey, "", "with\u0000nul"), FormatError);
   });

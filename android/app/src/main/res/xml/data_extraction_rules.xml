@@ -2,9 +2,8 @@
 <!--
   Obscura opts out of cloud backup and device transfer entirely.
 
-  The local index, the Keystore-wrapped device key, and cached thumbnails must never leave the
-  device through Google's backup pipeline — that would reintroduce exactly the plaintext exposure
-  the vault exists to prevent.
+  Neither the vault nor the list of backed up photos leaves the device through Google's backup
+  pipeline. Where the vault goes is decided by the person who has the password.
 -->
 <data-extraction-rules>
     <cloud-backup>

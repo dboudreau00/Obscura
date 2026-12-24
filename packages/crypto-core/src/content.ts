@@ -31,6 +31,7 @@ import {
   MAGIC,
   NONCE_SEED_LEN,
   SUBKEY_LEN,
+  type ByteStream,
   type ContentHeader,
 } from "./types.ts";
 
@@ -54,7 +55,7 @@ export function chunkCountFor(plaintextSize: number, chunkSize: number): number 
   if (count > MAX_CHUNK_COUNT) {
     throw new FormatError(
       `a ${plaintextSize}-byte file in ${chunkSize}-byte chunks needs ${count} chunks, over the ` +
-        `${MAX_CHUNK_COUNT} the nonce counter can address — use a larger chunk size`,
+        `${MAX_CHUNK_COUNT} the nonce counter can address; use a larger chunk size`,
     );
   }
   return count;
@@ -132,6 +133,10 @@ export function parseHeader(encKey: Uint8Array, vaultId: string, bytes: Uint8Arr
 
   const version = readUint16BE(bytes, 8);
   if (version !== 1) throw new FormatError(`unsupported format version ${version}`);
+  // The flags are not covered by the header's authentication, so a set bit is either damage or a feature
+  // this version does not know. Ignoring it would make the field useless to whoever needs it next.
+  const flags = readUint16BE(bytes, 10);
+  if (flags !== FLAGS) throw new FormatError(`unsupported format flags 0x${flags.toString(16)}`);
 
   const headerNonce = bytes.slice(12, 12 + GCM_NONCE_LEN);
   const hdrCipher = bytes.slice(24, HEADER_LEN);
@@ -140,7 +145,7 @@ export function parseHeader(encKey: Uint8Array, vaultId: string, bytes: Uint8Arr
   try {
     payload = gcm(encKey, headerNonce, headerAad(vaultId)).decrypt(hdrCipher);
   } catch {
-    throw new IntegrityError("file header failed authentication — wrong key, wrong vault, or tampered");
+    throw new IntegrityError("the file is damaged or belongs to another vault");
   }
 
   // payload layout: fileKey[0..32) nonceSeed[32..40) plaintextSize[40..48) chunkSize[48..52)
@@ -158,10 +163,18 @@ export function parseHeader(encKey: Uint8Array, vaultId: string, bytes: Uint8Arr
   };
 }
 
-export function encryptChunk(header: ContentHeader, index: number, plaintext: Uint8Array): Uint8Array {
+function assertChunkIndex(header: ContentHeader, index: number): void {
   if (index < 0 || index >= header.chunkCount) {
     throw new FormatError(`chunk index ${index} out of range (0..${header.chunkCount - 1})`);
   }
+}
+
+function damagedChunk(header: ContentHeader, index: number): IntegrityError {
+  return new IntegrityError(`the file is damaged: part ${index + 1} of ${header.chunkCount} failed its check`);
+}
+
+export function encryptChunk(header: ContentHeader, index: number, plaintext: Uint8Array): Uint8Array {
+  assertChunkIndex(header, index);
   return gcm(
     header.fileKey,
     chunkNonce(header.nonceSeed, index),
@@ -170,9 +183,7 @@ export function encryptChunk(header: ContentHeader, index: number, plaintext: Ui
 }
 
 export function decryptChunk(header: ContentHeader, index: number, ciphertext: Uint8Array): Uint8Array {
-  if (index < 0 || index >= header.chunkCount) {
-    throw new FormatError(`chunk index ${index} out of range (0..${header.chunkCount - 1})`);
-  }
+  assertChunkIndex(header, index);
   try {
     return gcm(
       header.fileKey,
@@ -182,11 +193,14 @@ export function decryptChunk(header: ContentHeader, index: number, ciphertext: U
   } catch {
     // Binding index and chunkCount into the AAD means reordering, truncation, extension, and
     // cross-file transplantation all land here rather than silently producing wrong plaintext.
-    throw new IntegrityError(`chunk ${index} failed authentication`);
+    throw damagedChunk(header, index);
   }
 }
 
-/** One-shot encryption. For anything large, prefer {@link encryptStream}. */
+/**
+ * One-shot encryption in one go, without a promise. The vault itself uses {@link sealContent}, which gives the
+ * same bytes many times faster; this one is what the vectors and small tools build on.
+ */
 export function encryptContent(
   encKey: Uint8Array,
   vaultId: string,
@@ -221,49 +235,203 @@ export function decryptContent(encKey: Uint8Array, vaultId: string, ciphertext: 
   return concat(...parts);
 }
 
-/** Streaming encryptor for large media. Feed arbitrary-sized buffers; emits whole chunks. */
-export function encryptStream(
+// ── streaming ─────────────────────────────────────────────────────────────────
+
+/**
+ * How much of a file is worked on at once: enough to keep several cores busy, and all the memory that a file
+ * of any size takes.
+ */
+const WINDOW_BYTES = 4 * 1024 * 1024;
+
+function chunksPerWindow(chunkSize: number): number {
+  return Math.max(1, Math.floor(WINDOW_BYTES / chunkSize));
+}
+
+/**
+ * AES-256-GCM for the chunks of one file, through WebCrypto where there is one.
+ *
+ * The browser's own AES is about forty times faster than one written in JavaScript, and this is where all the
+ * bytes go. It only exists on HTTPS and localhost, so the JavaScript one stays as the fallback. Both give the
+ * same bytes; `content.test.ts` holds each of them to the shared vectors.
+ */
+async function chunkCipher(
+  header: ContentHeader,
+  use: "encrypt" | "decrypt",
+): Promise<(index: number, data: Uint8Array) => Promise<Uint8Array>> {
+  const subtle = globalThis.crypto?.subtle as SubtleCrypto | undefined;
+  if (!subtle) {
+    return async (index, data) =>
+      use === "encrypt" ? encryptChunk(header, index, data) : decryptChunk(header, index, data);
+  }
+  // WebCrypto takes any Uint8Array. The type asks for proof that the buffer is not shared, and a copy made to
+  // satisfy it would cost as much as the encryption.
+  const bytes = (data: Uint8Array) => data as Uint8Array<ArrayBuffer>;
+  const key = await subtle.importKey("raw", bytes(header.fileKey), "AES-GCM", false, [use]);
+  return async (index, data) => {
+    assertChunkIndex(header, index);
+    const algorithm = {
+      name: "AES-GCM",
+      iv: bytes(chunkNonce(header.nonceSeed, index)),
+      additionalData: bytes(chunkAad(header.headerTag, index, header.chunkCount)),
+      tagLength: GCM_TAG_LEN * 8,
+    };
+    try {
+      return new Uint8Array(await subtle[use](algorithm, key, bytes(data)));
+    } catch (error) {
+      if (use === "decrypt" && (error as Error).name === "OperationError") throw damagedChunk(header, index);
+      throw error;
+    }
+  };
+}
+
+/**
+ * Encrypt a source of known length: the header first, then sealed chunks in order.
+ *
+ * Throws when the source ends early or runs long, which can only show at the end. Whoever stores the result
+ * must not make it visible before this has finished.
+ */
+export async function* sealStream(
   encKey: Uint8Array,
   vaultId: string,
   plaintextSize: number,
+  source: ByteStream,
   chunkSize = DEFAULT_CHUNK_SIZE,
-): { header: Uint8Array; update(data: Uint8Array): Uint8Array[]; finish(): Uint8Array[] } {
+): AsyncGenerator<Uint8Array, void, undefined> {
   const { bytes, header } = buildHeader(encKey, vaultId, plaintextSize, chunkSize);
-  let buffer: Uint8Array = new Uint8Array(0);
+  yield bytes;
+  yield* sealChunks(header, source);
+}
+
+/** The chunks of {@link sealStream} under a given header. */
+export async function* sealChunks(
+  header: ContentHeader,
+  source: ByteStream,
+): AsyncGenerator<Uint8Array, void, undefined> {
+  const { chunkSize, plaintextSize } = header;
+  const seal = await chunkCipher(header, "encrypt");
+  const window = new Uint8Array(Math.min(plaintextSize, chunksPerWindow(chunkSize) * chunkSize));
+  let filled = 0;
+  let received = 0;
   let index = 0;
-  let consumed = 0;
 
-  const flushFull = (): Uint8Array[] => {
-    const out: Uint8Array[] = [];
-    while (buffer.length >= chunkSize && index < header.chunkCount) {
-      out.push(encryptChunk(header, index++, buffer.subarray(0, chunkSize)));
-      // slice() rather than subarray(): keeps the buffer backed by its own ArrayBuffer, so the
-      // consumed prefix is actually released instead of pinning the whole stream in memory.
-      buffer = buffer.slice(chunkSize);
+  const flush = (): Promise<Uint8Array[]> => {
+    const work: Promise<Uint8Array>[] = [];
+    for (let at = 0; at < filled; at += chunkSize) {
+      work.push(seal(index++, window.subarray(at, Math.min(at + chunkSize, filled))));
     }
-    return out;
+    filled = 0;
+    return Promise.all(work);
   };
 
-  return {
-    header: bytes,
-    update(data: Uint8Array): Uint8Array[] {
-      consumed += data.length;
-      if (consumed > plaintextSize) {
-        throw new FormatError(`stream produced more than the declared ${plaintextSize} bytes`);
-      }
-      buffer = concat(buffer, data);
-      return flushFull();
-    },
-    finish(): Uint8Array[] {
-      if (consumed !== plaintextSize) {
-        throw new FormatError(`stream produced ${consumed} bytes, declared ${plaintextSize}`);
-      }
-      const out = flushFull();
-      if (index < header.chunkCount) out.push(encryptChunk(header, index++, buffer));
-      if (index !== header.chunkCount) throw new FormatError("chunk count mismatch at stream end");
-      return out;
-    },
-  };
+  for await (const piece of source) {
+    received += piece.length;
+    if (received > plaintextSize) {
+      throw new FormatError(`the file is longer than the ${plaintextSize} bytes it was said to have`);
+    }
+    for (let at = 0; at < piece.length; ) {
+      const take = Math.min(piece.length - at, window.length - filled);
+      window.set(piece.subarray(at, at + take), filled);
+      filled += take;
+      at += take;
+      if (filled === window.length) yield* await flush();
+    }
+  }
+  if (received !== plaintextSize) {
+    throw new FormatError(`the file ended after ${received} of ${plaintextSize} bytes`);
+  }
+  if (plaintextSize === 0) yield await seal(0, window); // an empty file is one empty, authenticated chunk
+  else if (filled > 0) yield* await flush();
+}
+
+/**
+ * Decrypt an object piece by piece. `fetch` gives an inclusive byte range of the stored object, and less than
+ * that where the object ends.
+ *
+ * Every piece is authenticated before it is handed out, and its place in the file with it. That the file is
+ * complete is only known at the end, so a receiver keeps nothing it was given when this throws.
+ */
+export async function* openStream(
+  encKey: Uint8Array,
+  vaultId: string,
+  fetch: (start: number, end: number) => Promise<Uint8Array>,
+): AsyncGenerator<Uint8Array, void, undefined> {
+  // One request for the header and the first chunks: most files need no second one.
+  let bytes = await fetch(0, HEADER_LEN + WINDOW_BYTES);
+  const header = parseHeader(encKey, vaultId, bytes);
+  bytes = bytes.subarray(HEADER_LEN);
+
+  const open = await chunkCipher(header, "decrypt");
+  const step = header.chunkSize + GCM_TAG_LEN;
+  const total = ciphertextSizeOf(header.plaintextSize, header.chunkSize);
+  let index = 0;
+  for (;;) {
+    const offset = HEADER_LEN + index * step;
+    if (offset + bytes.length > total) {
+      throw new IntegrityError(`the file is damaged: more than the ${total} bytes that belong to it are stored`);
+    }
+    const last = offset + bytes.length === total;
+    const count = last ? header.chunkCount - index : Math.floor(bytes.length / step);
+    const work: Promise<Uint8Array>[] = [];
+    for (let i = 0; i < count; i++) {
+      work.push(open(index + i, bytes.subarray(i * step, Math.min((i + 1) * step, bytes.length))));
+    }
+    yield* await Promise.all(work);
+    index += count;
+    if (index === header.chunkCount) return;
+
+    // Up to one byte past the end, so that something appended to the object shows.
+    const start = HEADER_LEN + index * step;
+    const wanted = Math.min(chunksPerWindow(header.chunkSize) * step, total - start + 1);
+    bytes = await fetch(start, start + wanted - 1);
+    if (bytes.length < Math.min(wanted, total - start)) {
+      throw new IntegrityError(`the file is damaged: it was cut short at ${start + bytes.length} of ${total} bytes`);
+    }
+  }
+}
+
+/** {@link encryptContent} without blocking, and much faster. */
+export async function sealContent(
+  encKey: Uint8Array,
+  vaultId: string,
+  plaintext: Uint8Array,
+  chunkSize = DEFAULT_CHUNK_SIZE,
+): Promise<Uint8Array> {
+  const out = new Uint8Array(ciphertextSizeOf(plaintext.length, chunkSize));
+  let at = 0;
+  for await (const part of sealStream(encKey, vaultId, plaintext.length, [plaintext], chunkSize)) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+/** {@link decryptContent} without blocking, and much faster. */
+export async function openContent(
+  encKey: Uint8Array,
+  vaultId: string,
+  ciphertext: Uint8Array,
+): Promise<Uint8Array> {
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  const range = async (start: number, end: number) => ciphertext.subarray(start, end + 1);
+  for await (const part of openStream(encKey, vaultId, range)) {
+    parts.push(part);
+    size += part.length;
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+/** Read a `Blob` or `File` piece by piece. Slices rather than `stream()`, which not every browser can iterate. */
+export async function* blobStream(blob: Blob): AsyncGenerator<Uint8Array, void, undefined> {
+  for (let at = 0; at < blob.size; at += WINDOW_BYTES) {
+    yield new Uint8Array(await blob.slice(at, at + WINDOW_BYTES).arrayBuffer());
+  }
 }
 
 /**
@@ -272,6 +440,9 @@ export function encryptStream(
  * This is what makes seeking work: to play from 2 minutes into a video, ask the backend for exactly
  * the covering ciphertext bytes rather than downloading the file. `skip` is how many plaintext bytes
  * to discard from the front of the decrypted result to land on the requested offset.
+ *
+ * A range that starts at or past the end of the file is empty: `end` is one before `start` and there is no
+ * chunk to read. The other two implementations answer the same way.
  */
 export function contentRange(
   plaintextStart: number,
@@ -279,6 +450,9 @@ export function contentRange(
   header: Pick<ContentHeader, "chunkSize" | "plaintextSize" | "chunkCount">,
 ): { start: number; end: number; firstChunk: number; lastChunk: number; skip: number } {
   if (plaintextStart < 0 || plaintextLength < 0) throw new FormatError("negative range");
+  if (plaintextLength === 0 || plaintextStart >= header.plaintextSize) {
+    return { start: HEADER_LEN, end: HEADER_LEN - 1, firstChunk: 0, lastChunk: -1, skip: 0 };
+  }
   const clampedEnd = Math.min(plaintextStart + plaintextLength, header.plaintextSize);
   const firstChunk = Math.floor(plaintextStart / header.chunkSize);
   const lastChunk = Math.min(
