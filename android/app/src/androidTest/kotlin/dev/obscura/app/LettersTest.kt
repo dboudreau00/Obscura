@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -21,11 +22,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.obscura.app.ui.BarItem
+import dev.obscura.app.ui.Gold
 import dev.obscura.app.ui.ObscuraTheme
 import dev.obscura.app.ui.PhraseCheck
 import dev.obscura.app.ui.PhraseField
 import dev.obscura.app.ui.RecoveryPhraseScreen
+import dev.obscura.app.ui.Section
 import dev.obscura.app.ui.WordField
+import dev.obscura.app.ui.bar
 import dev.obscura.app.vault.VaultRepository.NewPhrase
 import dev.obscura.crypto.RecoveryPhrase
 import org.junit.After
@@ -137,6 +142,16 @@ class LettersTest {
         for (phone in listOf(Phone(220, 2f, false), Phone(220, 2f, true), Phone(170, 2f, false), Phone(170, 2f, true))) {
             val page = phone.drawTheWords()
             words.forEach { page.assertWhole(it, phone) }
+        }
+    }
+
+    /** Its words cannot go on in a next line, and there are four of them side by side. */
+    @Test
+    fun theMenuHasRoomForItsWords() {
+        val labels = Section.entries.map { it.label }
+        for (phone in phones) {
+            val page = phone.draw { Row(Modifier.fillMaxWidth().bar().padding(horizontal = 8.dp)) { Section.entries.forEach { BarItem(it.icon, it.label, Gold.bright, isCurrent = true) } } }
+            labels.forEach { page.assertWhole(it, phone) }
         }
     }
 
