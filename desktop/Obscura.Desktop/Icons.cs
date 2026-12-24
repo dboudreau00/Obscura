@@ -26,4 +26,6 @@ internal static class Icons
     public static readonly Geometry Close = Of("M6 6l12 12 M6 18L18 6");
     public static readonly Geometry Open = Of("M5 19L19 5 M6 5h13v13");
     public static readonly Geometry Edit = Of("M4 16L17 3l4 4L8 20l-5 1z M14 6l4 4");
+    public static readonly Geometry Restore = Of("M4 5v6h6 M4.5 11a8 8 0 1 1 1.5 6");
+    public static readonly Geometry Warning = Of("M12 3L2 20h20z M12 10v4.5 M12 17.2h.1");
 }

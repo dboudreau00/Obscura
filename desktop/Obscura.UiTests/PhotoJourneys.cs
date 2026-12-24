@@ -50,6 +50,37 @@ internal static partial class Journeys
         return [0xFF, 0xD8, .. exif, .. plain.AsSpan(2)];
     }
 
+    /// <summary>A valid picture without anything on it, one bit for a pixel, which makes it small however large it is.</summary>
+    private static byte[] Blank(int width, int height)
+    {
+        static byte[] Part(string name, byte[] content)
+        {
+            byte[] body = [.. Encoding.ASCII.GetBytes(name), .. content];
+            var sum = uint.MaxValue;
+            foreach (var next in body)
+            {
+                sum ^= next;
+                for (var bit = 0; bit < 8; bit++) sum = (sum & 1) != 0 ? sum >> 1 ^ 0xEDB88320 : sum >> 1;
+            }
+            var part = new byte[body.Length + 8];
+            BinaryPrimitives.WriteInt32BigEndian(part, content.Length);
+            body.CopyTo(part, 4);
+            BinaryPrimitives.WriteUInt32BigEndian(part.AsSpan(4 + body.Length), ~sum);
+            return part;
+        }
+        var head = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(head, width);
+        BinaryPrimitives.WriteInt32BigEndian(head.AsSpan(4), height);
+        head[8] = 1;
+        using var packed = new MemoryStream();
+        using (var pack = new System.IO.Compression.ZLibStream(packed, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+        {
+            var line = new byte[1 + (width + 7) / 8];
+            for (var y = 0; y < height; y++) pack.Write(line);
+        }
+        return [0x89, .. "PNG\r\n"u8, 0x1A, 0x0A, .. Part("IHDR", head), .. Part("IDAT", packed.ToArray()), .. Part("IEND", [])];
+    }
+
     /// <summary>The colors of the four corners, as they are seen: top left, top right, bottom left, bottom right.</summary>
     private static string CornersOf(Bitmap bitmap)
     {
@@ -83,7 +114,8 @@ internal static partial class Journeys
         await app.Start();
         await app.Unlock();
         await app.Until(() => app.Latest is not null, "the strip of photos");
-        Expect("the newest first, and no video", "scan.png | snow.jpg | lake.jpg", app.Latest);
+        // As many as fit, which are all three unless the window is narrow.
+        Expect("the newest first, and no video", "scan.png | snow.jpg | lake.jpg"[..app.Latest!.Length], app.Latest);
         Expect("with everything further down", "Camera Roll 2 files | Films 1 file | Papers 3 files", app.Counts);
         await app.Pictures();
         await app.Shot("40-latest");
@@ -98,6 +130,12 @@ internal static partial class Journeys
             $"[{thisMonth}] | scan.png | holiday.mp4 | [January 2026] | snow.jpg | [July 2025] | lake.jpg", app.Rows);
         await app.Pictures();
         await app.Shot("41-photos");
+        await app.Select("snow.jpg");
+        foreach (var (key, name) in new[] { (Key.Left, "holiday.mp4"), (Key.Left, "scan.png"), (Key.Left, "scan.png"), (Key.Down, "snow.jpg"), (Key.Right, "lake.jpg"), (Key.Right, "lake.jpg"), (Key.Up, "snow.jpg"), (Key.Home, "scan.png"), (Key.End, "lake.jpg") })
+        {
+            await app.Press(key);
+            Expect($"{key}, past the headings", name, app.Chosen);
+        }
         await app.Click("Documents");
         Expect("neither photos nor videos, newest first", "note.txt | 2025.pdf | Lease.pdf", app.Rows);
         ExpectText("and where each of them is", "Papers/Tax", app.Screen);
@@ -148,6 +186,16 @@ internal static partial class Journeys
         app.Clock += TimeSpan.FromSeconds(61);
         await app.Click("Files");
         await app.Until(() => app.Latest == "other.jpg | scan.png", "the photo of the other device");
+
+        // One folder is damaged. That is no reason to have no photos at all.
+        var films = Directory.EnumerateFiles(app.VaultFolder, vault.List().First(entry => entry.Name == "Films").StoredName, SearchOption.AllDirectories).Single();
+        var bytes = File.ReadAllBytes(films);
+        bytes[^1] ^= 1;
+        File.WriteAllBytes(films, bytes);
+        app.Clock += TimeSpan.FromSeconds(61);
+        await app.Click("Photos");
+        Expect("the others are there", $"[{thisMonth}] | other.jpg | scan.png", app.Rows);
+        Expect("without a word", "", app.Notice);
     }
 
     // ── choosing ─────────────────────────────────────────────────────────────
@@ -171,10 +219,10 @@ internal static partial class Journeys
         Expect("taken out again", false, app.Chosen.Contains("a.txt"));
         await app.Select("c.txt");
         Expect("one line, and nothing else", "c.txt", app.Chosen);
-        await app.SelectPhoto("1.jpg");
-        Expect("one photo, and nothing else", "1.jpg", app.Chosen);
+        await app.SelectPhoto("3.jpg");
+        Expect("one photo, and nothing else", "3.jpg", app.Chosen);
         await app.Select("a.txt", add: true);
-        Expect("Ctrl adds across the lists", true, app.Chosen is "1.jpg | a.txt" or "a.txt | 1.jpg");
+        Expect("Ctrl adds across the lists", true, app.Chosen is "3.jpg | a.txt" or "a.txt | 3.jpg");
         await app.Select("b.txt");
         Expect("and is over when it is up again", "b.txt", app.Chosen);
         await app.Mark("b.txt");
@@ -191,6 +239,18 @@ internal static partial class Journeys
         await app.Type("Name", "new.txt");
         await app.Press(Key.Enter);
         Expect("renamed", "Folder/ | a.txt | b.txt | new.txt", app.Rows);
+        await app.Press(Key.Up);
+        Expect("the arrows", "b.txt", app.Chosen);
+        await app.Press(Key.Up, RawInputModifiers.Shift);
+        Expect("with Shift", "a.txt | b.txt", app.Chosen);
+        await app.Press(Key.Enter);
+        Expect("Enter needs to know which", "Folder/ | a.txt | b.txt | new.txt", app.Rows);
+        await app.Press(Key.A, RawInputModifiers.Control);
+        Expect("all that is in the folder, and none of the strip", "Folder/ | a.txt | b.txt | new.txt", app.Chosen);
+        await app.Mark("Folder");
+        await app.Mark("a.txt");
+        await app.Mark("b.txt");
+        Expect("one is left", "new.txt", app.Chosen);
         await app.Mark("a.txt");
         await app.Menu("b.txt", "Delete", byDots: true);
         Expect("the dots of a line that is not chosen mean this line", "Folder/ | a.txt | new.txt", app.Rows);
@@ -198,15 +258,10 @@ internal static partial class Journeys
         await app.MenuByKey("Delete");
         Expect("with the keyboard", "Folder/ | new.txt", app.Rows);
 
-        await app.Press(Key.Tab);
         await app.Select("new.txt");
-        await app.Press(Key.Up);
-        Expect("the arrows", "Folder/", app.Chosen);
-        await app.Press(Key.Down, RawInputModifiers.Shift);
-        Expect("with Shift", "Folder/ | new.txt", app.Chosen);
-        await app.Press(Key.Enter);
-        Expect("Enter needs to know which", "Folder/ | new.txt", app.Rows);
-        await app.Press(Key.Home);
+        await app.Press(Key.Tab, RawInputModifiers.Shift);
+        await app.Press(Key.Space);
+        Expect("from the files to the folders with one key", "Folder/", app.Chosen);
         await app.Press(Key.Enter);
         Expect("one is clear", "1.jpg | 2.jpg | 3.jpg | d.txt", app.Rows);
         await app.Press(Key.A, RawInputModifiers.Control);
@@ -317,6 +372,21 @@ internal static partial class Journeys
         vault.WriteFile("dot.webp", Convert.FromBase64String("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA"));
         Expect("a WebP", new PixelSize(1, 1), (await Make("dot.webp", tile))!.Bitmap.PixelSize);
 
+        // Small as a file, and four hundred megabytes for whoever decodes it.
+        vault.WriteFile("blank.png", Blank(1000, 800));
+        Expect("a blank one of a usual size can be decoded", new PixelSize(64, 64), (await Make("blank.png", tile))?.Bitmap.PixelSize);
+        vault.WriteFile("100 megapixels.png", Blank(10_001, 10_000));
+        Expect("a picture that is really so large", null, await Make("100 megapixels.png", tile));
+        try
+        {
+            source.Show(RowFor(vault, "100 megapixels.png"), tile, default);
+            throw new Failed("it was shown");
+        }
+        catch (ObscuraException error)
+        {
+            ExpectText("whoever wants to see it is told", "too large to show here", error.Message);
+        }
+
         // Nothing of this is an error, and nothing of it is tried twice.
         byte[] huge = [.. Png(4, 4)];
         BinaryPrimitives.WriteInt32BigEndian(huge.AsSpan(16), 60_000);
@@ -419,11 +489,12 @@ internal static partial class Journeys
         await app.Start();
         await app.Unlock();
         await app.Until(() => app.Latest is not null, "the strip");
-        await app.SelectPhoto("secret 1.jpg");
+        await app.SelectPhoto("secret 3.jpg");
+        var tiles = app.Latest!.Split(" | ").Length;
         ExpectText("chosen", "Save a copy", string.Join('|', app.Buttons));
         await app.Click("Hide photos");
         await app.Until(() => app.Latest is not null, "the strip");
-        Expect("as many tiles, and nothing on them", "? | ? | ?", app.Latest);
+        Expect("as many tiles, and nothing on them", string.Join(" | ", Enumerable.Repeat("?", tiles)), app.Latest);
         Expect("no picture", 0, app.Tiles.Count);
         Expect("no name", false, app.Shows("secret"));
         Expect("nothing is chosen", false, app.Buttons.Contains("Save a copy"));

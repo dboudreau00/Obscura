@@ -4,11 +4,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
-using Avalonia.Interactivity;
 using Avalonia.Layout;
-using Avalonia.Media;
-using Avalonia.Threading;
-using Avalonia.VisualTree;
 using Obscura.Core;
 
 namespace Obscura.Desktop;
@@ -31,9 +27,6 @@ public partial class MainWindow
 
     private string _folder = "";
     private TextBox? _search;
-
-    /// <summary>The lists of the page. What is chosen in any of them is what the actions are for.</summary>
-    private readonly List<ListBox> _lists = [];
 
     /// <summary>Show the same page once more, after something has changed, and choose the file at this path if it is there.</summary>
     private Func<string?, Task> _again = _ => Task.CompletedTask;
@@ -61,13 +54,7 @@ public partial class MainWindow
             .OrderBy(entry => !entry.IsDirectory).ThenBy(entry => entry.Name, ByName)
             .Select(entry => new Row(entry, Join(folder, entry.Name)))
             .ToList();
-        var list = ShowRows(rows, folder, found: null, listing.Unreadable);
-        SetStatus(Summary(rows));
-        if (select is not null && rows.FindIndex(row => row.Path == select) is >= 0 and var index)
-        {
-            list.SelectedIndex = index;
-            list.ScrollIntoView(index);
-        }
+        ShowRows(rows, Summary(rows), folder, found: null, listing.Unreadable, select);
         // The files are on the screen. Now the photos, and how many files are in each folder.
         ReadIndexQuietly();
     }
@@ -78,16 +65,15 @@ public partial class MainWindow
         var parts = new List<string>();
         if (folders > 0) parts.Add(Ui.Count(folders, "folder"));
         if (rows.Count > folders) parts.Add($"{Ui.Count(rows.Count - folders, "file")}, {Ui.Size(rows.Sum(row => row.Entry.Size ?? 0))}");
-        return parts.Count == 0 ? "Empty folder" : string.Join(", ", parts);
+        return string.Join(", ", parts);
     }
 
-    /// <summary>Lay the screen out around some rows: a folder's, or what a search found.</summary>
-    private ListBox ShowRows(List<Row> rows, string folder, string? found, IReadOnlyList<string> unreadable)
+    /// <summary>Lay the page out around some rows: a folder's, or what a search found.</summary>
+    private void ShowRows(List<Row> rows, string summary, string folder, string? found, IReadOnlyList<string> unreadable, string? select = null, string missed = "")
     {
-        _lists.Clear();
         var searching = found is not null;
-        _search = new TextBox { PlaceholderText = "Search the whole vault", Text = found, Width = 240, HorizontalAlignment = HorizontalAlignment.Right };
-        AutomationProperties.SetName(_search, "Search");
+        _search = new TextBox { PlaceholderText = "Search the whole vault", Text = found, Width = 248, InnerLeftContent = new Panel { Margin = new Thickness(12, 0, 0, 0), Children = { Ui.Icon(Icons.Search, 18) } } };
+        AutomationProperties.SetName(_search, "Search the whole vault");
         _search.OnEnter(() => Search(_search.Text ?? ""));
         _search.KeyDown += (_, e) =>
         {
@@ -96,15 +82,15 @@ public partial class MainWindow
             ShowFiles(_folder);
         };
 
-        var where = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var where = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
         if (searching)
         {
-            where.Children.Add(Ui.Button("Back to the folder", () => ShowFiles(_folder), "ghost"));
+            where.Children.Add(Ui.Button("Back to the folder", () => ShowFiles(_folder), "link", Icons.Back));
         }
-        else
+        else if (folder.Length > 0)
         {
             // Every step of the path is a way back up.
-            var steps = folder.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var steps = folder.Split('/');
             for (var i = -1; i < steps.Length; i++)
             {
                 var target = string.Join('/', steps[..(i + 1)]);
@@ -112,57 +98,46 @@ public partial class MainWindow
                 where.Children.Add(Ui.Button(i < 0 ? "Vault" : steps[i], () => ShowFiles(target), i == steps.Length - 1 ? "crumb current" : "crumb"));
             }
         }
-
         if (unreadable.Count > 0)
         {
             // Named as they are on the disk, because that is where someone has to look for them.
             var names = string.Join('\n', unreadable.Take(5)) + (unreadable.Count > 5 ? $"\nand {unreadable.Count - 5} more" : "");
             var text = $"{Ui.Count(unreadable.Count, "item")} could not be read";
-            where.Children.Add(new TextBlock { Text = text, Foreground = new SolidColorBrush(Palette.Bad), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 8, 0) });
+            where.Children.Add(new TextBlock { Text = text, Classes = { "problem" }, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(where.Children.Count > 0 ? 18 : 0, 0, 8, 0) });
             where.Children.Add(Ui.Info(text,
                 "The names of these files do not decrypt. Most often a sync service made them, as a copy of a file that changed on two devices. Nothing was deleted.",
                 names));
         }
+        var tools = new Ends(where, Ui.Row(
+            Ui.Button("Add a folder", AddFolder, "second", Icons.Folder),
+            Ui.Button("New folder", NewFolder, "second", Icons.Add),
+            Ui.Button("Add files", AddFiles, icon: Icons.In))) { Margin = new Thickness(0, 0, 0, 12) };
 
-        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        top.Children.Add(new ScrollViewer { Content = where, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
-        Grid.SetColumn(_search, 1);
-        top.Children.Add(_search);
-
-        var list = RowList(rows, searching);
-        _lists.Add(list);
-        Control body = rows.Count == 0 ? Empty(searching ? "Nothing with that name" : "This folder is empty", searching ? "" : "Drop files or folders here") : list;
-
-        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto") };
-        layout.Children.Add(top);
-        top.Margin = new Thickness(0, 0, 0, 14);
-        if (!searching && folder.Length == 0)
+        BeginLists(ChosenRows);
+        var above = new List<Control> { tools };
+        if (!searching && folder.Length == 0) above.Add(LatestPhotos());
+        var lists = new SideBySide { VerticalAlignment = VerticalAlignment.Top };
+        void AddCard(string? title, List<Row> part)
         {
-            var latest = LatestPhotos();
-            latest.Margin = new Thickness(0, 0, 0, 14);
-            Grid.SetRow(latest, 1);
-            layout.Children.Add(latest);
+            if (part.Count > 0) lists.Children.Add(ListCard(title, RowList(title ?? "Files", part, searching, select)));
         }
-        var card = new Border { Classes = { "panel", "list" }, Child = body };
-        Grid.SetRow(card, 2);
-        layout.Children.Add(card);
-        var bottom = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 14, Margin = new Thickness(0, 14, 0, 0) };
-        bottom.Children.Add(Ui.Row(Ui.Button("Add files", AddFiles), Ui.Button("Add a folder", AddFolder, "ghost"), Ui.Button("New folder", NewFolder, "ghost")));
-        var actions = ActionBar();
-        Grid.SetColumn(actions, 1);
-        bottom.Children.Add(actions);
-        Grid.SetRow(bottom, 3);
-        layout.Children.Add(bottom);
-        Show(layout, Tab.Files);
-        if (rows.Count > 0) FocusList(list);
-        return list;
+        if (searching)
+        {
+            AddCard(null, rows);
+        }
+        else
+        {
+            AddCard("Folders", rows.FindAll(row => row.Entry.IsDirectory));
+            AddCard("Files", rows.FindAll(row => !row.Entry.IsDirectory));
+        }
+        if (rows.Count == 0) lists.Children.Add(Empty(searching ? "Nothing with that name" : "This folder is empty", searching ? missed : "Drop files or folders here"));
+        // "Empty folder" over "This folder is empty" would say it twice.
+        if (rows.Count > 0) above.Add(ActionBar(summary));
+        ShowLists(Tab.Files, searching ? $"?{found}" : folder, Ui.Head(searching ? "Search" : folder.Length == 0 ? VaultName : folder[(folder.LastIndexOf('/') + 1)..], _search),
+            above, lists, width => SideBySide.LeastHeight(width, lists.Children.Count));
     }
 
-    /// <summary>The list cannot take the cursor, only a line of it can.</summary>
-    private void FocusList(ListBox list) => list.Loaded += (_, _) =>
-        FocusFirst(list.ContainerFromIndex(list.SelectedIndex >= 0 ? list.SelectedIndex : list.Items.ToList().FindIndex(item => item is Row)) ?? list);
-
-    private ListBox RowList(IReadOnlyList<Row> rows, bool showFolder)
+    private ListBox RowList(string name, IReadOnlyList<Row> rows, bool showFolder, string? select = null)
     {
         var list = new ListBox
         {
@@ -170,102 +145,10 @@ public partial class MainWindow
             SelectionMode = SelectionMode.Multiple,
             ItemTemplate = new FuncDataTemplate<Row>((row, _) => row is null ? null : Line(row, showFolder)),
         };
-        AutomationProperties.SetName(list, "Files");
+        AutomationProperties.SetName(list, name);
         list.ContainerPrepared += (_, e) => AutomationProperties.SetName(e.Container, rows[e.Index].Entry is { IsDirectory: true } entry ? $"{entry.Name}, folder" : rows[e.Index].Entry.Name);
-        return list;
-    }
-
-    private static StackPanel Empty(string title, string detail) => new()
-    {
-        Spacing = 12,
-        VerticalAlignment = VerticalAlignment.Center,
-        HorizontalAlignment = HorizontalAlignment.Center,
-        Children =
-        {
-            new LockMark { State = LockState.Unlocked, Width = 56, Height = 58, HorizontalAlignment = HorizontalAlignment.Center },
-            new TextBlock { Text = title, Classes = { "title" }, HorizontalAlignment = HorizontalAlignment.Center },
-            new TextBlock { Text = detail, Classes = { "muted" }, HorizontalAlignment = HorizontalAlignment.Center, IsVisible = detail.Length > 0 },
-        },
-    };
-
-    /// <summary>The actions for what is chosen in the lists of the page. Call it when the lists are there.</summary>
-    private WrapPanel ActionBar()
-    {
-        var actions = Ui.Row();
-        actions.HorizontalAlignment = HorizontalAlignment.Right;
-        void Selected()
-        {
-            actions.Children.Clear();
-            foreach (var (text, act) in Actions(Selection())) actions.Children.Add(Ui.Button(text, act, "ghost"));
-        }
-        foreach (var list in _lists)
-        {
-            // Asked before the list chooses. When it tells that it has, the keys may be up again.
-            list.AddHandler(PointerPressedEvent, (_, e) => _choosingMore = AddsToSelection(e.KeyModifiers) || On<Tick>(e.Source), RoutingStrategies.Tunnel);
-            list.SelectionChanged += (_, _) =>
-            {
-                // Two lists on one page choose like one: a plain click in this one ends what was chosen in the other.
-                if (!_choosingMore && list.SelectedItems!.Count > 0)
-                {
-                    foreach (var other in _lists.Where(other => other != list && other.SelectedItems!.Count > 0)) other.SelectedItems!.Clear();
-                }
-                Selected();
-            };
-            list.DoubleTapped += (_, e) =>
-            {
-                if (!On<Button>(e.Source) && (e.Source as Visual)?.DataContext is Row row) Open(row);
-            };
-            // The right button has chosen the line under it by now, unless that was one of several already.
-            list.ContextRequested += (sender, e) =>
-            {
-                if (Selection().Count == 0 || (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true) is not { } line) return;
-                e.Handled = true;
-                Menu(Selection()).ShowAt(line, showAtPointer: e.TryGetPosition(line, out _));
-            };
-        }
-        Selected();
-        return actions;
-    }
-
-    private bool _choosingMore;
-
-    /// <summary>With one of these keys down, a click or an arrow adds to what is chosen instead of replacing it.</summary>
-    private static bool AddsToSelection(KeyModifiers keys) => (keys & (KeyModifiers.Control | KeyModifiers.Shift | KeyModifiers.Meta)) != 0;
-
-    private static bool On<T>(object? source) where T : class => (source as Visual)?.FindAncestorOfType<T>(includeSelf: true) is not null;
-
-    /// <summary>The same actions as a menu.</summary>
-    private MenuFlyout Menu(List<Row> chosen)
-    {
-        var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
-        foreach (var (text, act) in Actions(chosen))
-        {
-            var item = new MenuItem { Header = text };
-            item.Click += (_, _) => act();
-            menu.Items.Add(item);
-        }
-        return OpenMenu = menu;
-    }
-
-    /// <summary>The menu that was opened last. It is a window of its own, so it has to be closed when the vault is locked.</summary>
-    internal MenuFlyout? OpenMenu { get; private set; }
-
-    /// <summary>The dots at the end of a line. For all that is chosen when the line is part of it, and else for this one alone.</summary>
-    private Button MenuButton(Row row)
-    {
-        Button button = null!;
-        button = new Button { Content = Ui.Icon(Icons.More), Classes = { "dots" }, Focusable = false };
-        button.Click += (_, _) =>
-        {
-            if (button.FindAncestorOfType<ListBoxItem>() is { IsSelected: false } line)
-            {
-                foreach (var list in _lists) list.SelectedItems!.Clear();
-                line.IsSelected = true;
-            }
-            Menu(Selection()).ShowAt(button);
-        };
-        AutomationProperties.SetName(button, $"Actions for {row.Entry.Name}");
-        return button;
+        if (select is not null) list.SelectedIndex = rows.ToList().FindIndex(row => row.Path == select);
+        return OnPage(list, item => Open((Row)item));
     }
 
     /// <summary>How many files are in a folder, as soon as that is known.</summary>
@@ -285,47 +168,35 @@ public partial class MainWindow
 
     private Grid Line(Row row, bool showFolder)
     {
-        var line = new Grid { ColumnDefinitions = new ColumnDefinitions("34,*,110,150,40") };
-        void Put(int column, Control control)
+        var under = !showFolder ? null : row.Folder.Length == 0 ? "Vault" : row.Folder;
+        if (row.Entry.IsDirectory)
         {
-            Grid.SetColumn(control, column);
-            line.Children.Add(control);
+            var count = Cell("", 0);
+            ShowCount(count, row.Path);
+            return Line(Sort(Icons.Folder, isFolder: true), row.Entry.Name, under, count,
+                new Panel { Classes = { "sign" }, Margin = new Thickness(8, 0), Children = { Ui.Icon(Icons.Next, 18) } });
         }
-        var icon = Ui.Icon(row.Entry.IsDirectory ? Icons.Folder : VaultIndex.MediumOf(row.Path) switch
-        {
-            Medium.Photo => Icons.Photo,
-            Medium.Video => Icons.Video,
-            _ => Icons.Document,
-        });
-        // The mark lies on the icon and takes its place under the mouse and while the line is chosen.
-        Put(0, new Panel { Classes = { "kind" }, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Children = { icon, new Tick() } });
-        var name = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        name.Children.Add(new TextBlock { Text = row.Entry.Name, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis });
-        if (showFolder)
-        {
-            name.Children.Add(new TextBlock { Text = row.Folder.Length == 0 ? "Vault" : row.Folder, Classes = { "faint" }, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis });
-        }
-        Put(1, name);
-        var size = new TextBlock { Text = row.Entry.IsDirectory ? "" : Ui.Size(row.Entry.Size), Classes = { "faint" }, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        if (row.Entry.IsDirectory) ShowCount(size, row.Path);
-        Put(2, size);
-        Put(3, new TextBlock { Text = row.Entry.IsDirectory ? "" : Ui.Date(row.Entry.Modified), Classes = { "faint" }, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center });
-        var end = row.Entry.IsDirectory ? Ui.Icon(Icons.Next, 16) : MenuButton(row);
-        end.HorizontalAlignment = HorizontalAlignment.Right;
-        end.VerticalAlignment = VerticalAlignment.Center;
-        Put(4, end);
-        return line;
+        var icon = VaultIndex.MediumOf(row.Path) switch { Medium.Photo => Icons.Photo, Medium.Video => Icons.Video, _ => Icons.Document };
+        var day = Cell(Ui.Day(row.Entry.Modified, Now()), 48, "date");
+        ToolTip.SetTip(day, Ui.Date(row.Entry.Modified));
+        var dots = MenuButton(row.Entry.Name);
+        dots.Margin = new Thickness(6, 0, 2, 0);
+        return Line(Sort(icon), row.Entry.Name, under, Cell(Ui.Size(row.Entry.Size), 62), day, dots);
     }
 
-    private List<Row> Selection() => [.. _lists.SelectMany(list => list.SelectedItems!.OfType<Row>()).DistinctBy(row => row.Path)];
-
-    private IEnumerable<(string Text, Action Act)> Actions(List<Row> chosen)
+    private Choice? ChosenRows()
     {
-        if (chosen.Count == 0) yield break;
-        if (chosen is [var one] && (one.Entry.IsDirectory || VaultIndex.MediumOf(one.Path) == Medium.Photo)) yield return ("Open", () => Open(one));
-        yield return (chosen.Count == 1 ? "Save a copy" : $"Save {chosen.Count} copies", () => SaveCopies(chosen));
-        if (chosen is [var single]) yield return ("Rename", () => Rename(single));
-        yield return ("Delete", () => Delete(chosen));
+        var chosen = Chosen<Row>();
+        if (chosen.Count == 0) return null;
+        var one = chosen.Count == 1 ? chosen[0] : null;
+        var acts = new List<Act>();
+        if (one is not null && (one.Entry.IsDirectory || VaultIndex.MediumOf(one.Path) == Medium.Photo)) acts.Add(new Act("Open", Icons.Open, () => Open(one), ""));
+        acts.Add(new Act(one is not null ? "Save a copy" : $"Save {chosen.Count} copies", Icons.Out, () => SaveCopies(chosen)));
+        if (one is not null) acts.Add(new Act("Rename", Icons.Edit, () => Rename(one)));
+        acts.Add(new Act("Delete", Icons.Trash, () => Delete(chosen), "danger"));
+        return one is null
+            ? new Choice(Summary(chosen), "", acts)
+            : new Choice(one.Entry.Name, one.Entry.IsDirectory ? "" : Ui.Size(one.Entry.Size), acts);
     }
 
     private void Open(Row row)
@@ -343,7 +214,7 @@ public partial class MainWindow
     {
         if (e.Source is TextBox) return;
         _choosingMore = AddsToSelection(e.KeyModifiers);
-        var chosen = Selection();
+        var chosen = Chosen<Row>();
         Action? act = e switch
         {
             // On a button Enter means the button.
@@ -353,6 +224,11 @@ public partial class MainWindow
             { Key: Key.Back } or { Key: Key.Up, KeyModifiers: KeyModifiers.Alt } when _tab == Tab.Files && _folder.Length > 0 =>
                 () => ShowFiles(_folder.LastIndexOf('/') is >= 0 and var slash ? _folder[..slash] : ""),
             { Key: Key.F, KeyModifiers: KeyModifiers.Control } when _tab == Tab.Files => () => _search!.Focus(),
+            // All that is in the folder, whichever of its lists has the cursor. The strip over them shows other folders.
+            { Key: Key.A, KeyModifiers: KeyModifiers.Control } => () =>
+            {
+                foreach (var list in _lists.Where(list => list.IsEnabled && !list.Classes.Contains("film"))) list.SelectAll();
+            },
             _ => null,
         };
         if (act is null) return;
@@ -397,8 +273,9 @@ public partial class MainWindow
             }
             Walk("");
         }))) return;
-        ShowRows([.. rows.OrderBy(row => row.Path, ByName)], _folder, wanted, []);
-        SetStatus($"{Ui.Count(rows.Count, "match", "matches")}{(missed > 0 ? $", {Ui.Count(missed, "item")} could not be read" : "")}");
+        var unread = missed == 0 ? "" : $"{Ui.Count(missed, "item")} could not be read";
+        ShowRows([.. rows.OrderBy(row => row.Path, ByName)],
+            $"{Ui.Count(rows.Count, "match", "matches")}{(missed == 0 ? "" : $", {unread}")}", _folder, wanted, [], missed: unread);
     }
 
     // ── putting files in ─────────────────────────────────────────────────────
@@ -521,7 +398,7 @@ public partial class MainWindow
             }
             var keep = Ui.Button("Keep both", () => Answer(Clash.KeepBoth));
             return (DialogBody("This name is taken", Ui.Muted($"There is already a file called {target.Split('/')[^1]} here. If you replace it, the old one goes to the trash."),
-                everywhere, Ui.Row(keep, Ui.Button("Replace", () => Answer(Clash.Replace), "ghost"), Ui.Button("Skip", () => Answer(Clash.Skip), "ghost"))), keep);
+                everywhere, Ui.Row(keep, Ui.Button("Replace", () => Answer(Clash.Replace), "second"), Ui.Button("Skip", () => Answer(Clash.Skip), "second"))), keep);
         });
         return answer ?? throw new OperationCanceledException();
     }

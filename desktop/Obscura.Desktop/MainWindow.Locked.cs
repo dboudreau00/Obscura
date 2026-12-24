@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Obscura.Core;
 
@@ -11,15 +12,14 @@ public partial class MainWindow
 
     private void ShowFolder()
     {
-        SetStatus("");
-        Show(Ui.Column(Ui.Panel(
-            Ui.Row(Ui.Heading("Where is your vault?"), Ui.Info(
+        Show(UnderLock(
+            Ui.Row(Ui.Title("Where is your vault?"), Ui.Info(
                 "Who can read what is in the folder",
                 "Files are encrypted on this computer before anything is written. Whoever keeps the folder, be it a sync service, a network drive or a USB stick, gets files with meaningless names and contents.",
                 "So the folder decides how safe your files are from getting lost, and not who can read them.")),
             Ui.Muted("Choose the folder of an existing vault, or an empty folder for a new one."),
             Ui.Muted("A folder that OneDrive, Dropbox, Google Drive or Syncthing keeps in sync works too. A vault made in the Obscura web console or on a phone opens here once its folder is on this computer."),
-            Ui.Row(Ui.Button("Choose a folder", ChooseFolder)))));
+            Ui.Button("Choose a folder", ChooseFolder, "wide", iconAfter: Icons.Arrow)), Tab.Closed, "folder");
     }
 
     private async void ChooseFolder()
@@ -64,13 +64,24 @@ public partial class MainWindow
         }
     }
 
-    private Button AnotherFolder() => Ui.Button("Choose another folder", ChooseFolder, "ghost");
+    private Button AnotherFolder() => Ui.Button("Choose another folder", ChooseFolder, "link flush");
+
+    /// <summary>Which folder this is about, under the name of the vault.</summary>
+    private TextBlock Where() => new() { Text = _session.FolderPath, Classes = { "faint" }, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 2 };
+
+    /// <summary>The name of the vault, on one line however long it is.</summary>
+    private TextBlock VaultTitle()
+    {
+        var title = Ui.Title(VaultName);
+        title.TextWrapping = TextWrapping.NoWrap;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        return title;
+    }
 
     // ── create ───────────────────────────────────────────────────────────────
 
     private void ShowCreate()
     {
-        SetStatus("");
         var password = Ui.Secret("New password");
         var repeat = Ui.Secret("The same password again");
         var problem = Ui.Problem();
@@ -102,15 +113,17 @@ public partial class MainWindow
 
         password.OnEnter(() => repeat.Focus());
         repeat.OnEnter(Create);
-        Show(Ui.Column(Ui.Panel(
-            Ui.Row(Ui.Heading("Create a vault"), Ui.Info(
+        Show(UnderLock(
+            Ui.Row(Ui.Title("Create a vault"), Ui.Info(
                 "Nobody can reset this password",
                 "It is stretched into the key that opens your files, and it is not stored anywhere. There is no account and no server to ask.",
                 "Next you get 24 words. They are the second way in, for the day you forget the password.")),
-            password,
-            repeat,
+            Where(),
+            Ui.Field(password),
+            Ui.Field(repeat),
             problem,
-            Ui.Row(Ui.Button("Create vault", Create), AnotherFolder()))));
+            Ui.Button("Create vault", Create, "wide", iconAfter: Icons.Arrow),
+            AnotherFolder()), Tab.Closed, "create");
         FocusFirst(password);
     }
 
@@ -118,16 +131,17 @@ public partial class MainWindow
 
     private void ShowUnlock()
     {
-        SetStatus("");
         var password = Ui.Secret("Password");
+        password.Classes.Add("first");
         var problem = Ui.Problem();
-        var unlock = new Button { Content = "Unlock" };
+        Button unlock = null!;
+        unlock = Ui.Button("Unlock", Unlock, "wide", iconAfter: Icons.Arrow);
 
         void WaitIfNeeded()
         {
             var left = _session.Throttle.Remaining;
             unlock.IsEnabled = left == TimeSpan.Zero;
-            unlock.Content = left == TimeSpan.Zero ? "Unlock" : $"Wait {Math.Ceiling(left.TotalSeconds):0} s";
+            unlock.SetText(left == TimeSpan.Zero ? "Unlock" : $"Wait {Math.Ceiling(left.TotalSeconds):0} s");
             if (left > TimeSpan.Zero) DispatcherTimer.RunOnce(WaitIfNeeded, TimeSpan.FromMilliseconds(200));
         }
 
@@ -152,13 +166,13 @@ public partial class MainWindow
             WaitIfNeeded();
         }
 
-        unlock.Click += (_, _) => Unlock();
         password.OnEnter(Unlock);
 
         var phrase = Ui.PhraseBox("Your 24 words");
-        var hint = Ui.Faint("");
+        var hint = Ui.Hint();
         var phraseProblem = Ui.Problem();
-        var byPhrase = new Button { Content = "Unlock with the phrase", IsEnabled = false };
+        var byPhrase = Ui.Button("Unlock with the phrase", UnlockByPhrase, "wide", iconAfter: Icons.Arrow);
+        byPhrase.IsEnabled = false;
         phrase.TextChanged += (_, _) => byPhrase.IsEnabled = CheckPhrase(phrase.Text, hint);
 
         async void UnlockByPhrase()
@@ -178,19 +192,22 @@ public partial class MainWindow
             phraseProblem.Say(new WrongPhraseException().Message);
         }
 
-        byPhrase.Click += (_, _) => UnlockByPhrase();
-        Show(Ui.Column(
-            Ui.Panel(
-                Ui.Heading("Unlock your vault"),
-                Ui.Row(password, unlock),
-                problem,
-                Ui.Row(AnotherFolder(), Ui.Button("Restore from a key backup", ShowRestore, "ghost"))),
-            Ui.Panel(
-                Ui.Heading("Forgot the password?"),
-                phrase,
-                hint,
-                phraseProblem,
-                Ui.Row(byPhrase))));
+        // One or the other. Two ways to open the vault next to each other leave most people wondering whether they need both.
+        var withPassword = new StackPanel { Spacing = 14 };
+        var withPhrase = new StackPanel { Spacing = 14, IsVisible = false };
+        void Use(bool words)
+        {
+            (withPassword.IsVisible, withPhrase.IsVisible) = (!words, words);
+            (words ? phrase : password).Focus();
+        }
+        foreach (var control in new Control[] { Ui.Field(password), problem, unlock, Ui.Button("Forgot the password?", () => Use(words: true), "link flush") }) withPassword.Children.Add(control);
+        foreach (var control in new Control[] { Ui.Field(phrase, hint), phraseProblem, byPhrase, Ui.Button("Use the password", () => Use(words: false), "link flush") }) withPhrase.Children.Add(control);
+        Show(UnderLock(
+            VaultTitle(),
+            Where(),
+            new Panel { Children = { withPassword, withPhrase } },
+            Ui.Rule(),
+            new Ends(AnotherFolder(), Ui.Button("Restore from a key backup", ShowRestore, "link flush"))), Tab.Closed, "unlock");
         WaitIfNeeded();
         FocusFirst(password);
     }
@@ -245,28 +262,31 @@ public partial class MainWindow
 
     private void ShowUnusable(VaultStatus status)
     {
-        SetStatus("");
         var newer = status.State == VaultState.Newer;
-        Show(Ui.Column(Ui.Panel(
-            Ui.Heading(newer ? "This vault needs a newer Obscura" : "This vault cannot be opened"),
+        Control[] ways = newer
+            ? [Ui.Button("Choose another folder", ChooseFolder, "wide second")]
+            : [Ui.Button("Restore from a key backup", ShowRestore, "wide", iconAfter: Icons.Arrow), AnotherFolder()];
+        Show(UnderLock([
+            Ui.Title(newer ? "This vault needs a newer Obscura" : "This vault cannot be opened"),
+            Where(),
             Ui.Muted(status.Problem!.Message),
-            newer ? Ui.Row(AnotherFolder()) : Ui.Row(Ui.Button("Restore from a key backup", ShowRestore), AnotherFolder()))));
+            .. ways]), Tab.Closed, "unusable");
     }
 
     private void ShowRestore()
     {
-        SetStatus("");
         string? backup = null;
         var protection = VaultExporter.Protection.None;
         var chosen = Ui.Faint("");
         var passphrase = Ui.Secret("Passphrase of the key backup");
         var password = Ui.Secret("Password of the vault");
         var phrase = Ui.PhraseBox("Or the 24 words");
-        var hint = Ui.Faint("");
+        var hint = Ui.Hint();
         var problem = Ui.Problem();
-        var restore = new Button { Content = "Restore and unlock" };
-        var fields = new StackPanel { Spacing = 12, IsVisible = false };
-        foreach (var control in new Control[] { passphrase, password, phrase, hint, problem, Ui.Row(restore) }) fields.Children.Add(control);
+        var fields = new StackPanel { Spacing = 14, IsVisible = false };
+        Button choose = null!;
+        choose = Ui.Button("Choose the key backup", ChooseBackup);
+        foreach (var control in new Control[] { Ui.Field(passphrase), Ui.Field(password), Ui.Field(phrase, hint), problem, Ui.Button("Restore and unlock", Restore, "wide", iconAfter: Icons.Arrow) }) fields.Children.Add(control);
 
         async void ChooseBackup()
         {
@@ -284,6 +304,8 @@ public partial class MainWindow
             // Sealed with the phrase, it takes the phrase, and that opens the vault as well.
             password.IsVisible = protection != VaultExporter.Protection.RecoveryPhrase;
             fields.IsVisible = true;
+            // Chosen. What comes next is the button under the boxes.
+            choose.Classes.Add("second");
             (passphrase.IsVisible ? passphrase : password.IsVisible ? password : phrase).Focus();
         }
 
@@ -312,16 +334,16 @@ public partial class MainWindow
         }
 
         phrase.TextChanged += (_, _) => CheckPhrase(phrase.Text, hint);
-        restore.Click += (_, _) => Restore();
         passphrase.OnEnter(() => password.Focus());
         password.OnEnter(Restore);
-        Show(Ui.Column(Ui.Panel(
-            Ui.Row(Ui.Heading("Restore from a key backup"), Ui.Info(
+        Show(UnderLock(
+            Ui.Row(Ui.Title("Restore from a key backup"), Ui.Info(
                 "What a restore does",
                 "A key backup holds the file that opens the vault. Obscura checks that it belongs to the encrypted files in this folder, opens the vault with it, and only then puts it in place.",
                 "If the password was changed after the backup was made, the old password works again and the newer one does not.")),
-            Ui.Row(Ui.Button("Choose the key backup", ChooseBackup), chosen),
+            Where(),
+            Ui.Row(choose, chosen),
             fields,
-            Ui.Row(Ui.Button("Back", () => OpenFolder(_session.FolderPath), "ghost")))));
+            Ui.Button("Back", () => OpenFolder(_session.FolderPath), "link flush", Icons.Back)), Tab.Closed, "restore");
     }
 }

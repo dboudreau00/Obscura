@@ -1,5 +1,7 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -42,6 +44,16 @@ public partial class MainWindow : Window
         _settings = settings;
         Pickers = new SystemPickers(this);
 
+        AddToNav("Files", Icons.Files, Tab.Files, () => ShowFiles(_folder));
+        AddToNav("Photos", Icons.Photo, Tab.Photos, ShowPhotos);
+        AddToNav("Documents", Icons.Document, Tab.Documents, ShowDocuments);
+        AddToNav("Trash", Icons.Trash, Tab.Trash, ShowTrash);
+        AddToNav("Settings", Icons.Settings, Tab.Settings, ShowSettings);
+        // Not another way to look at the files.
+        Nav.Children[^1].Margin = new Thickness(0, 24, 0, 0);
+        LockButton.Click += (_, _) => LockNow();
+        Below.SizeChanged += (_, _) => FadeOverNotice();
+        NoticeClose.Content = Ui.Icon(Icons.Close, 18);
         CancelButton.Click += (_, _) => _running?.Cancel();
         NoticeClose.Click += (_, _) => HideNotice();
         NoticeAction.Click += (_, _) =>
@@ -71,6 +83,7 @@ public partial class MainWindow : Window
         Opened += (_, _) =>
         {
             SystemLock.Watch(this, LockWithComputer);
+            TitleBar.Color(this);
 
             // `--vault <folder>` opens straight to unlock, which is what makes a shortcut per vault possible.
             // Without it the app goes back to the folder it had last time.
@@ -87,55 +100,102 @@ public partial class MainWindow : Window
         Notify(Explain.Error(e.Exception), bad: true);
     }
 
-    // ── chrome ───────────────────────────────────────────────────────────────
+    // ── the frame ────────────────────────────────────────────────────────────
 
-    private void SetStatus(string message) => StatusText.Text = message;
+    /// <summary>The lock over a closed vault, and next to the phrase. The one in the menu is for an open vault.</summary>
+    private readonly LockMark _mark = new() { HorizontalAlignment = HorizontalAlignment.Center };
 
-    private void SetLock(LockState state) => HeaderLock.State = state;
+    private void SetLock(LockState state) => SideLock.State = _mark.State = state;
 
     private bool IsOpen => _session.Vault is not null;
 
-    private enum Tab { None, Files, Photos, Documents, Trash, Settings }
+    /// <summary>What the vault is called: like its folder. A whole drive has no name but its letter.</summary>
+    private string VaultName => Path.GetFileName(Path.TrimEndingDirectorySeparator(_session.FolderPath)) is { Length: > 0 } name ? name : _session.FolderPath;
+
+    /// <summary>The pages. <see cref="Closed"/> is everything before the vault is open, and <see cref="Phrase"/> has no menu either.</summary>
+    private enum Tab { Closed, Phrase, Files, Photos, Documents, Trash, Settings }
 
     private Tab _tab;
+    private string _page = "";
+
+    private void AddToNav(string text, Geometry icon, Tab target, Action open)
+    {
+        // Not in the middle of something: the screen it would leave is the one that tells how that went.
+        var button = Ui.Button(text, () =>
+        {
+            if (_running is null) open();
+        }, "nav", icon);
+        ((StackPanel)button.Content!).Spacing = 14;
+        button.Tag = target;
+        Nav.Children.Add(button);
+    }
 
     /// <summary>
-    /// Put a screen in the window. Cross-faded rather than swapped, so the window reads as one place.
+    /// Put a page in the window. Another page fades in and its panels come up. The same one again, after something on it
+    /// has changed, is simply there: a page that flashes with every file that is renamed is worse than one that does not
+    /// move at all. <paramref name="page"/> tells apart what is not told apart by the tab.
     /// </summary>
-    private void Show(Control content, Tab tab = Tab.None)
+    private void Show(Control content, Tab tab, string page = "")
     {
-        _tab = tab;
-        Tabs.Children.Clear();
-        if (tab != Tab.None)
-        {
-            void Add(string text, Tab target, Action open)
-            {
-                // Not in the middle of something: the screen it would leave is the one that tells how that went.
-                var button = Ui.Button(text, () =>
-                {
-                    if (_running is null) open();
-                }, target == tab ? "tab current" : "tab");
-                Tabs.Children.Add(button);
-            }
-            Add("Files", Tab.Files, () => ShowFiles(_folder));
-            Add("Photos", Tab.Photos, ShowPhotos);
-            Add("Documents", Tab.Documents, ShowDocuments);
-            Add("Trash", Tab.Trash, ShowTrash);
-            Add("Settings", Tab.Settings, ShowSettings);
-            var lockButton = Ui.Button("Lock", () => LockNow(), "ghost");
-            lockButton.Margin = new Thickness(12, 0, 0, 0);
-            Tabs.Children.Add(lockButton);
-        }
-        FolderText.Text = _session.FolderPath;
-        FolderText.IsVisible = _session.FolderPath.Length > 0;
-        StatusRight.Text = IsOpen ? "Unlocked" : "Locked";
+        var isNew = tab != _tab || page != _page || Screen.Content is null;
+        (_tab, _page) = (tab, page);
+        Side.IsVisible = tab > Tab.Phrase;
+        Grid.SetRowSpan(Screen, 1);
+        FadeOverNotice();
+        PoolBehindLock.IsVisible = tab == Tab.Closed;
+        foreach (var button in Nav.Children) button.Classes.Set("current", Equals(button.Tag, tab));
         SetLock(IsOpen ? LockState.Unlocked : LockState.Locked);
 
         _firstField = null;
-        Screen.Opacity = 0;
+        var moves = isNew && Motion.IsWanted;
+        Screen.Classes.Set("moves", false);
+        Screen.Opacity = moves ? 0 : 1;
         Screen.Content = content;
-        DispatcherTimer.RunOnce(() => Screen.Opacity = 1, TimeSpan.FromMilliseconds(16));
+        if (!moves) return;
+        content.Loaded += (_, _) =>
+        {
+            Screen.Classes.Set("moves", true);
+            Screen.Opacity = 1;
+            Motion.Enter(content);
+        };
     }
+
+    /// <summary>A page that goes on under a notice fades out over it.</summary>
+    private void FadeOverNotice() => Fade.IsVisible = Below.Bounds.Height > 0 && Grid.GetRowSpan(Screen) == 1;
+
+    /// <summary>What there is while the vault is closed: the lock, large, and one card under it.</summary>
+    private ScrollViewer UnderLock(params Control[] rows)
+    {
+        const double Above = 20, Gaps = 6 + 6, Name = 42, BeforeCard = 16;
+        var card = Ui.Panel(rows);
+        card.Margin = new Thickness(0, BeforeCard, 0, 0);
+        var page = Ui.Scrolling(new StackPanel
+        {
+            MaxWidth = 500,
+            Spacing = 6,
+            Margin = new Thickness(26, Above, 26, RoomForNotice),
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _mark.Free(), new TextBlock { Text = "OBSCURA", Classes = { "wordmark" }, FontSize = 32, LetterSpacing = 6.4, Padding = new Thickness(6.4, 0, 0, 0) }, card },
+        });
+        const double Smallest = 72;
+        // As large as there is room for it over the card, so that the button is not the thing that has to give way.
+        void Fit()
+        {
+            var height = Frame.Bounds.Height;
+            var left = (height - Above - Gaps - Name - BeforeCard - card.Bounds.Height - RoomForNotice) / LockMark.HeightToWidth;
+            _mark.Width = Math.Clamp(left, Smallest, Math.Max(Smallest, height * 0.21));
+            // With room for a notice under the card the page keeps the whole window. Otherwise the lock would move whenever
+            // it has to work, because all of this stands in the middle.
+            Grid.SetRowSpan(Screen, left >= Smallest ? 2 : 1);
+            FadeOverNotice();
+        }
+        page.SizeChanged += (_, _) => Fit();
+        card.SizeChanged += (_, _) => Fit();
+        return page;
+    }
+
+    /// <summary>Under a page that has the whole window. A notice of two lines fits in there.</summary>
+    private const double RoomForNotice = 86;
 
     private Control? _firstField;
 
@@ -150,8 +210,12 @@ public partial class MainWindow : Window
     {
         NoticeText.Text = text;
         Notice.Classes.Set("bad", bad);
+        NoticeSign.Children.Clear();
+        if (bad) NoticeSign.Children.Add(new Panel { [TextElement.ForegroundProperty] = new SolidColorBrush(Palette.Danger), Children = { Ui.Icon(Icons.Warning) } });
+        NoticeSign.IsVisible = bad;
         NoticeAction.IsVisible = act is not null;
-        NoticeAction.Content = action;
+        NoticeAction.Content = new TextBlock { Text = action, TextDecorations = TextDecorations.Underline };
+        AutomationProperties.SetName(NoticeAction, action);
         _noticeAct = act;
         Notice.IsVisible = true;
     }
@@ -211,7 +275,7 @@ public partial class MainWindow : Window
     /// <summary>
     /// Run something that takes time or can fail, one at a time.
     ///
-    /// While it runs the screen does not take clicks, the status bar shows what is going on, and Cancel stops it. When
+    /// While it runs the screen does not take clicks, the window shows what is going on, and Cancel stops it. When
     /// it fails the window says why and is usable again. True when it went through.
     /// </summary>
     private async Task<bool> Run(string doing, Func<Running, Task> work, Kind kind = Kind.Long)
@@ -222,52 +286,46 @@ public partial class MainWindow : Window
 
         var running = _running = new Running(kind, PieceDone) { Doing = doing };
         HideNotice();
-        var before = StatusText.Text;
-        var state = HeaderLock.State;
+        var state = SideLock.State;
         var focused = FocusManager?.GetFocusedElement();
-        // No clicks from here on. It turns grey only when it takes a while: a folder opens in a few milliseconds, and
-        // the whole window flashing each time is worse than nothing.
+        // No clicks from here on. It turns grey, and says what is going on, only when it takes a while: a folder opens
+        // in a few milliseconds, and the whole window flashing each time is worse than nothing.
         Screen.IsHitTestVisible = false;
-        var greyOut = DispatcherTimer.RunOnce(() => Screen.IsEnabled = false, TimeSpan.FromMilliseconds(250));
         CancelButton.IsVisible = kind == Kind.Long;
-        if (kind != Kind.Dialog)
+        void Tell()
         {
-            Beacon.Fill = new SolidColorBrush(Palette.Gold);
-            SetStatus(doing);
-            SetLock(LockState.Working);
-        }
-        var watch = new DispatcherTimer(TimeSpan.FromMilliseconds(100), DispatcherPriority.Background, (_, _) =>
-        {
-            if (kind == Kind.Dialog) return;
-            SetStatus(running.Doing!);
+            JobText.Text = running.Doing;
             Bar.IsVisible = running.Fraction is not null;
             Bar.Value = (running.Fraction ?? 0) * 100;
-        });
+        }
+        Tell();
+        if (kind != Kind.Dialog) SetLock(LockState.Working);
+        var takesLonger = DispatcherTimer.RunOnce(() =>
+        {
+            Screen.IsEnabled = Nav.IsEnabled = false;
+            Job.IsVisible = kind != Kind.Dialog;
+        }, TimeSpan.FromMilliseconds(250));
+        var watch = new DispatcherTimer(TimeSpan.FromMilliseconds(100), DispatcherPriority.Background, (_, _) => Tell());
         watch.Start();
 
         void Restore()
         {
             watch.Stop();
-            greyOut.Dispose();
+            takesLonger.Dispose();
             _running = null;
             _lastActivity = Now();
-            Bar.IsVisible = CancelButton.IsVisible = false;
-            Beacon.Fill = new SolidColorBrush(Palette.TextFaint);
-            Screen.IsEnabled = Screen.IsHitTestVisible = true;
+            Job.IsVisible = false;
+            Screen.IsEnabled = Screen.IsHitTestVisible = Nav.IsEnabled = true;
             // Disabling the screen took the focus away. Without this the keyboard is dead after every operation.
             (focused is Control { IsEffectivelyVisible: true } control ? control : _firstField)?.Focus();
             running.End();
         }
-
-        // How full a folder is says something about the vault, so it does not stay behind when that is locked.
-        void PutBack() => SetStatus(IsOpen ? before ?? "" : "");
 
         try
         {
             await work(running);
             // Locked while a system dialog was open. Its answer comes too late.
             var tooLate = kind == Kind.Dialog && running.Token.IsCancellationRequested;
-            PutBack();
             SetLock(IsOpen ? LockState.Unlocked : state);
             Restore();
             LockIfAsked();
@@ -275,7 +333,6 @@ public partial class MainWindow : Window
         }
         catch (Exception error)
         {
-            PutBack();
             SetLock(IsOpen ? LockState.Unlocked : LockState.Locked);
             Restore();
             Fail(error);
@@ -415,6 +472,8 @@ public partial class MainWindow : Window
 
         var (content, focus) = build(Finish);
         var card = Ui.Panel(content);
+        card.Classes.Add("dialog");
+        card.MinWidth = 400;
         card.MaxWidth = 560;
         card.Margin = new Thickness(28);
         card.HorizontalAlignment = HorizontalAlignment.Center;
@@ -442,7 +501,7 @@ public partial class MainWindow : Window
     {
         var chosen = await Dialog<int?>(finish =>
         {
-            var buttons = answers.Select((answer, i) => Ui.Button(answer, () => finish(i), i == 0 ? "" : "ghost")).ToArray();
+            var buttons = answers.Select((answer, i) => Ui.Button(answer, () => finish(i), i == 0 ? "" : "second")).ToArray();
             return (DialogBody(title, Ui.Muted(text), Ui.Row(buttons)), buttons[0]);
         });
         return chosen ?? -1;
@@ -455,7 +514,7 @@ public partial class MainWindow : Window
     private Task<bool?> AskName(string title, string initial, string ok, Func<string, Task<string?>> accept, int select = -1) =>
         Dialog<bool?>(finish =>
         {
-            var box = Ui.Box("Name", 480);
+            var box = Ui.Box("Name");
             box.Text = initial;
             box.SelectionStart = 0;
             box.SelectionEnd = select < 0 ? initial.Length : select;
@@ -482,7 +541,7 @@ public partial class MainWindow : Window
                 }
             }
             box.OnEnter(Accept);
-            return (DialogBody(title, box, problem, Ui.Row(Ui.Button(ok, Accept), Ui.Button("Cancel", () => finish(null), "ghost"))), box);
+            return (DialogBody(title, Ui.Field(box), problem, Ui.Row(Ui.Button(ok, Accept), Ui.Button("Cancel", () => finish(null), "second"))), box);
         });
 
     /// <summary>The keyboard's side of a screen that takes no clicks.</summary>

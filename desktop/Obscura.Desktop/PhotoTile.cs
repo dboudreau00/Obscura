@@ -13,10 +13,10 @@ namespace Obscura.Desktop;
 /// It asks for its picture when it comes onto the screen and gives it back when it leaves, so a page of thousands holds
 /// only the ones someone is looking at.
 /// </summary>
-internal sealed class PhotoTile : Panel
+internal sealed class PhotoTile : Border
 {
     private readonly Thumbnails _source;
-    private readonly Image _image = new() { Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch };
+    private readonly Image _image = new() { Stretch = Stretch.UniformToFill };
     private readonly Control _sign;
     private CancellationTokenSource? _wanted;
     private Thumbnails.Picture? _picture;
@@ -33,18 +33,18 @@ internal sealed class PhotoTile : Panel
     public PhotoTile(Thumbnails source, Row file)
     {
         (_source, File) = (source, file);
-        ClipToBounds = true;
         _sign = Ui.Sign(VaultIndex.MediumOf(file.Path) == Medium.Video ? Icons.Video : Icons.Photo);
         _sign.IsVisible = VaultIndex.MediumOf(file.Path) == Medium.Video;
-        Children.Add(_image);
-        Children.Add(_sign);
-        Children.Add(new Border
+        Child = new Panel
         {
-            Classes = { "label" },
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Child = new TextBlock { Text = file.Entry.Name, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis },
-        });
-        Children.Add(new Tick { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top });
+            Children =
+            {
+                _image,
+                _sign,
+                new Border { Classes = { "caption" }, Child = new TextBlock { Text = file.Entry.Name, Classes = { "name" } } },
+                new Tick { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top },
+            },
+        };
         ToolTip.SetTip(this, file.Path);
     }
 
@@ -69,7 +69,8 @@ internal sealed class PhotoTile : Panel
     /// <summary>In pixels of the screen, rounded up, so that dragging the window wider does not make every picture anew for every pixel.</summary>
     private PixelSize Wanted()
     {
-        var scaling = Math.Min(3, TopLevel.GetTopLevel(this)?.RenderScaling ?? 1);
+        var top = TopLevel.GetTopLevel(this)!;
+        var scaling = Math.Min(3, top.RenderScaling * (this.TransformToVisual(top)?.M11 ?? 1));
         int Roughly(double length) => (int)Math.Ceiling(length * scaling / 64) * 64;
         return new PixelSize(Roughly(Bounds.Width), Roughly(Bounds.Height));
     }

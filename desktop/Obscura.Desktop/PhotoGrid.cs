@@ -242,7 +242,7 @@ internal sealed class FilmStrip : Panel, INavigableContainer
     /// <summary>How many photos fit into a width without getting too narrow to be recognized.</summary>
     public static int ThatFit(double width)
     {
-        const double Narrowest = 104;
+        const double Narrowest = 130;
         var (count, parts) = (1, Large);
         while (count < 9)
         {

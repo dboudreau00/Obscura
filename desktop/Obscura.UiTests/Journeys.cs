@@ -25,6 +25,8 @@ internal static partial class Journeys
         ("a sync conflict, a folder that goes away, a vault from a newer version", Folders),
         ("some thousands of files do not freeze the window", ManyFiles),
         ("choose with the mouse, the keyboard, the marks and the menu", Choosing),
+        ("where the keyboard is can be seen everywhere", FocusIsVisible),
+        ("nothing moves when the system asks for less motion", Stillness),
         ("photos, documents and counts of the whole vault", WholeVault),
         ("small pictures: turned, cut to size, damaged, huge", SmallPictures),
         ("small pictures are gone when the vault is locked, also those being made", PicturesAndLock),
@@ -52,6 +54,7 @@ internal static partial class Journeys
 
     private static async Task PassQuiz(Driver app, string[] words, string button)
     {
+        if (app.Find("I have written them down") is not null) await app.Click("I have written them down");
         for (var i = 1; i <= 24; i++)
         {
             if (app.HasBox($"Word {i}")) await app.Type($"Word {i}", words[i - 1]);
@@ -87,8 +90,13 @@ internal static partial class Journeys
         var words = PhraseOnScreen(app);
         await app.Shot("04-phrase");
         Expect("nothing else is reachable from here", null, app.Find("Files"));
+        await app.Click("I have written them down");
+        Expect("whoever is asked cannot read the answer", false, app.Screen.Split(" | ").Any(RecoveryPhrase.Words.Contains));
+        await app.Shot("04-phrase-question");
         await app.Click("Open the vault");
         ExpectText("an empty quiz", "Not the same as on the screen", app.Screen);
+        await app.Click("Show the words again");
+        Expect("they are the same", string.Join(' ', words), string.Join(' ', PhraseOnScreen(app)));
         await PassQuiz(app, words, "Open the vault");
         ExpectText("the files screen", "This folder is empty", app.Screen);
         await app.Shot("05-empty");
@@ -103,7 +111,7 @@ internal static partial class Journeys
         Expect("the folder is remembered", app.VaultFolder, app.SavedSettings.LastFolder);
         Expect("and that the phrase is confirmed", 0, app.SavedSettings.UnconfirmedPhrases.Count);
         await app.Click("Lock");
-        ExpectText("locked", "Unlock your vault", app.Screen);
+        Expect("locked", true, app.IsLocked);
         await app.Shot("06-locked");
     }
 
@@ -153,7 +161,7 @@ internal static partial class Journeys
         app.Clock += TimeSpan.FromMinutes(2);
         app.Window.LockIfIdle();
         await app.Settle();
-        ExpectText("locked", "Unlock your vault", app.Screen);
+        Expect("locked", true, app.IsLocked);
         app.Window.Close();
         await app.Settle();
         Expect("nothing is left that closing would lose", false, app.Window.IsVisible);
@@ -167,6 +175,7 @@ internal static partial class Journeys
         await app.Click("Keep the old one");
         await app.Click("Lock");
         // The words from before were on paper after all. Typing them in proves it as well as the quiz does.
+        await app.Click("Forgot the password?");
         await app.Type("Your 24 words", string.Join(' ', words));
         await app.Click("Unlock with the phrase");
         Expect("nothing is left to confirm", "", app.Notice);
@@ -398,8 +407,10 @@ internal static partial class Journeys
             await app.Press(Key.Enter);
             ExpectText($"attempt {i}", "Wrong password.", app.Screen);
         }
-        await app.Shot("21-wrong-password");
         ExpectText("the fourth one has to wait", "Wait", string.Join(' ', app.Buttons));
+        await app.Shot("21-wrong-password");
+        await app.Type("Password", "wrong once more");
+        await app.Press(Key.Enter);
         await app.Type("Password", Driver.Password);
         await app.Press(Key.Enter);
         Expect("even the right one", null, app.Find("Add files"));
@@ -408,6 +419,8 @@ internal static partial class Journeys
         ExpectText("then it opens", "This folder is empty", app.Screen);
         await app.Click("Lock");
 
+        await app.Click("Forgot the password?");
+        await app.Shot("21-forgot-password");
         await app.Type("Your 24 words", "abandon ability able");
         ExpectText("halfway", "3 of 24 words", app.Screen);
         await app.Type("Your 24 words", RecoveryPhrase.Encode(new byte[32]));
@@ -459,6 +472,7 @@ internal static partial class Journeys
 
         // The password is forgotten and only the phrase is left. It opens the vault, and has to be enough for a new one.
         await app.Click("Lock");
+        await app.Click("Forgot the password?");
         await app.Type("Your 24 words", string.Join(' ', words));
         await app.Click("Unlock with the phrase");
         await app.Click("Settings");
@@ -587,7 +601,7 @@ internal static partial class Journeys
         app.ClickNow("Go back");
         await app.Until(() => app.Find("Stop and close") is null, "the end of the question");
         app.ClickNow("Lock");
-        await app.Until(() => app.Shows("Unlock your vault"), "the lock, while the copy still stands");
+        await app.Until(() => app.IsLocked, "the lock, while the copy still stands");
         app.Hold = false;
         await app.Settle();
         ExpectText("it says what that means", "was not stored", app.Notice);
@@ -603,7 +617,7 @@ internal static partial class Journeys
         app.Window.LockWithComputer();
         Expect("not yet", true, app.Shows("kept.txt"));
         app.Hold = false;
-        await app.Until(() => app.Shows("Unlock your vault"), "the lock after the work");
+        await app.Until(() => app.IsLocked, "the lock after the work");
         await app.Settle();
         Expect("and says both", "2 files added. The computer was locked, so the vault is too.", app.Notice);
         Expect("all of it is there", 20_000_000L, app.Outside().SizeOf("large.bin"));
@@ -634,7 +648,7 @@ internal static partial class Journeys
         await Task.Delay(50);
         app.Clock += TimeSpan.FromMinutes(11);
         app.Window.LockIfIdle();
-        await app.Until(() => app.Shows("Unlock your vault"), "the lock behind the dialog");
+        await app.Until(() => app.IsLocked, "the lock behind the dialog");
         app.Pickers.Open.SetResult();
         app.Pickers.Open = null;
         await app.Settle();
@@ -647,7 +661,7 @@ internal static partial class Journeys
         app.Clock += TimeSpan.FromMinutes(11);
         app.Window.LockIfIdle();
         await app.Settle();
-        ExpectText("locked behind the question", "Unlock your vault", app.Screen);
+        Expect("locked behind the question", true, app.IsLocked);
 
         await app.Unlock();
         await app.Click("Settings");
@@ -689,7 +703,7 @@ internal static partial class Journeys
         app.Pickers.Opens.Enqueue([app.Disk("new.txt", "n")]);
         await app.Click("Add files");
         ExpectText("the folder has gone", "The vault folder is not there any more", app.Notice);
-        ExpectText("and the vault is locked", "Unlock your vault", app.Screen);
+        Expect("and the vault is locked", true, app.IsLocked);
         Expect("it was not made again", false, Directory.Exists(app.VaultFolder));
         await app.Shot("29-folder-gone");
         await app.Type("Password", Driver.Password);

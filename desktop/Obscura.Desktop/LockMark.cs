@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using Avalonia;
+using Avalonia.Animation.Easings;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -17,13 +20,13 @@ public enum LockState
 /// The Obscura mark: a padlock whose mechanism actually moves.
 ///
 /// The third rendering of the same drawing — SVG on the web, Compose Canvas on Android, and this.
-/// The geometry is identical (a 120×124 design space) so the three read as one product rather than
-/// three apps that happen to share a colour.
+/// The geometry is identical (a 120×124 design space) and so are the times, so the three read as one
+/// product rather than three apps that happen to share a colour.
 ///
 /// The animation is not decoration bolted onto a logo. The parts correspond to the app's state and
 /// move the way the real parts would: the shackle swings on the pivot at its right leg, the dial
 /// turns while a key is being derived and comes to rest past the gate when it opens, and the driver
-/// pins sit proud when locked, hunt while Argon2 is grinding, and drop clear at the shear line when
+/// pins sit dark when locked, hunt while Argon2 is grinding, and drop clear at the shear line when
 /// the vault opens.
 ///
 /// That mapping matters most here. Argon2id at 64 MiB is a real second or two even on a desktop,
@@ -41,32 +44,69 @@ public sealed class LockMark : Control
         set => SetValue(StateProperty, value);
     }
 
+    /// <summary>The light around it. The app icon has none.</summary>
+    public bool Glows { get; init; } = true;
+
     private const double DesignWidth = 120;
     private const double DesignHeight = 124;
+    internal const double HeightToWidth = DesignHeight / DesignWidth;
 
-    // Animated quantities. Driven by one timer rather than by per-property animations so the parts
-    // stay in step with each other — a shackle that has finished swinging while the pins are still
-    // rising reads as two unrelated animations.
-    private double _shackleDegrees;
-    private double _pinDrop;
-    private double _dialDegrees;
-    private double _spin;
-    private double _hunt;
-    private double _shake;
+    /// <summary>One turn of the dial while it works.</summary>
+    private const double TurnMs = 1500;
 
+    /// <summary>How long a pin takes one way while it hunts, and how much later the next one starts.</summary>
+    private const double HuntMs = 900;
+    private const double PinDelayMs = 140;
+
+    private const double ShakeMs = 500;
+
+    /// <summary>Where the dial stands while it works and nothing may move: turned, so that it is not the locked one.</summary>
+    private const double DialAtWork = 117;
+
+    /// <summary>One part on its way: where it was, where it goes, and how it gets there.</summary>
+    private sealed class Part(Easing easing, double milliseconds)
+    {
+        private double _from;
+        private double _to;
+        private double _since = double.NegativeInfinity;
+
+        public double At(double now)
+        {
+            var share = (now - _since) / milliseconds;
+            return share >= 1 ? _to : _from + (_to - _from) * easing.Ease(Math.Max(0, share));
+        }
+
+        public bool IsMoving(double now) => now - _since < milliseconds;
+
+        public void Go(double from, double to, double now, bool atOnce) =>
+            (_from, _to, _since) = (from, to, atOnce || from == to ? double.NegativeInfinity : now);
+
+        public void Go(double to, double now, bool atOnce) => Go(At(now), to, now, atOnce);
+    }
+
+    private readonly Part _shackle = new(Motion.Spring, 460);
+    private readonly Part _lift = new(Motion.Spring, 460);
+    private readonly Part _dial = new(Motion.Out, 900);
+    private readonly Part _pins = new(Motion.Spring, 240);
+    private readonly Part _lit = new(Motion.Out, 240);
+    private readonly Part _glow = new(Motion.Out, 460);
+
+    private static readonly long Started = Stopwatch.GetTimestamp();
+    private static double Now => Stopwatch.GetElapsedTime(Started).TotalMilliseconds;
+
+    private double _since = double.NegativeInfinity;
+    private bool _moves = true;
     private DispatcherTimer? _timer;
-    private LockState _renderedState = LockState.Locked;
 
     static LockMark()
     {
-        AffectsRender<LockMark>(StateProperty);
-        StateProperty.Changed.AddClassHandler<LockMark>((mark, _) => mark.OnStateChanged());
+        StateProperty.Changed.AddClassHandler<LockMark>((mark, change) => mark.OnStateChanged((LockState)change.OldValue!));
     }
 
-    public LockMark()
+    protected override Size MeasureOverride(Size available)
     {
-        Width = 48;
-        Height = 48 * DesignHeight / DesignWidth;
+        var width = double.IsFinite(available.Width) ? available.Width : 48;
+        return new Size(width, width * HeightToWidth);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -85,60 +125,103 @@ public sealed class LockMark : Control
         base.OnDetachedFromVisualTree(e);
     }
 
-    private void OnStateChanged()
+    /// <summary>Stands still as soon as every part has arrived. A clock that goes on repaints the same picture sixty times a second.</summary>
+    private void Tick(object? sender, EventArgs e)
     {
-        if (State == LockState.Denied) _shake = 1;
-        _renderedState = State;
+        InvalidateVisual();
+        if (!IsMoving) _timer?.Stop();
+    }
+
+    /// <summary>Whether it is painted again and again at the moment. For the tests: at rest it must not be.</summary>
+    internal bool IsRepainted => _timer is { IsEnabled: true };
+
+    /// <summary>Whether the picture changes by itself at the moment.</summary>
+    internal bool IsMoving => _moves && (State == LockState.Working
+        || (State == LockState.Denied && Now - _since < ShakeMs)
+        || new[] { _shackle, _lift, _dial, _pins, _lit, _glow }.Any(part => part.IsMoving(Now)));
+
+    private void OnStateChanged(LockState before)
+    {
+        var now = Now;
+        _moves = Motion.IsWanted;
+        var atOnce = !_moves;
+        // Where the turning dial and the hunting pins have got to is where they go on from.
+        var (dial, pins) = before == LockState.Working ? (DialAt(now), PinAt(1, now)) : (_dial.At(now) % 360, _pins.At(now));
+        _since = now;
+
+        var isOpen = State == LockState.Unlocked;
+        _shackle.Go(State switch { LockState.Unlocked => 32, LockState.Denied => 6, _ => 0 }, now, atOnce);
+        _lift.Go(isOpen ? 4 : 0, now, atOnce);
+        _pins.Go(pins, isOpen ? 4 : 0, now, atOnce);
+        _lit.Go(State is LockState.Unlocked or LockState.Working ? 1 : 0, now, atOnce);
+        _glow.Go(State switch { LockState.Unlocked => 1, LockState.Working => 0.7, _ => 0 }, now, atOnce);
+        // Always onwards, never back: a dial that turns back looks as if it had changed its mind.
+        var rest = isOpen ? 214 : 0;
+        if (State == LockState.Working) _dial.Go(dial, dial, now, atOnce: true);
+        else _dial.Go(dial, dial <= rest ? rest : rest + 360, now, atOnce);
+
+        _timer?.Start();
         InvalidateVisual();
     }
 
-    private void Tick(object? sender, EventArgs e)
+    private double DialAt(double now) =>
+        State != LockState.Working ? _dial.At(now) : _moves ? (_dial.At(now) + (now - _since) / TurnMs * 360) % 360 : DialAtWork;
+
+    private double PinAt(int pin, double now)
     {
-        var target = _renderedState switch
+        if (State != LockState.Working) return _pins.At(now);
+        if (!_moves) return 0;
+        var ways = Math.Max(0, now - _since - pin * PinDelayMs) / HuntMs;
+        var way = ways % 1;
+        return 3 * Motion.Sway.Ease((int)ways % 2 == 0 ? way : 1 - way);
+    }
+
+    /// <summary>To and fro, less and less.</summary>
+    private double ShakeAt(double now)
+    {
+        if (State != LockState.Denied || !_moves || now - _since >= ShakeMs) return 0;
+        double[] stops = [0, -2, 4, -6, 6, -6, 6, -6, 4, -2, 0];
+        var at = (now - _since) / ShakeMs * (stops.Length - 1);
+        var stop = (int)at;
+        return stops[stop] + (stops[stop + 1] - stops[stop]) * Motion.Sway.Ease(at - stop);
+    }
+
+    // ── drawing ──────────────────────────────────────────────────────────────
+
+    private static Color Between(Color from, Color to, double share)
+    {
+        byte Mix(byte a, byte b) => (byte)Math.Clamp(a + (b - a) * share, 0, 255);
+        return Color.FromArgb(Mix(from.A, to.A), Mix(from.R, to.R), Mix(from.G, to.G), Mix(from.B, to.B));
+    }
+
+    /// <summary>A soft spot, strongest in its middle.</summary>
+    private static RadialGradientBrush Spot(Color color, double strength)
+    {
+        Color At(double share) => Color.FromArgb((byte)(255 * strength * share), color.R, color.G, color.B);
+        return new RadialGradientBrush
         {
-            LockState.Unlocked => (Shackle: -32.0, Pins: 1.0),
-            LockState.Working => (Shackle: -4.0, Pins: 0.0),
-            _ => (Shackle: 0.0, Pins: 0.0),
+            GradientStops = [new(At(1), 0), new(At(0.82), 0.3), new(At(0.42), 0.55), new(At(0.13), 0.78), new(At(0), 1)],
         };
-
-        // Critically-damped-ish approach: fast at first, settles without overshoot ringing. A spring
-        // that visibly bounces on every state change turns a status indicator into a toy.
-        _shackleDegrees += (target.Shackle - _shackleDegrees) * 0.18;
-        _pinDrop += (target.Pins - _pinDrop) * 0.2;
-
-        var dialTarget = _renderedState == LockState.Unlocked ? 214.0 : 0.0;
-        _dialDegrees += (dialTarget - _dialDegrees) * 0.08;
-
-        if (_renderedState == LockState.Working)
-        {
-            _spin = (_spin + 4) % 360;
-            _hunt = 2 + 2 * Math.Sin(Environment.TickCount64 / 140.0);
-        }
-        else
-        {
-            _spin = 0;
-            _hunt = 0;
-        }
-
-        if (_shake > 0) _shake = Math.Max(0, _shake - 0.035);
-
-        InvalidateVisual();
     }
 
     public override void Render(DrawingContext context)
     {
         var scale = Bounds.Width / DesignWidth;
         if (scale <= 0) return;
+        var now = Now;
 
         double S(double v) => v * scale;
         Point P(double x, double y) => new(x * scale, y * scale);
 
-        // A damped sine: three shakes that die out, rather than a loop that has to be stopped.
-        var wobble = _shake > 0 ? Math.Sin((1 - _shake) * 18) * _shake * 4 * scale : 0;
-        using var offset = context.PushTransform(Matrix.CreateTranslation(wobble, 0));
+        using var offset = context.PushTransform(Matrix.CreateTranslation(S(ShakeAt(now)), 0));
+        var denied = State == LockState.Denied;
+        var edge = denied ? Palette.Danger : Palette.GoldDeep;
 
-        var denied = _renderedState == LockState.Denied;
-        var edge = denied ? Palette.Bad : Palette.GoldDeep;
+        if (Glows)
+        {
+            context.DrawEllipse(Spot(Palette.Gold, 0.13 + 0.12 * _glow.At(now)), null, P(60, 72), S(104), S(96));
+            context.DrawEllipse(Spot(Colors.Black, 0.6), null, P(60, 112), S(46), S(12));
+        }
 
         var metal = new LinearGradientBrush
         {
@@ -159,27 +242,11 @@ public sealed class LockMark : Control
             EndPoint = new RelativePoint(0.4, 1, RelativeUnit.Relative),
             GradientStops =
             [
-                new GradientStop(Color.Parse("#241D0E"), 0),
-                new GradientStop(Color.Parse("#161208"), 0.45),
-                new GradientStop(Color.Parse("#0D0B06"), 1),
+                new GradientStop(Palette.CaseLight, 0),
+                new GradientStop(Palette.Case, 0.45),
+                new GradientStop(Palette.CaseDark, 1),
             ],
         };
-
-        // Glow behind everything, so an open lock reads as lit rather than merely rotated.
-        if (_pinDrop > 0.05)
-        {
-            var glow = new RadialGradientBrush
-            {
-                Center = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
-                GradientOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
-                GradientStops =
-                [
-                    new GradientStop(Color.FromArgb((byte)(90 * _pinDrop), 227, 178, 60), 0),
-                    new GradientStop(Color.FromArgb(0, 227, 178, 60), 1),
-                ],
-            };
-            context.DrawEllipse(glow, null, P(60, 82), S(40), S(32));
-        }
 
         // Shackle. Drawn before the body so the body's top edge hides where the legs enter it —
         // otherwise the open state shows the legs floating free of the case.
@@ -196,9 +263,11 @@ public sealed class LockMark : Control
             draw.EndFigure(false);
         }
 
+        // To the right, over the leg that stays in the case. That lifts the free one clear, which is what makes an open
+        // lock readable at the size it has in the menu.
         using (context.PushTransform(
-                   Matrix.CreateTranslation(-S(82), -S(54)) *
-                   Matrix.CreateRotation(_shackleDegrees * Math.PI / 180) *
+                   Matrix.CreateTranslation(-S(82), -S(54 + _lift.At(now))) *
+                   Matrix.CreateRotation(_shackle.At(now) * Math.PI / 180) *
                    Matrix.CreateTranslation(S(82), S(54))))
         {
             context.DrawGeometry(null, new Pen(metal, S(9), lineCap: PenLineCap.Round), shackle);
@@ -212,7 +281,7 @@ public sealed class LockMark : Control
 
         using (context.PushTransform(
                    Matrix.CreateTranslation(-S(60), -S(80)) *
-                   Matrix.CreateRotation((_dialDegrees + _spin) * Math.PI / 180) *
+                   Matrix.CreateRotation(DialAt(now) * Math.PI / 180) *
                    Matrix.CreateTranslation(S(60), S(80))))
         {
             var tick = new Pen(new SolidColorBrush(Palette.Gold), S(2), lineCap: PenLineCap.Round);
@@ -241,11 +310,21 @@ public sealed class LockMark : Control
         // Driver pins, in the gap between the dial and the bottom of the case: the dial ends at
         // y=97.5 and the body at y=110, so a 6-unit pin at y=100 still has room to drop 4 without
         // crossing the rim. At 9 units they overhung the body and read as drips rather than pins.
-        var pinBrush = new SolidColorBrush(_pinDrop > 0.5 ? Palette.GoldBright : Palette.GoldShadow);
-        foreach (var x in new[] { 47.0, 58.0, 69.0 })
+        var pinBrush = new SolidColorBrush(Between(Palette.GoldShadow, Palette.GoldBright, _lit.At(now)));
+        for (var pin = 0; pin < 3; pin++)
         {
             context.DrawRectangle(pinBrush, null,
-                new RoundedRect(new Rect(P(x, 100 + _pinDrop * 4 + _hunt), new Size(S(4), S(6))), S(2)));
+                new RoundedRect(new Rect(P(47 + 11 * pin, 100 + PinAt(pin, now)), new Size(S(4), S(6))), S(2)));
         }
+    }
+
+    /// <summary>For a screen reader it is a picture that says how the vault is.</summary>
+    protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+
+    private sealed class Peer(LockMark mark) : ControlAutomationPeer(mark)
+    {
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Image;
+        protected override string? GetNameCore() => mark.State.ToString();
+        protected override bool IsContentElementCore() => true;
     }
 }

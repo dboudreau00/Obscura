@@ -104,19 +104,23 @@ public partial class MainWindow
             SelectionMode = SelectionMode.Multiple,
             ItemsPanel = new FuncTemplate<Panel?>(() => new FilmStrip()),
             ItemTemplate = PhotoTemplate(),
-            Height = 164,
         };
         AutomationProperties.SetName(film, "Latest photos");
         NameTiles(film);
-        var all = Ui.Button("View all", ShowPhotos, "ghost");
-        var section = new StackPanel { Spacing = 10, IsVisible = false, Children = { Ui.Ends(Ui.Heading("Latest photos"), HideSwitch(), all), film } };
+        var section = new StackPanel
+        {
+            Spacing = 7,
+            Margin = new Thickness(0, 0, 0, 14),
+            IsVisible = false,
+            Children = { new Ends(Ui.Heading("Latest photos"), Ui.Row(HideSwitch(), Ui.Button("View all", ShowPhotos, "link", iconAfter: Icons.Arrow))), film },
+        };
 
         var shown = -1;
         void Fill(bool anew)
         {
             var photos = _index?.Photos ?? [];
             section.IsVisible = photos.Count > 0;
-            var fit = Math.Min(photos.Count, FilmStrip.ThatFit(film.Bounds.Width > 0 ? film.Bounds.Width : 740));
+            var fit = Math.Min(photos.Count, FilmStrip.ThatFit(film.Bounds.Width > 0 ? film.Bounds.Width : Screen.Bounds.Width - 52));
             if (fit == shown && !anew) return;
             shown = fit;
             film.IsEnabled = !_settings.HidePhotos;
@@ -124,10 +128,21 @@ public partial class MainWindow
         }
         film.SizeChanged += (_, _) => Fill(anew: false);
         void Arrived() => Fill(anew: true);
-        section.AttachedToVisualTree += (_, _) => Indexed += Arrived;
-        section.DetachedFromVisualTree += (_, _) => Indexed -= Arrived;
+        // In a low window the files need the room more.
+        void FitHeight(object? sender, SizeChangedEventArgs? e) => film.Height = Frame.Bounds.Height < 680 ? 120 : 164;
+        section.AttachedToVisualTree += (_, _) =>
+        {
+            Indexed += Arrived;
+            Frame.SizeChanged += FitHeight;
+        };
+        section.DetachedFromVisualTree += (_, _) =>
+        {
+            Indexed -= Arrived;
+            Frame.SizeChanged -= FitHeight;
+        };
+        FitHeight(null, null);
         Fill(anew: true);
-        _lists.Add(film);
+        OnPage(film, item => Open((Row)item));
         return section;
     }
 
@@ -146,7 +161,7 @@ public partial class MainWindow
         _settings.HidePhotos = !_settings.HidePhotos;
         _settings.Save();
         await _again(null);
-    }, "ghost");
+    }, "link quiet");
 
     // ── photos ───────────────────────────────────────────────────────────────
 
@@ -169,9 +184,20 @@ public partial class MainWindow
             });
             items.AddRange(_settings.HidePhotos ? Enumerable.Repeat(new object(), month.Items.Count) : month.Items);
         }
+        var count = index.Months.Sum(month => month.Items.Count);
+        BeginLists(ChosenRows);
+        if (count == 0)
+        {
+            ShowLists(Tab.Photos, "", Ui.Head("Photos"), [], Empty("There are no photos in this vault"), _ => 0);
+            _again = _ => LoadPhotos();
+            return;
+        }
         var list = new ListBox
         {
             Classes = { "photos" },
+            // To the edges of the page, where nothing cuts off the light around a photo.
+            Margin = new Thickness(-26, -8, -26, -20),
+            Padding = new Thickness(26, 0, 26, 20),
             ItemsSource = items,
             SelectionMode = SelectionMode.Multiple,
             ItemsPanel = new FuncTemplate<Panel?>(() => new PhotoGrid()),
@@ -180,15 +206,11 @@ public partial class MainWindow
         };
         AutomationProperties.SetName(list, "Photos");
         NameTiles(list);
-        ShowList(Tab.Photos, list, items.Count == 0 ? "There are no photos in this vault" : null, items.Count == 0 ? null : HideSwitch());
+        OnPage(list, item => Open((Row)item));
+        ShowLists(Tab.Photos, "", Ui.Head("Photos", HideSwitch()), [ActionBar(Ui.Count(count, "photo or video", "photos and videos"))], list, _ => 260);
         _again = _ => LoadPhotos(list.Scroll?.Offset.Y ?? 0);
-        SetStatus(Contents(index.Months.Sum(month => month.Items.Count), "photo or video", "photos and videos"));
-        if (items.Count == 0) return;
-        FocusList(list);
         if (at > 0) list.Loaded += (_, _) => Dispatcher.UIThread.Post(() => list.Scroll!.Offset = new Vector(0, at), DispatcherPriority.Loaded);
     }
-
-    private static string Contents(int count, string one, string many) => count == 0 ? "" : Ui.Count(count, one, many);
 
     // ── documents ────────────────────────────────────────────────────────────
 
@@ -199,29 +221,18 @@ public partial class MainWindow
         VaultIndex? index = null;
         if (!await Run("Looking through the vault", async _ => index = await ReadIndex(), Kind.Short)) return;
         var rows = index!.Documents;
-        var list = RowList(rows, showFolder: true);
-        ShowList(Tab.Documents, list, rows.Count == 0 ? "There are no documents in this vault" : null);
+        BeginLists(ChosenRows);
+        if (rows.Count == 0)
+        {
+            ShowLists(Tab.Documents, "", Ui.Head("Documents"), [], Empty("There are no documents in this vault"), _ => 0);
+        }
+        else
+        {
+            var card = ListCard(null, RowList("Documents", rows, showFolder: true, select));
+            card.VerticalAlignment = VerticalAlignment.Top;
+            ShowLists(Tab.Documents, "", Ui.Head("Documents"), [ActionBar($"{Ui.Count(rows.Count, "file")}, {Ui.Size(rows.Sum(row => row.Entry.Size ?? 0))}")], card, _ => 172);
+        }
         _again = LoadDocuments;
-        SetStatus(rows.Count == 0 ? "" : $"{Ui.Count(rows.Count, "file")}, {Ui.Size(rows.Sum(row => row.Entry.Size ?? 0))}");
-        if (rows.Count == 0) return;
-        list.SelectedIndex = select is null ? -1 : rows.ToList().FindIndex(row => row.Path == select);
-        FocusList(list);
-    }
-
-    /// <summary>A page that is one list of the whole vault, with the actions for what is chosen in it below.</summary>
-    private void ShowList(Tab tab, ListBox list, string? empty, Control? extra = null)
-    {
-        _lists.Clear();
-        _lists.Add(list);
-        var actions = ActionBar();
-        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 14 };
-        layout.Children.Add(Ui.Ends(Ui.Heading(tab == Tab.Photos ? "Photos" : "Documents"), extra is null ? [] : [extra]));
-        var card = new Border { Classes = { "panel", "list" }, Child = empty is null ? list : Empty(empty, "") };
-        Grid.SetRow(card, 1);
-        layout.Children.Add(card);
-        Grid.SetRow(actions, 2);
-        layout.Children.Add(actions);
-        Show(layout, tab);
     }
 
     // ── a look at one ────────────────────────────────────────────────────────
@@ -289,16 +300,15 @@ public partial class MainWindow
             _firstField?.Focus();
         }
 
-        var bar = Ui.Ends(name,
-            Ui.Button("Previous", () => Step(-1), "ghost"), Ui.Button("Next", () => Step(1), "ghost"),
+        var bar = new Ends(name, Ui.Row(
+            Ui.Button("Previous", () => Step(-1), "second", Icons.Back), Ui.Button("Next", () => Step(1), "second", iconAfter: Icons.Next),
             Ui.Button("Save a copy", () =>
             {
                 var row = among[at];
                 Close();
                 SaveCopies([row]);
-            }, "ghost"),
-            Ui.Button("Close", Close, "ghost"));
-        bar.Margin = new Thickness(20, 14);
+            }, "second", Icons.Out),
+            Ui.Button("Close", Close, "second", Icons.Close))) { Margin = new Thickness(20, 14) };
         var viewer = new Grid { Classes = { "viewer" }, RowDefinitions = new RowDefinitions("Auto,*"), Focusable = true };
         viewer.Children.Add(bar);
         foreach (var control in new Control[] { image, problem })

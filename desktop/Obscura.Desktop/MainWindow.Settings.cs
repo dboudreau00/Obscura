@@ -1,5 +1,7 @@
 using System.Globalization;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Layout;
 using Obscura.Core;
 
@@ -10,8 +12,10 @@ public partial class MainWindow
 {
     private void ShowSettings()
     {
-        SetStatus("");
-        Show(Ui.Column(PasswordCard(), PhraseCard(), WaysInCard(), KeyBackupCard(), ExportCard(), LockCard()), Tab.Settings);
+        var cards = new Cards();
+        foreach (var card in new[] { PasswordCard(), PhraseCard(), WaysInCard(), KeyBackupCard(), ExportCard(), LockCard() }) cards.Children.Add(card);
+        var head = Ui.Head("Settings", new TextBlock { Text = VaultName, Classes = { "name" }, FontSize = 19, MaxWidth = 340, [TextElement.ForegroundProperty] = Application.Current!.FindResource("Muted") });
+        Show(Ui.Scrolling(new StackPanel { Spacing = 14, Margin = new Thickness(26, 18, 26, 40), Children = { head, cards } }), Tab.Settings);
     }
 
     // ── password and phrase ──────────────────────────────────────────────────
@@ -25,20 +29,19 @@ public partial class MainWindow
 
         // For someone who has forgotten the current one and opened the vault with the phrase.
         var phrase = Ui.PhraseBox("Your 24 words");
-        var hint = Ui.Faint("");
+        var hint = Ui.Hint();
         phrase.TextChanged += (_, _) => CheckPhrase(phrase.Text, hint);
-        phrase.IsVisible = hint.IsVisible = false;
-        var other = new Button { Content = "I forgot the current password" };
-        other.Classes.Add("ghost");
-        other.Click += (_, _) =>
+        phrase.IsVisible = false;
+        Button other = null!;
+        other = Ui.Button("I forgot the current password", () =>
         {
             var byPhrase = !phrase.IsVisible;
-            phrase.IsVisible = hint.IsVisible = byPhrase;
+            phrase.IsVisible = byPhrase;
             current.IsVisible = !byPhrase;
-            other.Content = byPhrase ? "Use the current password" : "I forgot the current password";
+            other.SetText(byPhrase ? "Use the current password" : "I forgot the current password");
             problem.Say(null);
             (byPhrase ? phrase : current).Focus();
-        };
+        }, "link flush");
 
         async void Change()
         {
@@ -93,7 +96,7 @@ public partial class MainWindow
                 "What a new password does not do",
                 "It protects this vault from now on. Whoever copied the folder before can still open that copy with the old password.",
                 "If you think that has happened, make a new vault and move your files there.")),
-            current, phrase, hint, next, repeat, problem, Ui.Row(Ui.Button("Change the password", Change, "ghost"), other));
+            new StackPanel { Children = { Ui.Field(current), Ui.Field(phrase, hint) } }, Ui.Field(next), Ui.Field(repeat), problem, new Ends(Ui.Button("Change the password", Change, "second"), other));
     }
 
     private Border PhraseCard()
@@ -107,7 +110,7 @@ public partial class MainWindow
         }
         return Ui.Panel(Ui.Heading("Recovery phrase"),
             Ui.Muted("The words cannot be shown again. If you do not have them any more, make new ones."),
-            Ui.Row(Ui.Button("Make a new phrase", Ask_, "ghost")));
+            Ui.Row(Ui.Button("Make a new phrase", Ask_, "second")));
     }
 
     private static string NameOf(KeyWrap wrap) => wrap.Type switch
@@ -131,7 +134,7 @@ public partial class MainWindow
             // The password and the phrase are replaced, not removed. What is left to remove is a passkey or a device.
             if (wrap.Type is not ("password" or "recovery"))
             {
-                var remove = Ui.Button("Remove", () => RemoveWay(wrap), "ghost small");
+                var remove = Ui.Button("Remove", () => RemoveWay(wrap), "link flush danger");
                 Grid.SetColumn(remove, 1);
                 line.Children.Add(remove);
             }
@@ -155,15 +158,15 @@ public partial class MainWindow
         var passphrase = Ui.Secret("Passphrase for the backup");
         var repeat = Ui.Secret("The passphrase again");
         var phrase = Ui.PhraseBox("Your 24 words");
-        var hint = Ui.Faint("");
+        var hint = Ui.Hint();
         var problem = Ui.Problem();
         phrase.TextChanged += (_, _) => CheckPhrase(phrase.Text, hint);
 
         var byPassphrase = new RadioButton { Content = "Seal it with a passphrase", IsChecked = true, GroupName = "seal" };
         var byPhrase = new RadioButton { Content = "Seal it with the recovery phrase", GroupName = "seal" };
         var open = new RadioButton { Content = "Leave it open", GroupName = "seal" };
-        var forPassphrase = new StackPanel { Spacing = 12, Children = { passphrase, repeat } };
-        var forPhrase = new StackPanel { Spacing = 6, Children = { phrase, hint }, IsVisible = false };
+        var forPassphrase = new StackPanel { Spacing = 14, Children = { Ui.Field(passphrase), Ui.Field(repeat) } };
+        var forPhrase = new StackPanel { Children = { Ui.Field(phrase, hint) }, IsVisible = false };
         var forOpen = Ui.Muted("Whoever gets the file can try passwords on it as fast as their computer allows. Only a strong password holds up to that.");
         forOpen.IsVisible = false;
         void Chosen()
@@ -174,6 +177,9 @@ public partial class MainWindow
             problem.Say(null);
         }
         foreach (var choice in new[] { byPassphrase, byPhrase, open }) choice.IsCheckedChanged += (_, _) => Chosen();
+
+        var how = new StackPanel { Spacing = 2, Children = { byPassphrase, byPhrase, open } };
+        var fill = new StackPanel { Spacing = 14 };
 
         async void Save()
         {
@@ -205,13 +211,15 @@ public partial class MainWindow
             Notify("Key backup saved. Keep it apart from the vault, so that one accident does not take both.");
         }
 
-        return Ui.Panel(
+        foreach (var control in new Control[] { forPassphrase, forPhrase, forOpen, problem, Ui.Button("Save a key backup", Save, "wide") }) fill.Children.Add(control);
+        var card = Ui.Panel(
             Ui.Row(Ui.Heading("Key backup"), Ui.Info(
                 "What it is for",
                 "One small file in the vault folder opens everything else. If it is lost or damaged, no password helps. A key backup is a copy of it.",
                 "It does not contain your files. Keep a copy of the vault folder as well.")),
-            byPassphrase, forPassphrase, byPhrase, forPhrase, open, forOpen, problem,
-            Ui.Row(Ui.Button("Save a key backup", Save, "ghost")));
+            new SideBySide { Children = { how, fill } });
+        card.SetValue(Cards.IsWideProperty, true);
+        return card;
     }
 
     // ── export ───────────────────────────────────────────────────────────────
@@ -219,7 +227,7 @@ public partial class MainWindow
     private Border ExportCard() => Ui.Panel(
         Ui.Heading("Export everything"),
         Ui.Muted("A ZIP file with all your files, decrypted. Anyone can open it."),
-        Ui.Row(Ui.Button("Export everything", ExportAll, "ghost")));
+        Ui.Row(Ui.Button("Export everything", ExportAll, "second")));
 
     private async void ExportAll()
     {
@@ -257,6 +265,6 @@ public partial class MainWindow
             {
                 LockNow();
                 ChooseFolder();
-            }, "ghost")));
+            }, "second")));
     }
 }

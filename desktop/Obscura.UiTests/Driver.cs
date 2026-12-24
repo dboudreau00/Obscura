@@ -8,6 +8,7 @@ using Avalonia.Input;
 using Avalonia.Input.Raw;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -58,8 +59,11 @@ internal sealed class Driver : IDisposable
     /// <summary>How large the window is. Null for the size it opens with.</summary>
     public static Size? Size { get; set; }
 
+    /// <summary>How many pixels there are for each unit of length.</summary>
+    public static double Scale { get; set; } = 1;
+
     public string Home { get; } = Path.Combine(Path.GetTempPath(), $"obscura-ui-{Guid.NewGuid():N}");
-    public string VaultFolder => Path.Combine(Home, "vault");
+    public string VaultFolder { get => field.Length > 0 ? field : Path.Combine(Home, "vault"); init; } = "";
     public ReadyAnswers Pickers { get; } = new();
     public Settings Settings { get; }
 
@@ -82,6 +86,8 @@ internal sealed class Driver : IDisposable
 
     public Driver()
     {
+        // Not by how this computer is set up.
+        Motion.Forced ??= true;
         Directory.CreateDirectory(VaultFolder);
         Settings = Settings.Load(Path.Combine(Home, "settings.json"));
     }
@@ -104,6 +110,15 @@ internal sealed class Driver : IDisposable
     {
         Window = new MainWindow(withVault ? ["--vault", VaultFolder] : [], Settings) { Pickers = Pickers, Now = () => Clock, PieceDone = _go.Wait };
         if (Size is { } size) (Window.Width, Window.Height) = (size.Width, size.Height);
+        if (Scale != 1)
+        {
+            // Without a display, another scaling of the window is applied twice. So the window stays as it is and what
+            // is in it is laid out larger.
+            var content = (Control)Window.Content!;
+            Window.Content = null;
+            Window.Content = new LayoutTransformControl { LayoutTransform = new ScaleTransform(Scale, Scale), Child = content };
+            (Window.Width, Window.Height) = (Window.Width * Scale, Window.Height * Scale);
+        }
         Window.Show();
         await Settle();
     }
@@ -122,7 +137,10 @@ internal sealed class Driver : IDisposable
 
     /// <summary>A button by its text. While a dialog is open the ones in it come first, as they do for a person.</summary>
     public Button? Find(string text) => Window.FindControl<Panel>("Overlay")!.GetVisualDescendants().OfType<Button>()
-        .Concat(All<Button>()).FirstOrDefault(button => button.Content as string == text);
+        .Concat(All<Button>()).FirstOrDefault(button => TextOf(button) == text || button.Content as string == text);
+
+    /// <summary>What a button is called, which is also what a screen reader reads out.</summary>
+    private static string? TextOf(Button button) => AutomationProperties.GetName(button) ?? button.Content as string;
 
     /// <summary>Everything that can be read on the screen.</summary>
     public string Screen => string.Join(" | ", All<TextBlock>().Select(block => block.Text).Where(text => !string.IsNullOrWhiteSpace(text)));
@@ -135,7 +153,11 @@ internal sealed class Driver : IDisposable
     public string PopupText => string.Join(" | ", All<Button>().Select(button => button.Flyout).OfType<Flyout>().Where(flyout => flyout.IsOpen)
         .SelectMany(flyout => ((Visual)flyout.Content!).GetVisualDescendants().OfType<TextBlock>()).Select(block => block.Text));
 
-    public string Status => Window.FindControl<TextBlock>("StatusText")!.Text ?? "";
+    /// <summary>What is being worked on, and otherwise what the bar over the lists says about the page.</summary>
+    public string Status => (IsBusy ? Window.FindControl<TextBlock>("JobText") : All<TextBlock>().FirstOrDefault(block => block.Classes.Contains("summary")))?.Text ?? "";
+
+    /// <summary>The page that asks for the password.</summary>
+    public bool IsLocked => Buttons.Any(text => text == "Unlock" || text.StartsWith("Wait "));
 
     /// <summary>The lists of the page, without the strip of photos over them.</summary>
     private IEnumerable<ListBox> Lists => All<ListBox>().Where(list => !list.Classes.Contains("film"));
@@ -158,7 +180,7 @@ internal sealed class Driver : IDisposable
 
     /// <summary>The numbers next to the folders.</summary>
     public string Counts => string.Join(" | ", All<ListBoxItem>().Where(line => line.DataContext is MainWindow.Row { Entry.IsDirectory: true })
-        .Select(line => string.Join(" ", line.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text).Where(text => !string.IsNullOrEmpty(text) && text != "▸"))));
+        .Select(line => string.Join(" ", line.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text).Where(text => !string.IsNullOrEmpty(text)))));
 
     /// <summary>Wait until each photo on the screen has its picture, or the sign that says there is none.</summary>
     public Task Pictures() => Until(() => Tiles.Count > 0 && Tiles.All(tile => tile.HasPicture || tile.HasSign), "the pictures");
@@ -168,17 +190,17 @@ internal sealed class Driver : IDisposable
         ? overlay.GetVisualDescendants().OfType<Image>().FirstOrDefault(image => image.Source is not null)
         : null;
 
-    public TextBox Box(string placeholder) =>
-        All<TextBox>().FirstOrDefault(box => box.PlaceholderText == placeholder) ?? throw new Failed($"no box \"{placeholder}\" on: {Screen}");
+    public TextBox Box(string label) =>
+        All<TextBox>().FirstOrDefault(box => AutomationProperties.GetName(box) == label) ?? throw new Failed($"no box \"{label}\" on: {Screen}");
 
-    public bool HasBox(string placeholder) => All<TextBox>().Any(box => box.PlaceholderText == placeholder);
+    public bool HasBox(string label) => All<TextBox>().Any(box => AutomationProperties.GetName(box) == label);
 
-    public IEnumerable<string> Buttons => All<Button>().Select(button => button.Content as string ?? "?");
+    public IEnumerable<string> Buttons => All<Button>().Select(button => TextOf(button) ?? "?");
 
     public bool IsBusy => Window.IsBusy;
 
     /// <summary>How far the bar is, from 0 to 1.</summary>
-    public double Progress => Window.FindControl<ProgressBar>("Bar")! is { IsVisible: true } bar ? bar.Value / 100 : 0;
+    public double Progress => Window.FindControl<ProgressBar>("Bar")! is { IsEffectivelyVisible: true } bar ? bar.Value / 100 : 0;
 
     // ── doing ────────────────────────────────────────────────────────────────
 
@@ -232,7 +254,7 @@ internal sealed class Driver : IDisposable
     /// <summary>Click a button and go on at once.</summary>
     public void ClickNow(string text, bool evenIfOff = false)
     {
-        var button = Find(text) ?? throw new Failed($"no button \"{text}\" on: {string.Join(" | ", All<Button>().Select(b => b.Content))}");
+        var button = Find(text) ?? throw new Failed($"no button \"{text}\" on: {string.Join(" | ", Buttons)}");
         if (!button.IsEffectivelyEnabled && !evenIfOff) throw new Failed($"the button \"{text}\" is off");
         ClickAt(CentreOf(button));
     }
@@ -275,15 +297,15 @@ internal sealed class Driver : IDisposable
         return longest;
     }
 
-    public async Task Type(string placeholder, string text)
+    public async Task Type(string label, string text)
     {
-        var box = Box(placeholder);
+        var box = Box(label);
         ClickAt(CentreOf(box));
         box.SelectAll();
         if (text.Length == 0) box.Text = "";
         else Window.KeyTextInput(text);
         await Task.Delay(1);
-        if (box.Text != text) throw new Failed($"typed \"{text}\" into \"{placeholder}\" and it holds \"{box.Text}\"");
+        if (box.Text != text) throw new Failed($"typed \"{text}\" into \"{label}\" and it holds \"{box.Text}\"");
     }
 
     public async Task Press(Key key, RawInputModifiers modifiers = RawInputModifiers.None)
@@ -324,8 +346,19 @@ internal sealed class Driver : IDisposable
         await Settle();
     }
 
+    public ListBoxItem LineOf(string name) => RowOf(name);
+
+    public ListBoxItem PhotoLine(string name) => PhotoOf(name);
+
+    /// <summary>Open a list of choices and leave it open.</summary>
+    public async Task Unfold(string list)
+    {
+        ClickAt(CentreOf(All<ComboBox>().First(box => AutomationProperties.GetName(box) == list)));
+        await Settle();
+    }
+
     /// <summary>What is chosen, in all lists of the page.</summary>
-    public string Chosen => string.Join(" | ", All<ListBox>().SelectMany(list => list.SelectedItems!.Cast<object>()).Select(NameOf));
+    public string Chosen => string.Join(" | ", All<ListBox>().SelectMany(list => list.Selection.SelectedIndexes.Order().Select(index => list.Items[index])).Select(NameOf));
 
     /// <summary>Open the menu of a line with its dots, or with the right button, and choose something in it. Null leaves it open.</summary>
     public async Task Menu(string name, string? choice, bool byDots = false)
@@ -444,11 +477,61 @@ internal sealed class Driver : IDisposable
     public async Task Shot(string name)
     {
         if (Shots is null || Window is null) return;
-        // Let the cross-fade finish.
-        await Task.Delay(350);
+        // Let the page fade in, its panels come up and the lock arrive.
+        await Task.Delay(1000);
         Directory.CreateDirectory(Shots);
         Window.CaptureRenderedFrame()?.Save(Path.Combine(Shots, $"{name}.png"), PngBitmapEncoderOptions.Default);
     }
+
+    private int _pictures;
+
+    /// <summary>A picture for people to look at, without the mouse on anything.</summary>
+    public async Task Picture(string name, bool settled = true, Control? under = null)
+    {
+        Window.MouseMove(under is null ? new Point(1, 1) : CentreOf(under), RawInputModifiers.None);
+        await Task.Delay(settled ? 1100 : 150);
+        Directory.CreateDirectory(Shots!);
+        Window.CaptureRenderedFrame()!.Save(Path.Combine(Shots!, $"{++_pictures:D2}-{name}.png"), PngBitmapEncoderOptions.Default);
+    }
+
+    // ── what only the pixels tell ────────────────────────────────────────────
+
+    /// <summary>The control that has the keyboard.</summary>
+    public Control Focused => Window.FocusManager!.GetFocusedElement() as Control ?? throw new Failed("nothing has the keyboard");
+
+    /// <summary>What a control is, for a message about it.</summary>
+    public static string Describe(Control control) => $"{control.GetType().Name} \"{(control is Button button ? TextOf(button) : AutomationProperties.GetName(control))}\"";
+
+    /// <summary>
+    /// Whether it can be seen where the keyboard is: a pale ring around a button and inside a line or a photo, or the gold
+    /// edge of a box. Looked for around the middle of the upper edge of the control.
+    /// </summary>
+    public bool ShowsFocus()
+    {
+        var focused = Focused;
+        var at = CentreOf(focused);
+        var top = focused.TranslatePoint(default, Window)!.Value.Y;
+        using var frame = Window.CaptureRenderedFrame()!;
+        var column = new byte[15 * 4];
+        var from = new PixelRect((int)at.X, Math.Clamp((int)top - 7, 0, frame.PixelSize.Height - 15), 1, 15);
+        var pinned = System.Runtime.InteropServices.GCHandle.Alloc(column, System.Runtime.InteropServices.GCHandleType.Pinned);
+        frame.CopyPixels(from, pinned.AddrOfPinnedObject(), column.Length, 4);
+        pinned.Free();
+        var wanted = focused is TextBox ? Color.Parse("#E3B23C") : Color.Parse("#FBEEC9");
+        var isRgb = frame.Format == PixelFormats.Rgba8888;
+        return Enumerable.Range(0, 15).Any(y =>
+        {
+            var (first, green, last) = (column[y * 4], column[y * 4 + 1], column[y * 4 + 2]);
+            var (red, blue) = isRgb ? (first, last) : (last, first);
+            return Math.Abs(red - wanted.R) < 26 && Math.Abs(green - wanted.G) < 26 && Math.Abs(blue - wanted.B) < 26;
+        });
+    }
+
+    /// <summary>Open an "i" bubble and leave it open.</summary>
+    public void BubbleNow(string title) => ClickNow(title);
+
+    /// <summary>Bring a button onto the screen.</summary>
+    public void ScrollTo(string text) => CentreOf(Find(text)!);
 
     public void Dispose()
     {

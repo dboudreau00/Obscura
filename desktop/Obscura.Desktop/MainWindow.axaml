@@ -4,49 +4,63 @@
         x:Class="Obscura.Desktop.MainWindow"
         Title="Obscura"
         Icon="avares://Obscura.Desktop/Assets/obscura.ico"
-        Width="1000" Height="720"
+        Width="1100" Height="720"
         MinWidth="720" MinHeight="560">
 
   <Panel>
-    <Grid RowDefinitions="Auto,Auto,*,Auto">
+    <Panel IsHitTestVisible="False">
+      <Border Classes="ground" />
+      <Border Classes="pool left" />
+      <Border Classes="pool right" />
+      <Border x:Name="PoolBehindLock" Classes="pool middle" />
+    </Panel>
 
-      <!-- Masthead. The lock is the app's state indicator, not an illustration: it sits closed, works
-           visibly while Argon2 grinds, strains and drops back when a password is wrong, and swings
-           open on success. -->
-      <Border Grid.Row="0" Padding="28,22,28,18">
-        <Grid ColumnDefinitions="Auto,*,Auto">
-          <local:LockMark x:Name="HeaderLock" Grid.Column="0" Width="52" Height="53.7" VerticalAlignment="Center" />
-          <StackPanel Grid.Column="1" Margin="18,0" VerticalAlignment="Center" Spacing="2">
-            <TextBlock Classes="wordmark" Text="OBSCURA" />
-            <TextBlock x:Name="FolderText" Classes="faint" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+    <Grid x:Name="Frame" ColumnDefinitions="Auto,*">
+      <!-- The lock is the app's state indicator, not an illustration: it sits closed, works visibly while Argon2
+           grinds, strains and drops back when a password is wrong, and swings open on success. -->
+      <Border x:Name="Side" Grid.Column="0" Classes="side" IsVisible="False">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top" Spacing="4">
+            <local:LockMark x:Name="SideLock" Width="68" HorizontalAlignment="Center" />
+            <TextBlock Classes="wordmark" Text="OBSCURA" FontSize="18" LetterSpacing="3.6" Padding="3.6,0,0,0" />
           </StackPanel>
-          <StackPanel x:Name="Tabs" Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" />
-        </Grid>
+          <Button x:Name="LockButton" DockPanel.Dock="Bottom" Classes="second" Content="Lock" HorizontalAlignment="Stretch" TabIndex="2" />
+          <StackPanel x:Name="Nav" Spacing="4" Margin="0,22,0,0" KeyboardNavigation.TabIndex="1" />
+        </DockPanel>
       </Border>
 
-      <!-- What happened, and what to do about it. The status bar is too small and too short-lived for that. -->
-      <Border x:Name="Notice" Grid.Row="1" Classes="notice" IsVisible="False" Margin="28,0,28,14">
-        <Grid ColumnDefinitions="*,Auto,Auto">
-          <TextBlock x:Name="NoticeText" Grid.Column="0" VerticalAlignment="Center"
-                     AutomationProperties.LiveSetting="Assertive" />
-          <Button x:Name="NoticeAction" Grid.Column="1" Classes="ghost" Margin="14,0,0,0" IsVisible="False" />
-          <Button x:Name="NoticeClose" Grid.Column="2" Classes="ghost" Content="Close" Margin="8,0,0,0" />
-        </Grid>
-      </Border>
+      <Grid Grid.Column="1" RowDefinitions="*,Auto">
+        <ContentControl x:Name="Screen" Classes="screen" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+        <Border x:Name="Fade" Classes="fade" IsVisible="False" />
 
-      <ContentControl x:Name="Screen" Grid.Row="2" Classes="screen" Margin="28,0,28,20"
-                      HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+        <!-- Under the page and not over it, so that no button is ever behind it. What is at the top of the page stays
+             where it is when this comes and goes. -->
+        <Panel x:Name="Below" Grid.Row="1" HorizontalAlignment="Center" Margin="20,0">
+          <!-- What is being worked on, once it takes longer than a moment. -->
+          <Border x:Name="Job" Classes="panel" IsVisible="False" Width="470" Margin="0,4,0,18">
+            <Panel>
+              <Border Classes="glint" />
+              <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" Margin="22,12,12,14">
+                <TextBlock x:Name="JobText" Classes="name" FontSize="17" VerticalAlignment="Center" MinHeight="24"
+                           AutomationProperties.LiveSetting="Polite" />
+                <Button x:Name="CancelButton" Grid.Column="1" Classes="link" Content="Cancel" />
+                <ProgressBar x:Name="Bar" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,10,2" />
+              </Grid>
+            </Panel>
+          </Border>
 
-      <Border Grid.Row="3" Classes="status">
-        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto">
-          <Ellipse x:Name="Beacon" Grid.Column="0" Width="7" Height="7" VerticalAlignment="Center" Margin="0,0,10,0" />
-          <TextBlock x:Name="StatusText" Grid.Column="1" Classes="faint" VerticalAlignment="Center"
-                     TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-          <ProgressBar x:Name="Bar" Grid.Column="2" Width="180" Margin="14,0" VerticalAlignment="Center" IsVisible="False" />
-          <Button x:Name="CancelButton" Grid.Column="3" Classes="ghost small" Content="Cancel" Margin="0,0,14,0" IsVisible="False" />
-          <TextBlock x:Name="StatusRight" Grid.Column="4" Classes="faint" VerticalAlignment="Center" />
-        </Grid>
-      </Border>
+          <!-- What happened, and what to do about it. -->
+          <Border x:Name="Notice" Classes="notice" IsVisible="False" MaxWidth="760" Margin="0,4,0,18">
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+              <Panel x:Name="NoticeSign" Margin="0,0,12,0" VerticalAlignment="Center" />
+              <TextBlock x:Name="NoticeText" Grid.Column="1" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,4"
+                         AutomationProperties.LiveSetting="Assertive" />
+              <Button x:Name="NoticeAction" Grid.Column="2" Classes="link" Margin="10,0,0,0" IsVisible="False" />
+              <Button x:Name="NoticeClose" Grid.Column="3" Classes="link" Margin="4,0,0,0" AutomationProperties.Name="Close" />
+            </Grid>
+          </Border>
+        </Panel>
+      </Grid>
     </Grid>
 
     <Panel x:Name="Overlay" Classes="scrim" IsVisible="False" />

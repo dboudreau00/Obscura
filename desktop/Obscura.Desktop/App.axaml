@@ -4,6 +4,86 @@
              x:Class="Obscura.Desktop.App"
              RequestedThemeVariant="Dark">
 
+  <!--
+    What the app is made of, in one place. The same values as in apps/web/src/styles.css and in the Compose theme.
+
+    Dark panels on a dark ground, lit from above left, and one gold accent that is rationed: a page has one filled gold
+    button. Names and titles are set in the serif face of the system, controls in the one of its interface, and words to
+    be copied in a face of one width. No font is shipped.
+  -->
+  <Application.Resources>
+    <FontFamily x:Key="Serif">Georgia, Noto Serif, DejaVu Serif, Liberation Serif, serif</FontFamily>
+    <FontFamily x:Key="Sans">Segoe UI, Inter, sans-serif</FontFamily>
+    <FontFamily x:Key="Mono">Consolas, Cascadia Mono, DejaVu Sans Mono, Liberation Mono, monospace</FontFamily>
+
+    <SolidColorBrush x:Key="Text">#F4EFE4</SolidColorBrush>
+    <!-- 9:1 on a panel. There is no fainter one: what is worth writing is worth being read. -->
+    <SolidColorBrush x:Key="Muted">#BBB5A9</SolidColorBrush>
+    <SolidColorBrush x:Key="Accent">#F5D181</SolidColorBrush>
+    <SolidColorBrush x:Key="Danger">#FF9297</SolidColorBrush>
+    <SolidColorBrush x:Key="OnGold">#1A1102</SolidColorBrush>
+    <SolidColorBrush x:Key="Line">#2A2A36</SolidColorBrush>
+    <SolidColorBrush x:Key="Sunken">#09090E</SolidColorBrush>
+    <SolidColorBrush x:Key="Hover">#12FFFFFF</SolidColorBrush>
+
+    <LinearGradientBrush x:Key="Panel" StartPoint="0%,0%" EndPoint="100%,100%">
+      <GradientStop Color="#1B1B25" Offset="0" />
+      <GradientStop Color="#15151D" Offset="0.65" />
+      <GradientStop Color="#121219" Offset="1" />
+    </LinearGradientBrush>
+
+    <!-- Metal, lit from above. -->
+    <LinearGradientBrush x:Key="Metal" StartPoint="48.7%,-32%" EndPoint="51.3%,132%">
+      <GradientStop Color="#FFE4A1" Offset="0" />
+      <GradientStop Color="#F5D181" Offset="0.16" />
+      <GradientStop Color="#E3B23C" Offset="0.56" />
+      <GradientStop Color="#B8892A" Offset="1" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="MetalLit" StartPoint="48.7%,-32%" EndPoint="51.3%,132%">
+      <GradientStop Color="#FFFBB9" Offset="0" />
+      <GradientStop Color="#FFE68E" Offset="0.16" />
+      <GradientStop Color="#FAC442" Offset="0.56" />
+      <GradientStop Color="#CA972E" Offset="1" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="MetalPressed" StartPoint="48.7%,-32%" EndPoint="51.3%,132%">
+      <GradientStop Color="#EBD294" Offset="0" />
+      <GradientStop Color="#E1C077" Offset="0.16" />
+      <GradientStop Color="#D1A437" Offset="0.56" />
+      <GradientStop Color="#A97E27" Offset="1" />
+    </LinearGradientBrush>
+
+    <!-- The same for a button as wide as its panel. The slant of the light is measured along the width, so there it needs less. -->
+    <LinearGradientBrush x:Key="MetalWide" StartPoint="49%,-46%" EndPoint="51%,146%">
+      <GradientStop Color="#FFE4A1" Offset="0" />
+      <GradientStop Color="#F5D181" Offset="0.16" />
+      <GradientStop Color="#E3B23C" Offset="0.56" />
+      <GradientStop Color="#B8892A" Offset="1" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="MetalWideLit" StartPoint="49%,-46%" EndPoint="51%,146%">
+      <GradientStop Color="#FFFBB9" Offset="0" />
+      <GradientStop Color="#FFE68E" Offset="0.16" />
+      <GradientStop Color="#FAC442" Offset="0.56" />
+      <GradientStop Color="#CA972E" Offset="1" />
+    </LinearGradientBrush>
+
+    <LinearGradientBrush x:Key="Raised" StartPoint="0%,0%" EndPoint="0%,100%">
+      <GradientStop Color="#22222D" Offset="0" />
+      <GradientStop Color="#191921" Offset="1" />
+    </LinearGradientBrush>
+
+    <LinearGradientBrush x:Key="Chosen" StartPoint="0%,0%" EndPoint="100%,0%">
+      <GradientStop Color="#28E3B23C" Offset="0" />
+      <GradientStop Color="#0CE3B23C" Offset="1" />
+    </LinearGradientBrush>
+
+    <!-- The list that folds out takes its look from these names and from no style. -->
+    <SolidColorBrush x:Key="ComboBoxDropDownBackground">#1B1B25</SolidColorBrush>
+    <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush">#41414E</SolidColorBrush>
+    <CornerRadius x:Key="OverlayCornerRadius">10</CornerRadius>
+
+    <BoxShadows x:Key="Halo">0 0 0 1 #BCE3B23C, 0 0 0 4 #10E3B23C, 0 0 28 0 #26E3B23C</BoxShadows>
+  </Application.Resources>
+
   <Application.Styles>
     <!-- Radio buttons, boxes to tick and lists take their color from here. Without it they are blue. -->
     <FluentTheme>
@@ -12,311 +92,569 @@
       </FluentTheme.Palettes>
     </FluentTheme>
 
-    <!--
-      The design system, in one place.
-
-      Same tokens as apps/web/src/styles.css and the Compose theme: one gold accent, a warm
-      near-black ground, and generous spacing. Everything gold is earned — it marks the thing you
-      can act on.
-    -->
     <Style Selector="Window">
       <Setter Property="Background" Value="#07070A" />
-      <Setter Property="FontFamily" Value="Segoe UI, Inter, sans-serif" />
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="FontFamily" Value="{DynamicResource Sans}" />
+      <Setter Property="FontSize" Value="14" />
       <Setter Property="TransparencyLevelHint" Value="None" />
     </Style>
 
-    <!-- The line at the bottom of the window. -->
-    <Style Selector="Border.status">
-      <Setter Property="Background" Value="#0B0B0F" />
-      <Setter Property="BorderBrush" Value="#1E1E28" />
-      <Setter Property="BorderThickness" Value="0,1,0,0" />
-      <Setter Property="Padding" Value="20,8" />
-      <Setter Property="MinHeight" Value="38" />
-    </Style>
-    <Style Selector="Border.status Ellipse">
-      <Setter Property="Fill" Value="#8F8877" />
-    </Style>
+    <!-- ── the ground: near black, with pools of warm light that stand still ── -->
 
-    <!-- What lies over the window while it asks something. -->
-    <Style Selector="Panel.scrim">
-      <Setter Property="Background" Value="#D907070A" />
-    </Style>
-
-    <Style Selector="TextBlock">
-      <Setter Property="Foreground" Value="#F4EFE4" />
-      <Setter Property="TextWrapping" Value="Wrap" />
-    </Style>
-
-    <Style Selector="TextBlock.wordmark">
-      <Setter Property="FontFamily" Value="Georgia, Palatino Linotype, serif" />
-      <Setter Property="FontSize" Value="30" />
-      <Setter Property="Foreground" Value="#E3B23C" />
-      <Setter Property="LetterSpacing" Value="5" />
-    </Style>
-
-    <Style Selector="TextBlock.title">
-      <Setter Property="FontSize" Value="19" />
-      <Setter Property="FontWeight" Value="SemiBold" />
-    </Style>
-
-    <Style Selector="TextBlock.muted">
-      <Setter Property="Foreground" Value="#B6AE9C" />
-      <Setter Property="FontSize" Value="13" />
-    </Style>
-
-    <!-- 5:1 on a card. The first version had 4.1:1, too little for text this small. -->
-    <Style Selector="TextBlock.faint">
-      <Setter Property="Foreground" Value="#8F8877" />
-      <Setter Property="FontSize" Value="12" />
-    </Style>
-
-    <Style Selector="TextBlock.mono">
-      <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, monospace" />
-      <Setter Property="Foreground" Value="#F5D181" />
-    </Style>
-
-    <!-- Panels: a dark card with a single gold hairline along the top edge, which is what stops a
-         stack of dark rectangles reading as one undifferentiated slab. -->
-    <Style Selector="Border.panel">
-      <Setter Property="Background" Value="#15151D" />
-      <Setter Property="BorderBrush" Value="#1E1E28" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="14" />
-      <Setter Property="Padding" Value="20" />
-    </Style>
-
-    <Style Selector="Border.list">
-      <Setter Property="Padding" Value="8" />
-      <Setter Property="ClipToBounds" Value="True" />
-    </Style>
-
-    <Style Selector="Border.notice">
-      <Setter Property="Background" Value="#1B1B25" />
-      <Setter Property="BorderBrush" Value="#73E3B23C" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="10" />
-      <Setter Property="Padding" Value="16,10" />
-    </Style>
-    <Style Selector="Border.notice.bad">
-      <Setter Property="BorderBrush" Value="#E56B73" />
-    </Style>
-
-    <Style Selector="ComboBox">
-      <Setter Property="Background" Value="#07070A" />
-      <Setter Property="BorderBrush" Value="#2A2A36" />
-      <Setter Property="CornerRadius" Value="8" />
-      <Setter Property="Padding" Value="12,8" />
-    </Style>
-    <Style Selector="ComboBox:pointerover /template/ Border#Background">
-      <Setter Property="Background" Value="#07070A" />
-      <Setter Property="BorderBrush" Value="#40E3B23C" />
-    </Style>
-
-    <!-- The "i" bubbles are windows of their own, so nothing set on Window reaches them. -->
-    <Style Selector="FlyoutPresenter">
-      <Setter Property="Background" Value="#1B1B25" />
-      <Setter Property="BorderBrush" Value="#73E3B23C" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="10" />
-      <Setter Property="Padding" Value="16,14" />
-      <Setter Property="MaxWidth" Value="440" />
-      <Setter Property="FontFamily" Value="Segoe UI, Inter, sans-serif" />
-    </Style>
-
-    <Style Selector="Border.hairline">
-      <Setter Property="Height" Value="1" />
+    <Style Selector="Border.ground">
       <Setter Property="Background">
         <Setter.Value>
-          <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%">
-            <GradientStop Color="#00E3B23C" Offset="0" />
-            <GradientStop Color="#73E3B23C" Offset="0.22" />
-            <GradientStop Color="#1FE3B23C" Offset="0.6" />
+          <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+            <GradientStop Color="#101016" Offset="0" />
+            <GradientStop Color="#07070A" Offset="0.82" />
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style Selector="Border.pool.left">
+      <Setter Property="Background">
+        <Setter.Value>
+          <RadialGradientBrush Center="18%,-5%" GradientOrigin="18%,-5%" RadiusX="553" RadiusY="357">
+            <GradientStop Color="#19E3B23C" Offset="0" />
             <GradientStop Color="#00E3B23C" Offset="1" />
+          </RadialGradientBrush>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style Selector="Border.pool.right">
+      <Setter Property="Background">
+        <Setter.Value>
+          <RadialGradientBrush Center="98%,12%" GradientOrigin="98%,12%" RadiusX="410" RadiusY="260">
+            <GradientStop Color="#10E3B23C" Offset="0" />
+            <GradientStop Color="#00E3B23C" Offset="1" />
+          </RadialGradientBrush>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style Selector="Border.pool.middle">
+      <Setter Property="Background">
+        <Setter.Value>
+          <RadialGradientBrush Center="50%,17%" GradientOrigin="50%,17%" RadiusX="420" RadiusY="273">
+            <GradientStop Color="#1FE3B23C" Offset="0" />
+            <GradientStop Color="#00E3B23C" Offset="1" />
+          </RadialGradientBrush>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- ── the side with the lock and the menu ── -->
+
+    <Style Selector="Border.side">
+      <Setter Property="Width" Value="202" />
+      <Setter Property="Padding" Value="15,14" />
+      <Setter Property="BorderBrush" Value="#302D29" />
+      <Setter Property="BorderThickness" Value="0,0,1,0" />
+      <Setter Property="Background">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%">
+            <GradientStop Color="#EB15151C" Offset="0" />
+            <GradientStop Color="#0C0C12" Offset="1" />
           </LinearGradientBrush>
         </Setter.Value>
       </Setter>
     </Style>
 
-    <Style Selector="Button">
-      <Setter Property="Background" Value="#E3B23C" />
-      <Setter Property="Foreground" Value="#1A1305" />
+    <Style Selector="TextBlock">
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style Selector="TextBlock.wordmark">
+      <Setter Property="FontFamily" Value="{DynamicResource Serif}" />
+      <Setter Property="TextWrapping" Value="NoWrap" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="Foreground">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0%,40%" EndPoint="100%,60%">
+            <GradientStop Color="#C79736" Offset="0" />
+            <GradientStop Color="#FFEEBC" Offset="0.45" />
+            <GradientStop Color="#E3B23C" Offset="0.73" />
+            <GradientStop Color="#C69740" Offset="1" />
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- ── text ── -->
+
+    <Style Selector="TextBlock.page">
+      <Setter Property="FontFamily" Value="{DynamicResource Serif}" />
+      <Setter Property="FontSize" Value="34" />
+      <Setter Property="LetterSpacing" Value="-0.8" />
+    </Style>
+    <Style Selector="TextBlock.title">
+      <Setter Property="FontFamily" Value="{DynamicResource Serif}" />
+      <Setter Property="FontSize" Value="21" />
+      <Setter Property="LetterSpacing" Value="-0.4" />
+    </Style>
+    <Style Selector="TextBlock.name">
+      <Setter Property="FontFamily" Value="{DynamicResource Serif}" />
+      <Setter Property="FontSize" Value="15" />
+      <Setter Property="TextWrapping" Value="NoWrap" />
+      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style Selector="TextBlock.muted">
+      <Setter Property="Foreground" Value="#D3CFC5" />
+      <Setter Property="LineHeight" Value="21" />
+    </Style>
+    <Style Selector="TextBlock.faint">
+      <Setter Property="Foreground" Value="{StaticResource Muted}" />
+      <Setter Property="FontSize" Value="13" />
+    </Style>
+    <Style Selector="TextBlock.label">
       <Setter Property="FontWeight" Value="SemiBold" />
-      <Setter Property="Padding" Value="16,9" />
-      <Setter Property="CornerRadius" Value="8" />
-      <Setter Property="BorderThickness" Value="0" />
-      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="TextBlock.problem">
+      <Setter Property="Foreground" Value="{StaticResource Danger}" />
+    </Style>
+    <Style Selector="TextBlock.mono">
+      <Setter Property="FontFamily" Value="{DynamicResource Mono}" />
+      <Setter Property="Foreground" Value="{StaticResource Accent}" />
     </Style>
 
-    <Style Selector="Button:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#F5D181" />
-      <Setter Property="Foreground" Value="#1A1305" />
-    </Style>
-
-    <Style Selector="Button:disabled /template/ ContentPresenter">
-      <Setter Property="Background" Value="#2A2A36" />
-      <Setter Property="Foreground" Value="#7D7768" />
-    </Style>
-
-    <Style Selector="Button.ghost">
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="Foreground" Value="#B6AE9C" />
-      <Setter Property="BorderBrush" Value="#2A2A36" />
-      <Setter Property="BorderThickness" Value="1" />
-    </Style>
-
-    <Style Selector="Button.ghost:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#1FE3B23C" />
-      <Setter Property="Foreground" Value="#F5D181" />
-      <Setter Property="BorderBrush" Value="#73E3B23C" />
-    </Style>
-
-    <Style Selector="Button.ghost:disabled /template/ ContentPresenter">
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="Foreground" Value="#4A463E" />
-      <Setter Property="BorderBrush" Value="#1E1E28" />
-    </Style>
-
-    <Style Selector="Button.small">
-      <Setter Property="Padding" Value="12,4" />
-      <Setter Property="FontSize" Value="12" />
-    </Style>
-
-    <!-- Tabs and the steps of a path: words, not boxes. -->
-    <Style Selector="Button.tab, Button.crumb">
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="Foreground" Value="#B6AE9C" />
-      <Setter Property="Padding" Value="12,8" />
-    </Style>
-    <Style Selector="Button.crumb">
-      <Setter Property="Padding" Value="8,6" />
-    </Style>
-    <Style Selector="Button.tab.current, Button.crumb.current">
-      <Setter Property="Foreground" Value="#E3B23C" />
-    </Style>
-    <Style Selector="Button.crumb:disabled /template/ ContentPresenter">
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="Foreground" Value="#7D7768" />
-    </Style>
-    <Style Selector="Button.tab:pointerover /template/ ContentPresenter, Button.crumb:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#1FE3B23C" />
-      <Setter Property="Foreground" Value="#F5D181" />
-    </Style>
-
-    <Style Selector="ProgressBar">
-      <Setter Property="Foreground" Value="#E3B23C" />
-      <Setter Property="Background" Value="#2A2A36" />
-      <Setter Property="MinHeight" Value="4" />
-      <Setter Property="Height" Value="4" />
-    </Style>
-
-    <Style Selector="TextBox">
-      <Setter Property="Background" Value="#07070A" />
-      <Setter Property="Foreground" Value="#F4EFE4" />
-      <Setter Property="BorderBrush" Value="#2A2A36" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="8" />
-      <Setter Property="Padding" Value="12,9" />
-      <Setter Property="CaretBrush" Value="#E3B23C" />
-      <Setter Property="SelectionBrush" Value="#4DE3B23C" />
-      <Setter Property="PlaceholderForeground" Value="#8F8877" />
-    </Style>
-
-    <!-- Avalonia 12 shows the placeholder at half opacity, which left ours at 2.35:1 against this
-         background. At full opacity it measures 5.7:1; under 4.5:1 is hard to read. The `:empty` is what
-         makes this win: the theme sets its value from a conditional style, and only another conditional
-         style outranks that. -->
-    <Style Selector="TextBox:empty /template/ TextBlock#PART_Placeholder">
-      <Setter Property="Opacity" Value="1" />
-    </Style>
-
-    <Style Selector="TextBox:pointerover /template/ Border#PART_BorderElement">
-      <Setter Property="BorderBrush" Value="#40E3B23C" />
-      <Setter Property="Background" Value="#07070A" />
-    </Style>
-    <Style Selector="TextBox:disabled /template/ Border#PART_BorderElement">
-      <Setter Property="BorderBrush" Value="#1E1E28" />
-      <Setter Property="Background" Value="#07070A" />
-    </Style>
-    <Style Selector="TextBox:focus /template/ Border#PART_BorderElement">
-      <Setter Property="BorderBrush" Value="#8CE3B23C" />
-    </Style>
-
-    <Style Selector="ListBox">
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="BorderThickness" Value="0" />
-    </Style>
-
-    <Style Selector="ListBoxItem">
-      <Setter Property="Padding" Value="10,9" />
-      <Setter Property="CornerRadius" Value="8" />
-    </Style>
-
-    <Style Selector="ListBoxItem:selected /template/ ContentPresenter">
-      <Setter Property="Background" Value="#1FE3B23C" />
-    </Style>
-
-    <!-- Photos: the picture is the surface, and its name lies on it. -->
     <Style Selector="Path.icon">
-      <Setter Property="Stroke" Value="#B6AE9C" />
       <Setter Property="StrokeThickness" Value="1.7" />
       <Setter Property="StrokeLineCap" Value="Round" />
       <Setter Property="StrokeJoin" Value="Round" />
     </Style>
+
+    <!-- ── panels ── -->
+
+    <Style Selector="Border.panel">
+      <Setter Property="Background" Value="{StaticResource Panel}" />
+      <Setter Property="BorderBrush" Value="#32323E" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="14" />
+      <Setter Property="BoxShadow" Value="inset 0 1 0 0 #07FFFFFF, 0 16 36 -20 #EE000000" />
+    </Style>
+    <!-- One line of light along the upper edge, off to the left, gone before the corners. -->
+    <Style Selector="Border.glint">
+      <Setter Property="Height" Value="1" />
+      <Setter Property="Margin" Value="10,-1,10,0" />
+      <Setter Property="VerticalAlignment" Value="Top" />
+      <Setter Property="IsHitTestVisible" Value="False" />
+      <Setter Property="Background">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%">
+            <GradientStop Color="#31F7CE78" Offset="0" />
+            <GradientStop Color="#ACF7CE78" Offset="0.32" />
+            <GradientStop Color="#00F7CE78" Offset="0.77" />
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style Selector="Border.rule">
+      <Setter Property="Height" Value="1" />
+      <Setter Property="Background" Value="#383843" />
+    </Style>
+
+    <!-- What happened. It lies over the page, so that nothing moves when it comes and goes. -->
+    <Style Selector="Border.notice">
+      <Setter Property="Background" Value="#25232A" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="20,7,8,7" />
+      <Setter Property="MinHeight" Value="48" />
+      <Setter Property="BoxShadow" Value="0 0 0 1 #BCE3B23C, 0 0 0 4 #10E3B23C, 0 0 28 0 #26E3B23C, 0 12 32 -6 #EE000000" />
+    </Style>
+    <Style Selector="Border.notice.bad">
+      <Setter Property="BoxShadow" Value="0 0 0 1 #BCFF9297, 0 0 0 4 #10FF9297, 0 0 28 0 #26FF9297, 0 12 32 -6 #EE000000" />
+    </Style>
+
+    <!-- Where a long page ends over the notice it fades into the ground. -->
+    <Style Selector="Border.fade">
+      <Setter Property="Height" Value="20" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
+      <Setter Property="IsHitTestVisible" Value="False" />
+      <Setter Property="Background">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+            <GradientStop Color="#0007070A" Offset="0" />
+            <GradientStop Color="#07070A" Offset="1" />
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- What lies over the window while it asks something. -->
+    <Style Selector="Panel.scrim">
+      <Setter Property="Background" Value="#B8000000" />
+    </Style>
+    <Style Selector="Border.panel.dialog">
+      <Setter Property="BorderBrush" Value="#B8892A" />
+      <Setter Property="BoxShadow" Value="0 28 60 -10 #F0000000, 0 0 45 0 #14E3B23C" />
+    </Style>
+
+    <!-- ── buttons ── -->
+
+    <Style Selector="Button">
+      <Setter Property="Background" Value="{StaticResource Metal}" />
+      <Setter Property="Foreground" Value="{StaticResource OnGold}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="Padding" Value="13,5" />
+      <Setter Property="MinHeight" Value="36" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Transitions" Value="{x:Null}" />
+      <Setter Property="FocusAdorner">
+        <FocusAdornerTemplate>
+          <Border BorderBrush="#FBEEC9" BorderThickness="2" CornerRadius="13" Margin="-5" AdornerLayer.IsClipEnabled="False" />
+        </FocusAdornerTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Button /template/ ContentPresenter">
+      <Setter Property="BoxShadow" Value="inset 0 1 0 0 #FFF2C6, inset 0 -2 0 0 #A1784D10, 0 3 8 0 #99000000, 0 0 23 0 #30E3B23C" />
+      <Setter Property="Transitions" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Button:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource MetalLit}" />
+      <Setter Property="Foreground" Value="{StaticResource OnGold}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BoxShadow" Value="inset 0 1 0 0 #FFF6D4, 0 0 27 0 #58E3B23C" />
+    </Style>
+    <Style Selector="Button:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource MetalPressed}" />
+      <Setter Property="Foreground" Value="{StaticResource OnGold}" />
+      <Setter Property="BoxShadow" Value="inset 0 3 7 0 #88000000" />
+    </Style>
+    <Style Selector="Button:pressed">
+      <Setter Property="RenderTransform" Value="translateY(1px)" />
+    </Style>
+    <Style Selector="Button:disabled /template/ ContentPresenter">
+      <Setter Property="Background" Value="#292933" />
+      <Setter Property="Foreground" Value="#BAB6B0" />
+      <Setter Property="BorderBrush" Value="#41414C" />
+      <Setter Property="BoxShadow" Value="inset 0 1 0 0 #0CFFFFFF" />
+    </Style>
+    <Style Selector="Button.wide">
+      <Setter Property="Background" Value="{StaticResource MetalWide}" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="MinHeight" Value="46" />
+      <Setter Property="FontSize" Value="15" />
+    </Style>
+    <Style Selector="Button.wide:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource MetalWideLit}" />
+    </Style>
+    <Style Selector="Button.wide:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource MetalPressed}" />
+    </Style>
+    <Style Selector="Button.wide:disabled /template/ ContentPresenter">
+      <Setter Property="Background" Value="#292933" />
+    </Style>
+
+    <!-- Everything that is not the one thing to do next. -->
+    <Style Selector="Button.second">
+      <Setter Property="Background" Value="{StaticResource Raised}" />
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="BorderBrush" Value="#41414E" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.second /template/ ContentPresenter">
+      <Setter Property="BoxShadow" Value="inset 0 1 0 0 #0AFFFFFF" />
+    </Style>
+    <Style Selector="Button.second:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#292832" />
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="BorderBrush" Value="#B99A57" />
+      <Setter Property="BoxShadow" Value="inset 0 1 0 0 #0AFFFFFF" />
+    </Style>
+    <Style Selector="Button.second:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1B1B24" />
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="BoxShadow" Value="inset 0 3 7 0 #88000000" />
+    </Style>
+    <Style Selector="Button.second:disabled /template/ ContentPresenter">
+      <Setter Property="Background" Value="#292933" />
+      <Setter Property="Foreground" Value="#BAB6B0" />
+      <Setter Property="BorderBrush" Value="#41414C" />
+    </Style>
+
+    <!-- Words that do something: gold, or quiet, or a warning by their color and by what they say. -->
+    <Style Selector="Button.link, Button.crumb, Button.dots, Button.nav">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{StaticResource Accent}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="MinHeight" Value="32" />
+    </Style>
+    <Style Selector="Button.link.quiet, Button.crumb">
+      <Setter Property="Foreground" Value="{StaticResource Muted}" />
+    </Style>
+    <Style Selector="Button.link.plain">
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+    </Style>
+    <Style Selector="Button.link.danger">
+      <Setter Property="Foreground" Value="{StaticResource Danger}" />
+    </Style>
+    <Style Selector="Button.link /template/ ContentPresenter, Button.crumb /template/ ContentPresenter, Button.dots /template/ ContentPresenter, Button.nav /template/ ContentPresenter">
+      <Setter Property="BoxShadow" Value="none" />
+    </Style>
+    <Style Selector="Button.link:pointerover /template/ ContentPresenter, Button.crumb:pointerover /template/ ContentPresenter, Button.dots:pointerover /template/ ContentPresenter, Button.nav:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource Hover}" />
+      <Setter Property="Foreground" Value="{StaticResource Accent}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BoxShadow" Value="none" />
+    </Style>
+    <Style Selector="Button.link.quiet:pointerover /template/ ContentPresenter, Button.link.plain:pointerover /template/ ContentPresenter, Button.crumb:pointerover /template/ ContentPresenter, Button.nav:pointerover /template/ ContentPresenter">
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+    </Style>
+    <Style Selector="Button.link.danger:pointerover /template/ ContentPresenter">
+      <Setter Property="Foreground" Value="{StaticResource Danger}" />
+    </Style>
+    <Style Selector="Button.link:pressed /template/ ContentPresenter, Button.crumb:pressed /template/ ContentPresenter, Button.dots:pressed /template/ ContentPresenter, Button.nav:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="#22000000" />
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="BoxShadow" Value="none" />
+    </Style>
+    <Style Selector="Button.link:disabled /template/ ContentPresenter, Button.crumb:disabled /template/ ContentPresenter, Button.dots:disabled /template/ ContentPresenter, Button.nav:disabled /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{StaticResource Muted}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BoxShadow" Value="none" />
+    </Style>
+
+    <!-- In a panel the words stand in line with everything else in it. -->
+    <Style Selector="Button.link.flush">
+      <Setter Property="Padding" Value="0,4" />
+    </Style>
+    <Style Selector="Button.link.flush:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#FBEEC9" />
+    </Style>
+
+    <Style Selector="Button.crumb">
+      <Setter Property="Padding" Value="6,2" />
+    </Style>
+    <Style Selector="Button.crumb.current">
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+    </Style>
+
+    <Style Selector="Button.nav">
+      <Setter Property="Foreground" Value="#D3CFC7" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Padding" Value="11,0" />
+      <Setter Property="Height" Value="40" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+    </Style>
+    <Style Selector="Button.nav.current">
+      <Setter Property="Background" Value="{StaticResource Chosen}" />
+      <Setter Property="Foreground" Value="{StaticResource Accent}" />
+      <Setter Property="FontWeight" Value="Bold" />
+    </Style>
+    <Style Selector="Button.nav.current /template/ ContentPresenter">
+      <Setter Property="BoxShadow" Value="inset 3 0 0 0 #E3B23C, inset 0 0 0 1 #35E3B23C, 0 0 20 0 #0CE3B23C" />
+    </Style>
+    <Style Selector="Button.nav.current:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource Chosen}" />
+      <Setter Property="Foreground" Value="{StaticResource Accent}" />
+      <Setter Property="BoxShadow" Value="inset 3 0 0 0 #E3B23C, inset 0 0 0 1 #55E3B23C, 0 0 20 0 #0CE3B23C" />
+    </Style>
+
+    <Style Selector="Button.dots">
+      <Setter Property="Foreground" Value="{StaticResource Muted}" />
+      <Setter Property="Padding" Value="5,0" />
+      <Setter Property="MinHeight" Value="28" />
+    </Style>
+    <!-- Its own dots only. The menu it opens counts as part of it. -->
+    <Style Selector="Button.dots > Viewbox > Path.icon">
+      <Setter Property="StrokeThickness" Value="3.5" />
+    </Style>
+
+    <Style Selector="Button.round">
+      <Setter Property="Width" Value="22" />
+      <Setter Property="Height" Value="22" />
+      <Setter Property="MinHeight" Value="22" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="11" />
+      <Setter Property="FontFamily" Value="{DynamicResource Serif}" />
+      <Setter Property="FontStyle" Value="Italic" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FocusAdorner">
+        <FocusAdornerTemplate>
+          <Border BorderBrush="#FBEEC9" BorderThickness="2" CornerRadius="16" Margin="-5" AdornerLayer.IsClipEnabled="False" />
+        </FocusAdornerTemplate>
+      </Setter>
+    </Style>
+
+    <!-- The mark that chooses a line or a photo: a ring under the mouse, and gold with a check once it is chosen. -->
     <Style Selector="Button.tick">
       <Setter Property="Width" Value="24" />
       <Setter Property="Height" Value="24" />
+      <Setter Property="MinHeight" Value="24" />
       <Setter Property="Padding" Value="0" />
       <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Background" Value="#80050509" />
+      <Setter Property="Foreground" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="#D9FFFFFF" />
+      <Setter Property="BorderThickness" Value="1.5" />
       <Setter Property="Opacity" Value="0" />
-      <Setter Property="HorizontalContentAlignment" Value="Center" />
-      <Setter Property="VerticalContentAlignment" Value="Center" />
-    </Style>
-    <Style Selector="local|PhotoTile Button.tick">
-      <Setter Property="Margin" Value="8" />
     </Style>
     <Style Selector="Button.tick Path.icon">
-      <Setter Property="Stroke" Value="#1A1305" />
       <Setter Property="StrokeThickness" Value="3" />
     </Style>
-    <Style Selector="ListBoxItem:pointerover Button.tick">
-      <Setter Property="Opacity" Value="0.55" />
+    <Style Selector="Button.tick /template/ ContentPresenter">
+      <Setter Property="BoxShadow" Value="none" />
+    </Style>
+    <Style Selector="Button.tick:pointerover /template/ ContentPresenter, Button.tick:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="#B0050509" />
+      <Setter Property="Foreground" Value="{StaticResource Accent}" />
+      <Setter Property="BorderBrush" Value="{StaticResource Accent}" />
+      <Setter Property="BoxShadow" Value="none" />
+    </Style>
+    <Style Selector="ListBoxItem:pointerover Button.tick, ListBoxItem:selected Button.tick">
+      <Setter Property="Opacity" Value="1" />
     </Style>
     <Style Selector="ListBoxItem:selected Button.tick">
-      <Setter Property="Opacity" Value="1" />
+      <Setter Property="Background" Value="{StaticResource Metal}" />
+      <Setter Property="Foreground" Value="#170F03" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="ListBoxItem:selected Button.tick /template/ ContentPresenter">
+      <Setter Property="BoxShadow" Value="0 2 5 0 #66000000" />
+    </Style>
+    <Style Selector="ListBoxItem:selected Button.tick:pointerover /template/ ContentPresenter, ListBoxItem:selected Button.tick:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource MetalLit}" />
+      <Setter Property="Foreground" Value="#170F03" />
+    </Style>
+
+    <!-- ── lists ── -->
+
+    <Style Selector="ListBox">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <!-- The ring lies inside a line and inside a photo. Around them it would be cut off where the list ends, or drawn over
+         what is next to it. -->
+    <Style Selector="ListBoxItem">
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="FocusAdorner">
+        <FocusAdornerTemplate>
+          <Border BorderBrush="#FBEEC9" BorderThickness="2" CornerRadius="8" Margin="1" />
+        </FocusAdornerTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="ListBoxItem /template/ ContentPresenter">
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+    </Style>
+    <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#0BFFFFFF" />
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+    </Style>
+    <Style Selector="ListBoxItem:selected /template/ ContentPresenter, ListBoxItem:selected:focus /template/ ContentPresenter, ListBoxItem:selected:pointerover /template/ ContentPresenter, ListBoxItem:selected:focus:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource Chosen}" />
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+    </Style>
+    <Style Selector="ListBoxItem:disabled /template/ ContentPresenter">
+      <Setter Property="Foreground" Value="{StaticResource Muted}" />
+    </Style>
+
+    <Style Selector="Grid.line">
+      <Setter Property="MinHeight" Value="40" />
+    </Style>
+    <Style Selector="Grid.line > Border.under">
+      <Setter Property="Height" Value="1" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
+      <Setter Property="Background" Value="{StaticResource Line}" />
+    </Style>
+    <Style Selector="ListBoxItem:nth-last-child(1) Grid.line > Border.under">
+      <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="Panel.kind">
+      <Setter Property="TextElement.Foreground" Value="{StaticResource Accent}" />
+    </Style>
+    <Style Selector="Panel.kind.folder Path.icon">
+      <Setter Property="Fill" Value="#30E3B23C" />
+    </Style>
+    <Style Selector="Panel.kind Button.tick Path.icon">
+      <Setter Property="Fill" Value="{x:Null}" />
     </Style>
     <Style Selector="ListBoxItem:pointerover Panel.kind > Viewbox, ListBoxItem:selected Panel.kind > Viewbox">
       <Setter Property="Opacity" Value="0" />
     </Style>
-    <Style Selector="Button.dots">
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="Padding" Value="6,2" />
+    <!-- A narrow list keeps what cannot be guessed: the name and the size. -->
+    <Style Selector="ListBox.narrow TextBlock.date">
+      <Setter Property="IsVisible" Value="False" />
     </Style>
-    <Style Selector="Button.dots Path.icon">
-      <Setter Property="StrokeThickness" Value="3" />
-    </Style>
-    <Style Selector="ListBox.film, ListBox.photos">
-      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+
+    <!-- ── photos ── -->
+
+    <!-- The strip does not scroll, so it needs nothing that cuts off the light around a chosen photo. -->
+    <Style Selector="ListBox.film">
+      <Setter Property="ClipToBounds" Value="False" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <ItemsPresenter Name="PART_ItemsPresenter" ItemsPanel="{TemplateBinding ItemsPanel}" ClipToBounds="False" />
+        </ControlTemplate>
+      </Setter>
     </Style>
     <Style Selector="ListBox.film ListBoxItem, ListBox.photos ListBoxItem">
-      <Setter Property="Padding" Value="2" />
       <Setter Property="CornerRadius" Value="12" />
-      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="ClipToBounds" Value="False" />
+      <Setter Property="FocusAdorner">
+        <FocusAdornerTemplate>
+          <Border BorderBrush="#FBEEC9" BorderThickness="2" CornerRadius="12" />
+        </FocusAdornerTemplate>
+      </Setter>
     </Style>
-    <Style Selector="ListBoxItem.month">
-      <Setter Property="Foreground" Value="#F4EFE4" />
-      <Setter Property="FontSize" Value="16" />
+    <Style Selector="ListBox.film ListBoxItem /template/ ContentPresenter, ListBox.photos ListBoxItem /template/ ContentPresenter">
+      <Setter Property="ClipToBounds" Value="False" />
+      <Setter Property="BoxShadow" Value="0 6 12 0 #66000000" />
+    </Style>
+    <Style Selector="ListBox.film ListBoxItem:selected /template/ ContentPresenter, ListBox.photos ListBoxItem:selected /template/ ContentPresenter">
+      <Setter Property="BoxShadow" Value="0 0 0 2 #F5D181, 0 0 0 5 #12E3B23C, 0 0 32 0 #3DF3A92E" />
+    </Style>
+    <Style Selector="ListBox.photos ListBoxItem.month /template/ ContentPresenter">
+      <Setter Property="BoxShadow" Value="none" />
+    </Style>
+    <Style Selector="ListBox.photos ListBoxItem.month">
+      <Setter Property="FontFamily" Value="{DynamicResource Serif}" />
+      <Setter Property="FontSize" Value="21" />
       <Setter Property="VerticalContentAlignment" Value="Bottom" />
-      <Setter Property="Padding" Value="2,0,2,8" />
-    </Style>
-    <Style Selector="Border.blank">
-      <Setter Property="Background" Value="#1B1B25" />
+      <Setter Property="Padding" Value="0,0,0,10" />
     </Style>
     <Style Selector="local|PhotoTile">
-      <Setter Property="Background" Value="#1B1B25" />
+      <Setter Property="Background" Value="#15151D" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="ClipToBounds" Value="True" />
     </Style>
-    <Style Selector="Border.label">
-      <Setter Property="Padding" Value="10,22,10,8" />
+    <Style Selector="local|PhotoTile Button.tick">
+      <Setter Property="Margin" Value="10" />
+    </Style>
+    <Style Selector="Panel.sign">
+      <Setter Property="TextElement.Foreground" Value="{StaticResource Muted}" />
+    </Style>
+    <Style Selector="Border.blank">
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BorderBrush" Value="#30303B" />
+      <Setter Property="Background">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%">
+            <GradientStop Color="#1D1D28" Offset="0" />
+            <GradientStop Color="#101016" Offset="1" />
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style Selector="Border.caption">
+      <Setter Property="Padding" Value="11,34,11,10" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
       <Setter Property="Background">
         <Setter.Value>
           <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
@@ -330,9 +668,186 @@
       <Setter Property="Background" Value="#07070A" />
     </Style>
 
-    <!-- Every screen change is a cross-fade. These are changes of state, not steps in a sequence,
-         and a directional slide would imply an order that going back does not follow. -->
-    <Style Selector="ContentControl.screen">
+    <!-- ── things to fill in ── -->
+
+    <Style Selector="TextBox">
+      <Setter Property="Background" Value="{StaticResource Sunken}" />
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="BorderBrush" Value="#41414A" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="13,8" />
+      <Setter Property="MinHeight" Value="38" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="CaretBrush" Value="{StaticResource Accent}" />
+      <Setter Property="SelectionBrush" Value="#66E3B23C" />
+      <Setter Property="SelectionForegroundBrush" Value="{StaticResource Text}" />
+      <Setter Property="PlaceholderForeground" Value="{StaticResource Muted}" />
+    </Style>
+    <Style Selector="TextBox.phrase">
+      <Setter Property="FontFamily" Value="{DynamicResource Mono}" />
+      <Setter Property="FontSize" Value="16" />
+      <Setter Property="Foreground" Value="{StaticResource Accent}" />
+      <Setter Property="VerticalContentAlignment" Value="Top" />
+      <Setter Property="Height" Value="96" />
+    </Style>
+    <Style Selector="TextBox.first">
+      <Setter Property="BorderBrush" Value="#C0963D" />
+      <Setter Property="MinHeight" Value="46" />
+    </Style>
+    <Style Selector="TextBox /template/ Border#PART_BorderElement">
+      <Setter Property="BoxShadow" Value="inset 0 2 5 0 #88000000" />
+    </Style>
+    <Style Selector="TextBox.first /template/ Border#PART_BorderElement">
+      <Setter Property="BoxShadow" Value="inset 0 2 5 0 #88000000, 0 0 17 0 #21E3B23C" />
+    </Style>
+
+    <!-- Avalonia 12 shows the placeholder at half opacity, which is hard to read on this ground. The `:empty` is what
+         makes this win: the theme sets its value from a conditional style, and only another conditional style outranks
+         that. -->
+    <Style Selector="TextBox:empty /template/ TextBlock#PART_Placeholder">
+      <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="TextBox:pointerover /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="{StaticResource Sunken}" />
+      <Setter Property="BorderBrush" Value="#B99A57" />
+    </Style>
+    <Style Selector="TextBox:focus /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="{StaticResource Sunken}" />
+      <Setter Property="BorderBrush" Value="#E3B23C" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BoxShadow" Value="{StaticResource Halo}" />
+    </Style>
+    <Style Selector="TextBox:disabled /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="{StaticResource Sunken}" />
+      <Setter Property="BorderBrush" Value="#32323E" />
+      <Setter Property="Opacity" Value="1" />
+    </Style>
+    <!-- The eye at the end of a password. -->
+    <Style Selector="TextBox ToggleButton /template/ PathIcon">
+      <Setter Property="Width" Value="18" />
+      <Setter Property="Foreground" Value="{StaticResource Accent}" />
+    </Style>
+    <Style Selector="TextBox ToggleButton /template/ PathIcon#PART_GlyphElement_Reveal">
+      <Setter Property="Height" Value="12" />
+    </Style>
+    <Style Selector="TextBox ToggleButton /template/ PathIcon#PART_GlyphElement_Hide">
+      <Setter Property="Height" Value="18" />
+    </Style>
+
+    <!-- The words of a phrase, and the boxes that ask for three of them. -->
+    <Style Selector="Border.word">
+      <Setter Property="Background" Value="#0A0A10" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Height" Value="44" />
+      <Setter Property="Padding" Value="14,0,8,0" />
+      <Setter Property="BoxShadow" Value="inset 0 2 6 0 #88000000, 0 1 0 0 #12FFFFFF" />
+    </Style>
+    <Style Selector="Border.word TextBlock.number">
+      <Setter Property="FontFamily" Value="{DynamicResource Mono}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="Foreground" Value="{StaticResource Muted}" />
+    </Style>
+    <Style Selector="TextBox.word">
+      <Setter Property="FontFamily" Value="{DynamicResource Mono}" />
+      <Setter Property="FontSize" Value="17" />
+      <Setter Property="Foreground" Value="{StaticResource Accent}" />
+    </Style>
+
+    <Style Selector="ComboBox">
+      <Setter Property="Background" Value="{StaticResource Sunken}" />
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="BorderBrush" Value="#41414A" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="14,7" />
+      <Setter Property="MinHeight" Value="38" />
+      <Setter Property="FocusAdorner">
+        <FocusAdornerTemplate>
+          <Border BorderBrush="#FBEEC9" BorderThickness="2" CornerRadius="13" Margin="-5" AdornerLayer.IsClipEnabled="False" />
+        </FocusAdornerTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="ComboBox:pointerover /template/ Border#Background, ComboBox:focus /template/ Border#Background, ComboBox:pressed /template/ Border#Background">
+      <Setter Property="Background" Value="{StaticResource Sunken}" />
+      <Setter Property="BorderBrush" Value="#B99A57" />
+    </Style>
+    <Style Selector="ComboBoxItem">
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Margin" Value="4,1" />
+    </Style>
+    <Style Selector="ComboBoxItem:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource Hover}" />
+    </Style>
+    <Style Selector="ComboBoxItem:selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource Chosen}" />
+      <Setter Property="Foreground" Value="{StaticResource Accent}" />
+    </Style>
+
+    <Style Selector="RadioButton, CheckBox">
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="FocusAdorner">
+        <FocusAdornerTemplate>
+          <Border BorderBrush="#FBEEC9" BorderThickness="2" CornerRadius="8" Margin="-5,-1" AdornerLayer.IsClipEnabled="False" />
+        </FocusAdornerTemplate>
+      </Setter>
+    </Style>
+
+    <Style Selector="ProgressBar">
+      <Setter Property="Foreground" Value="#E3B23C" />
+      <Setter Property="Background" Value="#41414E" />
+      <Setter Property="MinHeight" Value="6" />
+      <Setter Property="Height" Value="6" />
+      <Setter Property="CornerRadius" Value="3" />
+    </Style>
+
+    <!-- ── windows of their own: nothing that is set on Window reaches these ── -->
+
+    <Style Selector="FlyoutPresenter">
+      <Setter Property="Background" Value="#1B1B25" />
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="BorderBrush" Value="#73E3B23C" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="18,16" />
+      <Setter Property="MaxWidth" Value="440" />
+      <Setter Property="FontFamily" Value="{DynamicResource Sans}" />
+      <Setter Property="FontSize" Value="14" />
+    </Style>
+    <Style Selector="MenuFlyoutPresenter">
+      <Setter Property="Background" Value="#1B1B25" />
+      <Setter Property="BorderBrush" Value="#41414E" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="5" />
+      <Setter Property="FontFamily" Value="{DynamicResource Sans}" />
+    </Style>
+    <Style Selector="MenuItem">
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="10,8,18,8" />
+    </Style>
+    <Style Selector="MenuItem.danger">
+      <Setter Property="Foreground" Value="{StaticResource Danger}" />
+    </Style>
+    <Style Selector="MenuItem:pointerover /template/ Border#PART_LayoutRoot, MenuItem:selected /template/ Border#PART_LayoutRoot">
+      <Setter Property="Background" Value="#26E3B23C" />
+      <Setter Property="CornerRadius" Value="6" />
+    </Style>
+    <Style Selector="ToolTip">
+      <Setter Property="Background" Value="#25232A" />
+      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="BorderBrush" Value="#41414E" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="10,6" />
+      <Setter Property="FontFamily" Value="{DynamicResource Sans}" />
+      <Setter Property="FontSize" Value="13" />
+    </Style>
+
+    <!-- Another page fades in. These are changes of state, not steps in a sequence, and a directional slide would imply
+         an order that going back does not follow. -->
+    <Style Selector="ContentControl.screen.moves">
       <Setter Property="Transitions">
         <Transitions>
           <DoubleTransition Property="Opacity" Duration="0:0:0.22" Easing="CubicEaseOut" />
