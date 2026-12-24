@@ -157,17 +157,20 @@ describe("a vault in the browser's own storage", () => {
 
   it("lets one of two tabs have a name, every time", async () => {
     const [one, two] = [await tab(), await tab()];
+    const start = Date.now() + 300;
     const race = (page: Page, seed: number) =>
-      page.evaluate(async (seed) => {
+      page.evaluate(async ({ start, seed }) => {
         const backend = await t.backend("race");
         const won: boolean[] = [];
         for (let i = 0; i < 25; i++) {
-          // The same start in both tabs, and a write long enough to overlap.
-          await new Promise((resolve) => setTimeout(resolve, 40 - (Date.now() % 40)));
+          // By one clock, so that a tab that was slow once is not late in every round after it. The first tab begins 12 ms
+          // ahead and the second one ends 12 ms ahead, so each has its turn, and in between they meet.
+          const late = seed === 1 ? Math.max(0, i - 12) : Math.max(0, 12 - i);
+          await new Promise((resolve) => setTimeout(resolve, start + 60 * i + late - Date.now()));
           won.push(await backend.create(`d/${i}.obs`, 300_000, [t.bytes(300_000, seed)]));
         }
         return won;
-      }, seed);
+      }, { start, seed });
     const [first, second] = await Promise.all([race(one, 1), race(two, 2)]);
     const contents = await one.evaluate(async () => {
       const backend = await t.backend("race");
