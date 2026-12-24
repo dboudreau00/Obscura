@@ -162,6 +162,39 @@ describe("every view", () => {
   }
 });
 
+describe("the recovery phrase", () => {
+  it("never has a word cut off, whatever the window and the letters of the system", async () => {
+    const page = await openConsole(await newProfile(base));
+    await button(page, /^This browser/).click();
+    await page.getByLabel("Password for the new vault").fill(PASSWORD);
+    await page.getByLabel("The same again").fill(PASSWORD);
+    await button(page, "Create vault").click();
+    await button(page, "Show the phrase").click();
+    const cut: string[] = [];
+    for (const letters of ["", "Courier New", "Verdana"]) {
+      for (const width of [1280, 900, 899, 760, 720, 640, 600, 599, 390, 360, 320, 280]) {
+        await page.setViewportSize({ width, height: 800 });
+        const found = await page.locator(".phrase-grid").evaluate((grid: HTMLElement, letters) => {
+          // The longest words of the list, and wide ones among them. The phrase of this run may have none.
+          const words = ["mushroom", "squirrel", "accident", "aluminum", "mechanic", "mountain", "movement", "champion"];
+          grid.style.fontFamily = letters;
+          return [...grid.querySelectorAll<HTMLElement>(".phrase-word")].flatMap((box, i) => {
+            const word = box.querySelector<HTMLElement>(".word")!;
+            word.style.fontFamily = letters;
+            word.textContent = words[i % words.length]!;
+            const text = document.createRange();
+            text.selectNodeContents(word);
+            const [over, lines] = [text.getBoundingClientRect().right - box.getBoundingClientRect().right, text.getClientRects().length];
+            return over > -4 || lines !== 1 ? [`${word.textContent}, ${Math.round(over)} px, ${lines} lines`] : [];
+          });
+        }, letters);
+        if (found.length) cut.push(`${letters || "own letters"} at ${width}: ${found[0]}`);
+      }
+    }
+    assert.deepEqual(cut, []);
+  });
+});
+
 describe("the lock", () => {
   /** Every state it has been in since the page was opened, one after the other. */
   const watch = (page: Page) =>

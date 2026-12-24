@@ -1356,10 +1356,18 @@ input:is([type="radio"], [type="checkbox"]):focus-visible {
   margin-left: -15px;
 }
 
+/*
+ * A word that is cut off is written down wrong, and nobody notices. So a column is never narrower than the longest word
+ * there is, which has eight letters, whatever the letters of this system are. There are four columns at the most, and
+ * one where there is no room for two.
+ */
 .phrase-grid {
+  --around: 84px; /* the number, the padding and the border */
+  --share: 22%;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(8ch + var(--around), var(--share))), 1fr));
   gap: 12px 16px;
+  font: 21px var(--mono);
 }
 
 .phrase-grid.three {
@@ -2897,7 +2905,7 @@ button.name:hover .label {
   }
 
   .phrase-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    --share: 30%;
   }
 }
 
@@ -3270,10 +3278,15 @@ button.name:hover .label {
     padding: 16px;
   }
 
-  .phrase-grid,
+  .phrase-grid {
+    --around: 54px;
+    --share: 40%;
+    gap: 8px;
+    font-size: 17px;
+  }
+
   .phrase-grid.three {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
   }
 
   .phrase-word {
