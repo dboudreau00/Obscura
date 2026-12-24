@@ -2,8 +2,11 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
+import { Icon, type IconName } from "./Icon.tsx";
+
 export interface MenuItem {
   label: string;
+  icon?: IconName;
   run: () => void;
   danger?: boolean;
   /** The one that is showing at the moment. */
@@ -65,7 +68,7 @@ export function Menu({ label, children, items, className = "icon", footer }: Men
   };
 
   return (
-    <div className="menu" ref={wrap}>
+    <div className={open ? "menu opened" : "menu"} ref={wrap}>
       <button
         ref={button}
         type="button"
@@ -95,6 +98,7 @@ export function Menu({ label, children, items, className = "icon", footer }: Men
                   item.run();
                 }}
               >
+                {item.icon && <Icon name={item.icon} />}
                 {item.label}
               </button>
             ))}

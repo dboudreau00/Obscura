@@ -7,7 +7,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { Glyph } from "./Glyph.tsx";
+import { Icon } from "./Icon.tsx";
 import { mediumOf } from "./paths.ts";
 import { show, takeBack } from "./pictures.ts";
 import type { Found } from "./protocol.ts";
@@ -79,7 +79,7 @@ export function Thumbnail({ place, item }: { place: OpenPlace; item: Found }) {
   return (
     <span className="thumbnail" ref={box}>
       {video || picture === "none" ? (
-        <Glyph kind={video ? "video" : "image"} />
+        <Icon name={video ? "video" : "photo"} />
       ) : (
         // The name is on the tile. Read out twice it would only be in the way.
         picture && <img src={picture.url} alt="" draggable={false} />

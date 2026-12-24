@@ -83,14 +83,14 @@ export function GoogleButton({
 }: {
   google: Google;
   otherAccount?: boolean;
-  look: "primary" | "ghost" | "link";
+  look: "primary" | "plain" | "link";
   children: string;
   onSignedIn: () => void;
 }) {
   const go = (
     <button
       type="button"
-      className={look}
+      className={look === "plain" ? undefined : look}
       onClick={() => void google.signIn({ otherAccount }).then((token) => token && onSignedIn())}
     >
       {label(google, children)}
@@ -98,7 +98,7 @@ export function GoogleButton({
   );
   if (!google.waiting) return go;
   const cancel = (
-    <button type="button" className={look === "link" ? "link" : "ghost"} onClick={google.cancel}>
+    <button type="button" className={look === "link" ? "link" : undefined} onClick={google.cancel}>
       Cancel
     </button>
   );

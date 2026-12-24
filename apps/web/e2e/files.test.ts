@@ -14,6 +14,7 @@ import {
   button,
   complaints,
   createVault,
+  dismissToasts,
   expectNames,
   fileIn,
   goTo,
@@ -56,7 +57,7 @@ const openFolder = async (page: Page, name: string) => {
 };
 const toTop = async (page: Page) => {
   await button(page, "All files").click();
-  await page.locator(".crumbs [aria-current=page]", { hasText: "All files" }).waitFor();
+  await page.locator(".crumbs").waitFor({ state: "detached" });
   await page.locator("[aria-busy=false]").waitFor();
 };
 
@@ -415,7 +416,7 @@ describe("without a mouse", () => {
     await press("Enter");
     await page.getByLabel("Password for the new vault").waitFor();
     await page.keyboard.type("keyboard only");
-    await press("Tab");
+    await tabTo(page, /The same again/);
     await page.keyboard.type("keyboard only");
     await press("Enter");
     await button(page, "Show the phrase").waitFor();
@@ -433,7 +434,7 @@ describe("without a mouse", () => {
     await tabTo(page, /Check/);
     await press("Enter", "Enter");
     await page.getByText("This folder is empty").waitFor();
-    await tabTo(page, /Upload files/);
+    await tabTo(page, /Upload folder/);
     await tabTo(page, /New folder/);
     await press("Enter");
     await page.keyboard.type("Letters");
@@ -521,6 +522,7 @@ it("keeps every button readable while the mouse is on it", async () => {
   await button(page, /^This browser/).click();
   await createVault(page);
   await upload(page, fileIn(dir, "a.txt", "a"));
+  await dismissToasts(page); // or it leaves while the mouse is on its way
   problems.push(...(await unreadableUnderMouse(page)));
   await button(page, "New folder").click();
   await page.getByLabel("Name", { exact: true }).fill("Folder");

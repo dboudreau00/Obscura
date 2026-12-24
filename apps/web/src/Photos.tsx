@@ -10,9 +10,10 @@ import { useFileActions } from "./fileActions.tsx";
 import { formatMonth } from "./format.ts";
 import { useHiddenPhotos } from "./hiddenPhotos.ts";
 import type { Jobs } from "./jobs.ts";
-import { Problem, useHeading, useMore } from "./pages.tsx";
+import { Nothing, PageHead, Problem, useKeptFocus, useMore } from "./pages.tsx";
 import type { Found, Month } from "./protocol.ts";
 import type { ResultBoard } from "./results.ts";
+import { useSteady } from "./steady.ts";
 import { useIndexed } from "./useIndexed.ts";
 import type { OpenPlace } from "./vaultClient.ts";
 
@@ -24,37 +25,35 @@ export function Photos({ place, jobs, board, notify }: { place: OpenPlace; jobs:
   const [hidden, setHidden] = useHiddenPhotos();
   const all = useMemo(() => months.flatMap(({ items }) => items), [months]);
   const { shown, sentinel } = useMore(all.length, 240);
-  const heading = useHeading(all);
+  useKeptFocus(all);
   const selection = useSelection(all);
   const actions = useFileActions({ page: "photos", place, jobs, board, notify });
-  const open = (item: Found) => actions.open(item, all);
+  const open = useSteady((item: Found) => actions.open(item, all));
 
   let left = shown;
   return (
-    <section className="panel photos" aria-labelledby="photos-title" onKeyDown={selection.onKeyDown}>
-      <header>
-        <h2 id="photos-title" tabIndex={-1} ref={heading}>
-          Photos
-        </h2>
-        {all.length > 0 && <HideSwitch hidden={hidden} onChange={setHidden} />}
-      </header>
+    <div className={selection.items.length > 0 ? "photos picking" : "photos"} onKeyDown={selection.onKeyDown}>
+      <PageHead title="Photos" />
       <WorkReport page="photos" board={board} />
       {problem && <Problem text={problem} onAgain={again} />}
       {!hidden && <SelectionBar selection={selection} onOpen={open} onSave={actions.save} onAsk={actions.ask} />}
       {value === null && !problem && <p className="hint">Looking through the vault…</p>}
-      {value !== null && all.length === 0 && <p className="hint">There are no photos in this vault.</p>}
+      {value !== null && all.length === 0 && <Nothing>There are no photos in this vault.</Nothing>}
+      {all.length > 0 && <HideSwitch hidden={hidden} onChange={setHidden} />}
       {months.map(({ month, items }) => {
         const some = items.slice(0, Math.max(0, left));
         left -= items.length;
         if (some.length === 0) return null;
         return (
           <section key={month ?? "none"} className="month">
-            <h3>{month ? formatMonth(month) : "No date"}</h3>
+            <h2>{month ? formatMonth(month) : "No date"}</h2>
             <ul className="tiles">
               {hidden ? (
                 <HiddenTiles count={some.length} />
               ) : (
-                some.map((item) => <PhotoTile key={item.path} place={place} item={item} among={all} selection={selection} onOpen={open} />)
+                some.map((item) => (
+                  <PhotoTile key={item.path} place={place} item={item} picked={selection.has(item)} among={all} pick={selection.pick} onOpen={open} />
+                ))
               )}
             </ul>
           </section>
@@ -62,6 +61,6 @@ export function Photos({ place, jobs, board, notify }: { place: OpenPlace; jobs:
       })}
       {sentinel}
       {actions.dialog}
-    </section>
+    </div>
   );
 }

@@ -8,9 +8,10 @@ import { SelectionBar, useSelection } from "./Selection.tsx";
 import type { Notify } from "./Toasts.tsx";
 import { useFileActions } from "./fileActions.tsx";
 import type { Jobs } from "./jobs.ts";
-import { Problem, useHeading, useMore } from "./pages.tsx";
+import { Nothing, PageHead, Problem, useKeptFocus, useMore } from "./pages.tsx";
 import type { Found } from "./protocol.ts";
 import type { ResultBoard } from "./results.ts";
+import { useSteady } from "./steady.ts";
 import { useIndexed } from "./useIndexed.ts";
 import type { OpenPlace } from "./vaultClient.ts";
 
@@ -20,25 +21,27 @@ export function Documents({ place, jobs, board, notify }: { place: OpenPlace; jo
   const { value, problem, again } = useIndexed(place, "documents", {});
   const items = value?.items ?? NONE;
   const { shown, sentinel } = useMore(items.length, 200);
-  const heading = useHeading(items);
+  useKeptFocus(items);
   const selection = useSelection(items);
   const actions = useFileActions({ page: "documents", place, jobs, board, notify });
-  const open = (item: Found) => actions.open(item, items);
+  const open = useSteady((item: Found) => actions.open(item, items));
   const some = useMemo(() => items.slice(0, shown), [items, shown]);
 
   return (
-    <section className="panel" aria-labelledby="documents-title" onKeyDown={selection.onKeyDown}>
-      <h2 id="documents-title" tabIndex={-1} ref={heading}>
-        Documents
-      </h2>
+    <div className={selection.items.length > 0 ? "picking" : undefined} onKeyDown={selection.onKeyDown}>
+      <PageHead title="Documents" />
       <WorkReport page="documents" board={board} />
       {problem && <Problem text={problem} onAgain={again} />}
       <SelectionBar selection={selection} onOpen={open} onSave={actions.save} onAsk={actions.ask} />
       {value === null && !problem && <p className="hint">Looking through the vault…</p>}
-      {value !== null && items.length === 0 && <p className="hint">There are no documents in this vault.</p>}
-      {some.length > 0 && <EntryList items={some} among={items} selection={selection} actions={actions} onOpen={open} where />}
-      {sentinel}
+      {value !== null && items.length === 0 && <Nothing>There are no documents in this vault.</Nothing>}
+      {some.length > 0 && (
+        <div className="panel list">
+          <EntryList items={some} among={items} selection={selection} actions={actions} onOpen={open} where />
+          {sentinel}
+        </div>
+      )}
       {actions.dialog}
-    </section>
+    </div>
   );
 }

@@ -1,8 +1,9 @@
 /** Put the vault file back from a key backup, on the day it is lost or damaged. */
 
-import { useId, useState } from "react";
+import { useState } from "react";
 
 import { Dialog } from "./Dialog.tsx";
+import { PasswordField } from "./PasswordField.tsx";
 import { PhraseField } from "./PhraseField.tsx";
 import { useAction } from "./actions.ts";
 import { formatDate } from "./format.ts";
@@ -17,7 +18,6 @@ export function RestoreBackup({ place, onRestored, onClose }: { place: OpenPlace
   const [password, setPassword] = useState("");
   const [phrase, setPhrase] = useState("");
   const action = useAction();
-  const id = useId();
   const { state, vaultId } = place.found;
   const replaces = state === "vault";
   const other = backup !== null && replaces && vaultId !== backup.vaultId;
@@ -81,10 +81,7 @@ export function RestoreBackup({ place, onRestored, onClose }: { place: OpenPlace
         </p>
       )}
       {backup?.sealed === "password" && !other && (
-        <>
-          <label htmlFor={id}>Password of the backup</label>
-          <input id={id} type="password" autoComplete="off" autoFocus value={password} onChange={(event) => setPassword(event.target.value)} />
-        </>
+        <PasswordField label="Password of the backup" kind="off" autoFocus value={password} onChange={setPassword} />
       )}
       {backup?.sealed === "phrase" && !other && (
         <PhraseField value={phrase} onChange={setPhrase} label="The recovery phrase that seals the backup" />

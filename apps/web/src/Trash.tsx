@@ -5,12 +5,12 @@ import { useCallback, useEffect, useState } from "react";
 import type { TrashEntry } from "@obscura/crypto-core";
 
 import { Dialog } from "./Dialog.tsx";
-import { Glyph } from "./Glyph.tsx";
+import { Icon } from "./Icon.tsx";
 import type { Notify } from "./Toasts.tsx";
 import { isGoodbye, useAction } from "./actions.ts";
 import { useChanges } from "./changes.ts";
 import { count, formatBytes, formatDate } from "./format.ts";
-import { useHeading } from "./pages.tsx";
+import { Nothing, PageHead, useKeptFocus } from "./pages.tsx";
 import type { OpenPlace } from "./vaultClient.ts";
 
 export function Trash({ place, notify }: { place: OpenPlace; notify: Notify }) {
@@ -36,32 +36,38 @@ export function Trash({ place, notify }: { place: OpenPlace; notify: Notify }) {
   /** Off the list at once, so that nobody presses the button again while the list is read anew. */
   const gone = (id: string) => setEntries((all) => all && all.filter((entry) => entry.id !== id));
 
-  const heading = useHeading(entries);
+  useKeptFocus(entries);
   const total = entries?.reduce((sum, entry) => sum + entry.size, 0) ?? 0;
 
   return (
-    <section className="panel">
-      <h2 tabIndex={-1} ref={heading}>
-        Trash
-      </h2>
+    <>
+      <PageHead title="Trash">
+        {entries && entries.length > 0 && (
+          <div className="tools">
+            <button type="button" onClick={() => setAsking("all")}>
+              Empty the trash ({formatBytes(total)})
+            </button>
+          </div>
+        )}
+      </PageHead>
       {loading.error && (
         <p className="error" role="alert">
           {loading.error}
         </p>
       )}
-      {entries?.length === 0 && <p className="hint">The trash is empty.</p>}
+      {entries?.length === 0 && <Nothing>The trash is empty.</Nothing>}
       {entries && entries.length > 0 && (
-        <>
-          <ul className="entries">
+        <div className="panel list">
+          <ul className="entries acts">
             {entries.map((entry) => (
               <li key={entry.id}>
                 <span className="name">
-                  <Glyph kind="file" />
+                  <Icon name="file" />
                   <span className="label">{entry.originalPath ?? "A file whose name is lost"}</span>
                 </span>
                 <span className="details">
-                  <span>{formatBytes(entry.size)}</span>
-                  {entry.deletedAt && <span>{formatDate(entry.deletedAt)}</span>}
+                  <span className="size">{formatBytes(entry.size)}</span>
+                  <span className="date">{entry.deletedAt && formatDate(entry.deletedAt)}</span>
                 </span>
                 <span className="row-actions">
                   <button
@@ -84,12 +90,7 @@ export function Trash({ place, notify }: { place: OpenPlace; notify: Notify }) {
               </li>
             ))}
           </ul>
-          <div className="actions">
-            <button type="button" onClick={() => setAsking("all")}>
-              Empty the trash ({formatBytes(total)})
-            </button>
-          </div>
-        </>
+        </div>
       )}
 
       {asking && (
@@ -119,6 +120,6 @@ export function Trash({ place, notify }: { place: OpenPlace; notify: Notify }) {
           </p>
         </Dialog>
       )}
-    </section>
+    </>
   );
 }

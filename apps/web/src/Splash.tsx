@@ -32,8 +32,8 @@ export function Splash() {
 
   return (
     <div className={leaving ? "splash leaving" : "splash"} aria-hidden>
-      <LockMark state="locked" size={96} idPrefix="splash" />
-      <div className="splash-word">Obscura</div>
+      <LockMark state="locked" size={228} idPrefix="splash" />
+      <div className="wordmark">Obscura</div>
     </div>
   );
 }

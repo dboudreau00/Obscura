@@ -3,8 +3,9 @@ import { useCallback, useEffect, useState } from "react";
 import { GoogleDialog } from "./GoogleSignIn.tsx";
 import { LockedView, type OpenVault } from "./LockedView.tsx";
 import { OpenView } from "./OpenView.tsx";
+import { LockMark } from "./LockMark.tsx";
 import { RecoveryPhrase } from "./RecoveryPhrase.tsx";
-import { ReactiveToggle, useReactiveUI, useRipple } from "./Reactive.tsx";
+import { ReactiveToggle, useReactivePointer, useReactiveUI } from "./Reactive.tsx";
 import { Splash, wantsSplash } from "./Splash.tsx";
 import { Toasts, useToasts } from "./Toasts.tsx";
 import { api, type ServerConfig } from "./api.ts";
@@ -26,11 +27,10 @@ export function App() {
   /** The vault that was locked last. See {@link LockedViewProps.resume}. */
   const [locked, setLocked] = useState<OpenVault | null>(null);
   const [phrase, setPhrase] = useState<(NewPhrase & { replaces: boolean }) | null>(null);
-  /** The optional high-motion interface. Presentation only — it touches no vault state. */
   const [reactive, setReactive] = useReactiveUI();
   /** What the server offers. Null when it did not answer, and then nothing that needs one is on the screen. */
   const [server, setServer] = useState<ServerConfig | null | "asking">("asking");
-  const rippleFrom = useRipple(reactive);
+  const pointer = useReactivePointer(reactive);
 
   useEffect(() => {
     // The splash covers the worker booting and the first Argon2 module load. Long enough to see
@@ -83,21 +83,26 @@ export function App() {
     <>
       {booting && <Splash />}
 
-      {/* Ripples are delegated from the shell, so every button inside gets them from one wiring
-          point rather than each one being rewritten. */}
-      <div className="shell" onPointerDown={rippleFrom}>
+      <div className={vault ? "shell" : "shell before"} {...pointer}>
         {!vault && <LockedView reactive={reactive} server={server} resume={locked} notify={notify} onOpen={open} />}
         {vault && phrase && (
-          <main className="narrow">
-            <RecoveryPhrase
-              {...phrase}
-              onNotify={notify}
-              onDone={() => {
-                notePhrase(vault.vaultId, "confirmed");
-                setPhrase(null);
-              }}
-            />
-          </main>
+          <>
+            <header className="top">
+              <LockMark state="unlocked" size={62} idPrefix="top" />
+              <div className="wordmark">Obscura</div>
+              <ReactiveToggle on={reactive} onChange={setReactive} />
+            </header>
+            <main>
+              <RecoveryPhrase
+                {...phrase}
+                onNotify={notify}
+                onDone={() => {
+                  notePhrase(vault.vaultId, "confirmed");
+                  setPhrase(null);
+                }}
+              />
+            </main>
+          </>
         )}
         {vault && (
           // Out of sight and not gone while a phrase is on the screen: an upload that is under way reports to it.
@@ -136,7 +141,7 @@ export function App() {
         </GoogleDialog>
       )}
 
-      <Toasts toasts={toasts} onDismiss={dismiss} />
+      <Toasts toasts={toasts} onDismiss={dismiss} besideMenu={vault !== null && phrase === null} />
     </>
   );
 }

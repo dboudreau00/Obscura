@@ -1,15 +1,9 @@
 /**
- * Reactive UI — the toggle and the pieces that need JavaScript.
+ * The Reactive UI: panels that come in one after another, a light on their edge that follows the pointer, and ripples
+ * under it. A switch, off by default, and off means none of that.
  *
- * Adapted from a Magic Patterns design. Most of the mode is CSS (see reactive.css); what lives here
- * is the handful of behaviours that genuinely cannot be expressed as a stylesheet: a ripple that
- * originates at the pointer, a meter that recomputes as you type, and text that re-runs its
- * entrance animation when its content changes.
- *
- * Nothing in this file touches the vault. It reads no key material, sends nothing to the worker,
- * and holds no secret beyond the passphrase string that the controlled `<input>` already has in
- * React state — the meter is computed from that same value and then discarded. A UI mode that
- * widened the crypto boundary to look nicer would be the worst trade in this repository.
+ * What it looks like is in reactive.css. Here is what a stylesheet cannot do. None of it knows anything about the vault,
+ * except the meter, which gets the password that is being typed and gives back a number.
  */
 
 import { useCallback, useEffect, useState, type PointerEvent } from "react";
@@ -19,32 +13,24 @@ import "./reactive.css";
 
 const STORAGE_KEY = "obscura.ui.reactive";
 
-/**
- * Whether the Reactive UI is on, persisted across reloads.
- *
- * Read synchronously on first render rather than in an effect, so the page does not paint the
- * classic UI for a frame and then swap — that flash is exactly the kind of thing this mode is
- * supposed to be the opposite of.
- */
+/** Read before the first picture is drawn, so that nothing changes its mind in front of somebody. */
 export function useReactiveUI(): [boolean, (on: boolean) => void] {
   const [on, setOn] = useState<boolean>(() => {
     try {
       return localStorage.getItem(STORAGE_KEY) === "1";
     } catch {
-      // Storage can throw in a partitioned or storage-blocked context. A preference is not worth
-      // failing the app over; the mode just does not persist.
+      // A browser that stores nothing. The switch works for as long as the page is there.
       return false;
     }
   });
 
   useEffect(() => {
-    // The attribute goes on <html>, so the mode covers portalled content — toasts, the splash, and
-    // the info bubbles — not only what sits inside the app's own root element.
+    // On <html>, for what is not inside of the page: messages, dialogs, the first screen.
     document.documentElement.setAttribute("data-ui", on ? "reactive" : "classic");
     try {
       localStorage.setItem(STORAGE_KEY, on ? "1" : "0");
     } catch {
-      /* preference is not persisted; the mode still applies for this tab */
+      /* see above */
     }
   }, [on]);
 
@@ -53,89 +39,68 @@ export function useReactiveUI(): [boolean, (on: boolean) => void] {
 
 export function ReactiveToggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
   return (
-    <button
-      type="button"
-      className="r-toggle"
-      aria-pressed={on}
-      onClick={() => onChange(!on)}
-      title={
-        on
-          ? "Switch back to the classic interface"
-          : "A higher-motion interface: live feedback, press physics, staggered lists"
-      }
-    >
-      <span className="r-toggle-track" aria-hidden="true">
-        <span className="r-toggle-knob" />
-      </span>
+    <button type="button" className="switch" role="switch" aria-checked={on} onClick={() => onChange(!on)}>
       Reactive UI
+      <span className="state" aria-hidden>
+        {on ? "On" : "Off"}
+      </span>
+      <span className="track" aria-hidden />
     </button>
   );
 }
 
+const stillness = window.matchMedia("(prefers-reduced-motion: reduce)");
+
 /**
- * A meter that moves while you type.
- *
- * `aria-hidden` on the bar, with the reading exposed once as text: a screen reader announcing a
- * percentage on every keystroke is unusable, and the label carries the same information.
+ * What the pointer does to the page, for one element that everything is in. The nodes and numbers it leaves are not
+ * React's business: nothing else reads them, and going through its state would draw a whole page for every move.
+ */
+export function useReactivePointer(on: boolean): {
+  onPointerDown?: (event: PointerEvent<HTMLElement>) => void;
+  onPointerMove?: (event: PointerEvent<HTMLElement>) => void;
+} {
+  const onPointerDown = useCallback((event: PointerEvent<HTMLElement>) => {
+    const button = (event.target as Element).closest<HTMLElement>("button, .filebutton");
+    if (!button || button.matches(":disabled, .icon, .dir") || stillness.matches) return;
+    const box = button.getBoundingClientRect();
+    const reach = Math.hypot(box.width, box.height);
+    const spot = document.createElement("i");
+    spot.className = "ripple";
+    spot.setAttribute("aria-hidden", "true");
+    Object.assign(spot.style, {
+      width: `${2 * reach}px`,
+      height: `${2 * reach}px`,
+      left: `${event.clientX - box.left - reach}px`,
+      top: `${event.clientY - box.top - reach}px`,
+    });
+    button.append(spot);
+    window.setTimeout(() => spot.remove(), 560);
+  }, []);
+
+  const onPointerMove = useCallback((event: PointerEvent<HTMLElement>) => {
+    const panel = (event.target as Element).closest<HTMLElement>(".panel");
+    if (!panel || stillness.matches) return;
+    panel.style.setProperty("--x", `${Math.round(event.clientX - panel.getBoundingClientRect().left)}px`);
+  }, []);
+
+  return on ? { onPointerDown, onPointerMove } : {};
+}
+
+/**
+ * How hard a password would be to guess, while it is being typed. The bar is for the eye only: read out with every
+ * letter it would be in the way.
  */
 export function StrengthMeter({ value }: { value: string }) {
   const { score, label, color } = measureStrength(value);
   return (
-    <div className="r-strength">
-      <div className="r-strength-track" aria-hidden="true">
-        <div className="r-strength-fill" style={{ width: `${score}%`, backgroundColor: color }} />
+    <div className="strength">
+      <div className="track" aria-hidden>
+        <div style={{ width: `${score}%`, backgroundColor: color }} />
       </div>
-      <div className="r-strength-row">
-        <span className="r-crossfade" key={label}>
-          {label}
-        </span>
-        <span className="r-strength-score" style={{ color }}>
-          {score}
-        </span>
-      </div>
+      <span>{label}</span>
+      <span className="score" style={{ color }}>
+        {score}
+      </span>
     </div>
-  );
-}
-
-/**
- * Ripples originating at the pointer, for a whole container of buttons.
- *
- * Delegated from one container rather than wired per button, so every control inside the shell gets
- * it from a single attachment point and no existing `<button>` has to be rewritten.
- *
- * The circle is appended as a DOM node and removed on a timer rather than held in React state. That
- * is a deliberate exception to "let React own the DOM": a ripple is a fire-and-forget decoration
- * with no bearing on application state, and routing it through state would re-render the panel —
- * and every input inside it — on every click. Nothing else reads or writes these nodes, and
- * `overflow: hidden` on the button clips them, so there is nothing to reconcile.
- */
-export function useRipple(enabled: boolean): (event: PointerEvent<HTMLElement>) => void {
-  return useCallback(
-    (event: PointerEvent<HTMLElement>) => {
-      if (!enabled) return;
-      const button = (event.target as HTMLElement).closest("button");
-      if (!button || button.disabled) return;
-      // Respect the OS preference here too. The stylesheet hides `.r-ripple`, but not creating the
-      // node at all is cheaper and means no stray element in the tree.
-      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-
-      const rect = button.getBoundingClientRect();
-      const diameter = Math.max(rect.width, rect.height) * 2.2;
-
-      const node = document.createElement("span");
-      // A dark ripple vanishes on the dark ghost buttons, so it inverts to gold on anything that
-      // is not the solid primary.
-      node.className = button.classList.contains("primary") ? "r-ripple" : "r-ripple light";
-      node.style.left = `${event.clientX - rect.left - diameter / 2}px`;
-      node.style.top = `${event.clientY - rect.top - diameter / 2}px`;
-      node.style.width = `${diameter}px`;
-      node.style.height = `${diameter}px`;
-      node.setAttribute("aria-hidden", "true");
-      button.appendChild(node);
-
-      // Slightly longer than the 460ms animation, so the node is never pulled mid-fade.
-      window.setTimeout(() => node.remove(), 500);
-    },
-    [enabled],
   );
 }

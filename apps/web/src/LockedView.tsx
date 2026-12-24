@@ -10,8 +10,10 @@ import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode
 
 import { Dialog } from "./Dialog.tsx";
 import { GoogleButton, GoogleDialog, useGoogle } from "./GoogleSignIn.tsx";
+import { Icon } from "./Icon.tsx";
 import { LockMark, type LockState } from "./LockMark.tsx";
 import { Menu } from "./Menu.tsx";
+import { PasswordField } from "./PasswordField.tsx";
 import { PhraseField } from "./PhraseField.tsx";
 import { StrengthMeter } from "./Reactive.tsx";
 import { RestoreBackup } from "./RestoreBackup.tsx";
@@ -86,10 +88,10 @@ export function LockedView({ reactive, server, resume, notify, onOpen }: LockedV
   const [selected, setSelected] = useState<string | null>(() => {
     if (resume) return resume.entry?.id ?? "trial";
     const last = lastVaultId();
-    const known = listVaults();
-    return (known.find((entry) => entry.id === last) ?? (known.length === 1 ? known[0] : undefined))?.id ?? null;
+    return (vaults.find((entry) => entry.id === last) ?? vaults[0])?.id ?? null;
   });
-  const [adding, setAdding] = useState(vaults.length === 0);
+  /** The other half of the page shows where a new vault could be, instead of a door. */
+  const [adding, setAdding] = useState(false);
   const [renaming, setRenaming] = useState<VaultEntry | null>(null);
   const [removing, setRemoving] = useState<VaultEntry | null>(null);
   const [mark, setMark] = useState<LockState>("locked");
@@ -108,7 +110,7 @@ export function LockedView({ reactive, server, resume, notify, onOpen }: LockedV
   }, [refresh]);
 
   const select = (id: string, agreed = false) => {
-    if (id === selected) return;
+    if (id === selected) return setAdding(false);
     if (trial && !agreed) return setLeaving(id);
     setMark("locked");
     setSelected(id);
@@ -130,87 +132,95 @@ export function LockedView({ reactive, server, resume, notify, onOpen }: LockedV
     onOpen({ ...unlocked, place, entry: known, name: known?.name ?? TRIAL_NAME, phrase });
   };
 
+  const entry = vaults.find(({ id }) => id === selected) ?? null;
+  // The one that was showing is off the list. Another tab may have done that.
+  useEffect(() => {
+    if (selected !== "trial" && !entry) setSelected(vaults[0]?.id ?? null);
+  }, [selected, entry, vaults]);
+
+  const homes = (
+    <AddVault
+      first={vaults.length === 0}
+      server={server === "asking" ? null : server}
+      notify={notify}
+      onAdded={added}
+      onTrial={() => select("trial")}
+    />
+  );
+  /** One vault needs no list where there is little room, unless somebody wants to come back to it. */
+  const alone = !adding && vaults.length + (selected === "trial" ? 1 : 0) === 1;
+  const choice = (id: string, name: string, where: string) => {
+    const current = !adding && id === selected;
+    return (
+      <li key={id}>
+        <button type="button" className="vault" aria-current={current} onClick={() => select(id)}>
+          <span>
+            <strong>{name}</strong>
+            <small>{where}</small>
+          </span>
+          <Icon name={current ? "check" : "next"} />
+        </button>
+      </li>
+    );
+  };
+
   return (
-    <main className="locked">
+    <main className="locked" data-state={mark}>
       <header className="brand">
-        <LockMark state={mark} size={84} idPrefix="brand" />
+        <LockMark state={mark} size={228} idPrefix="brand" />
         <h1 className="wordmark">Obscura</h1>
       </header>
 
-      {vaults.length > 0 && (
-        <ul className="vaults" aria-label="Vaults">
-          {vaults.map((entry) => (
-            <li key={entry.id} className={entry.id === selected ? "panel selected" : "panel"}>
-              <div className="vault-row">
-                <button
-                  type="button"
-                  className="vault-name"
-                  aria-expanded={entry.id === selected}
-                  onClick={() => select(entry.id)}
-                >
-                  <strong>{entry.name}</strong>
-                  <span>{whereIs(entry)}</span>
-                </button>
-                <Menu
-                  label={`More about ${entry.name}`}
-                  items={[
-                    { label: "Rename", run: () => setRenaming(entry) },
-                    entry.backend.kind === "browser"
-                      ? { label: "Delete vault", danger: true, run: () => setRemoving(entry) }
-                      : { label: "Remove from this list", run: () => setRemoving(entry) },
-                  ]}
-                >
-                  <span aria-hidden>⋯</span>
-                </Menu>
-              </div>
-              {entry.id === selected && (
+      {vaults.length === 0 && selected !== "trial" ? (
+        <section className="panel first">{homes}</section>
+      ) : (
+        <div className="panel doors" data-alone={alone}>
+          <section className="choice">
+            <h2 id="vaults">Vaults</h2>
+            <ul className="vaults" aria-labelledby="vaults">
+              {vaults.map((one) => choice(one.id, one.name, whereIs(one)))}
+              {selected === "trial" && choice("trial", TRIAL_NAME, whereIs(null))}
+            </ul>
+            <button type="button" className="link add" aria-expanded={adding} onClick={() => setAdding(true)}>
+              <Icon name="plus" />
+              Add a vault
+            </button>
+          </section>
+          <section className="way-in">
+            {adding && homes}
+            {!adding && (entry || selected === "trial") && (
+              <>
+                <header>
+                  <h2>{entry?.name ?? TRIAL_NAME}</h2>
+                  {entry && (
+                    <Menu
+                      label={`More about ${entry.name}`}
+                      items={[
+                        { label: "Rename", run: () => setRenaming(entry) },
+                        entry.backend.kind === "browser"
+                          ? { label: "Delete vault", danger: true, run: () => setRemoving(entry) }
+                          : { label: "Remove from this list", run: () => setRemoving(entry) },
+                      ]}
+                    >
+                      <Icon name="more" />
+                    </Menu>
+                  )}
+                  <p>{whereIs(entry)}</p>
+                </header>
                 <Door
+                  key={selected}
                   entry={entry}
-                  resume={resume?.entry?.id === entry.id ? resume.place : null}
+                  resume={resume && (resume.entry?.id ?? "trial") === selected ? resume.place : null}
                   reactive={reactive}
                   server={server}
                   onMark={setMark}
                   onChanged={refresh}
                   onOpen={(place, unlocked, phrase) => open(entry, place, unlocked, phrase)}
                 />
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {selected === "trial" && (
-        <section className="panel selected">
-          <div className="vault-row">
-            <div className="vault-name">
-              <strong>{TRIAL_NAME}</strong>
-              <span>{whereIs(null)}</span>
-            </div>
-          </div>
-          <Door
-            entry={null}
-            resume={resume && !resume.entry ? resume.place : null}
-            reactive={reactive}
-            server={server}
-            onMark={setMark}
-            onChanged={refresh}
-            onOpen={(place, unlocked, phrase) => open(null, place, unlocked, phrase)}
-          />
-        </section>
-      )}
-
-      {adding ? (
-        <AddVault
-          first={vaults.length === 0}
-          server={server === "asking" ? null : server}
-          notify={notify}
-          onAdded={added}
-          onTrial={() => select("trial")}
-        />
-      ) : (
-        <button type="button" className="ghost wide" onClick={() => setAdding(true)}>
-          Add a vault
-        </button>
+              </>
+            )}
+          </section>
+        </div>
       )}
 
       {leaving && (
@@ -220,7 +230,10 @@ export function LockedView({ reactive, server, resume, notify, onOpen }: LockedV
           danger
           action={leave}
           onConfirm={async () => select(leaving, true)}
-          onClose={() => setLeaving(null)}
+          onClose={() => {
+            setLeaving(null);
+            setAdding(false); // back to the vault that was not given up
+          }}
         >
           <p>It is only in this tab. Once another vault is open, it is gone with everything in it.</p>
         </Dialog>
@@ -231,8 +244,7 @@ export function LockedView({ reactive, server, resume, notify, onOpen }: LockedV
           entry={removing}
           onDone={() => {
             refresh();
-            if (selected === removing.id) setSelected(null);
-            if (listVaults().length === 0) setAdding(true);
+            setAdding(false);
           }}
           onClose={() => setRemoving(null)}
         />
@@ -300,7 +312,7 @@ function AddVault({
     });
 
   return (
-    <section className="panel">
+    <>
       <h2>{first ? "Where should your vault be?" : "Add a vault"}</h2>
       <div className="homes">
         <Home
@@ -349,7 +361,7 @@ function AddVault({
           <p>Obscura can make a folder called “{SUBFOLDER}” in it for the vault. Or cancel and choose another folder.</p>
         </Dialog>
       )}
-    </section>
+    </>
   );
 }
 
@@ -515,11 +527,11 @@ function Door({ entry, resume, reactive, server: answer, onMark, onChanged, onOp
       return (
         <Problem text={look.message} bad action={google.action}>
           {clientId && (
-            <GoogleButton google={google} otherAccount look="ghost" onSignedIn={again}>
+            <GoogleButton google={google} otherAccount look="plain" onSignedIn={again}>
               Use another Google account
             </GoogleButton>
           )}
-          <button type="button" className="ghost" onClick={again}>
+          <button type="button" onClick={again}>
             Try again
           </button>
         </Problem>
@@ -606,13 +618,13 @@ function Found({
         Restore from a key backup
       </button>
       {server && (
-        <button type="button" className={prominent ? "ghost" : "link"} onClick={() => setRestoring("account")}>
+        <button type="button" className={prominent ? undefined : "link"} onClick={() => setRestoring("account")}>
           Restore from my account
         </button>
       )}
     </>
   );
-  const otherAccount = (look: "ghost" | "link") =>
+  const otherAccount = (look: "plain" | "link") =>
     clientId && (
       <GoogleButton google={google} otherAccount look={look} onSignedIn={onAgain}>
         Use another Google account
@@ -669,7 +681,7 @@ function Found({
           bad
           text="There are encrypted files here, but the vault file with their keys is missing. If a sync tool is still at work, wait for it and try again."
         >
-          <button type="button" className="ghost" onClick={onAgain}>
+          <button type="button" onClick={onAgain}>
             Try again
           </button>
           {restore(true)}
@@ -691,11 +703,11 @@ function Found({
         }
         action={google.action}
       >
-        {otherAccount("ghost")}
-        <button type="button" className="ghost" onClick={() => setStartOver(true)}>
+        {otherAccount("plain")}
+        <button type="button" onClick={() => setStartOver(true)}>
           Create a new vault here
         </button>
-        <button type="button" className="ghost" onClick={onAgain}>
+        <button type="button" onClick={onAgain}>
           Try again
         </button>
       </Problem>
@@ -728,7 +740,6 @@ function Create({
   const [repeat, setRepeat] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const action = useAction();
-  const id = useId();
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -753,34 +764,17 @@ function Create({
 
   return (
     <form className="door" onSubmit={(event) => void submit(event)}>
-      <label htmlFor={`${id}-new`}>Password for the new vault</label>
-      <input
-        id={`${id}-new`}
-        type="password"
-        autoComplete="new-password"
-        autoFocus
-        value={password}
-        onChange={(event) => setPassword(event.target.value)}
-      />
+      <PasswordField label="Password for the new vault" kind="new-password" autoFocus value={password} onChange={setPassword} />
       {reactive && password && <StrengthMeter value={password} />}
-      <label htmlFor={`${id}-repeat`}>The same again</label>
-      <input
-        id={`${id}-repeat`}
-        type="password"
-        autoComplete="new-password"
-        value={repeat}
-        onChange={(event) => setRepeat(event.target.value)}
-      />
+      <PasswordField label="The same again" kind="new-password" value={repeat} onChange={setRepeat} />
       {(problem ?? action.error) && (
         <p className="error" role="alert">
           {problem ?? action.error}
         </p>
       )}
-      <div className="actions">
-        <button type="submit" className="primary" disabled={action.busy || !password || !repeat}>
-          {action.busy ? "Creating…" : "Create vault"}
-        </button>
-      </div>
+      <button type="submit" className={action.busy ? "primary full busy" : "primary full"} disabled={action.busy || !password || !repeat}>
+        {action.busy ? "Creating…" : "Create vault"}
+      </button>
     </form>
   );
 }
@@ -800,24 +794,20 @@ function Unlock({
   const [password, setPassword] = useState("");
   const [phrase, setPhrase] = useState("");
   const action = useAction();
-  const id = useId();
 
   const attempt = async (open: () => Promise<Unlocked>) => {
     onMark("working");
-    const done = await action.run(async () => {
+    await action.run(async () => {
       try {
         onOpen(place, await open());
       } catch (error) {
-        if (codeOf(error) === "unlock") {
-          onMark("denied");
-          window.setTimeout(() => onMark("locked"), 700);
-        }
+        // Until the next attempt, or until another vault is chosen.
+        onMark(codeOf(error) === "unlock" ? "denied" : "locked");
         // The page has gone to another vault and come back, or another tab did something to this one.
         if (codeOf(error) === "other-vault") onAgain();
         throw error;
       }
     });
-    if (!done) onMark("locked");
   };
 
   const submit = (event: FormEvent) => {
@@ -838,17 +828,7 @@ function Unlock({
   return (
     <form className="door" onSubmit={submit}>
       {way === "password" ? (
-        <>
-          <label htmlFor={`${id}-password`}>Password</label>
-          <input
-            id={`${id}-password`}
-            type="password"
-            autoComplete="current-password"
-            autoFocus
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-          />
-        </>
+        <PasswordField label="Password" kind="current-password" autoFocus value={password} onChange={setPassword} />
       ) : (
         <PhraseField value={phrase} onChange={setPhrase} />
       )}
@@ -857,24 +837,36 @@ function Unlock({
           {action.error}
         </p>
       )}
-      <div className="actions">
+      <button
+        type="submit"
+        className={action.busy ? "primary full busy" : "primary full"}
+        disabled={action.busy || !(way === "password" ? password : phrase.trim())}
+      >
+        {action.busy ? (
+          "Unlocking…"
+        ) : (
+          <>
+            Unlock
+            <Icon name="arrow" />
+          </>
+        )}
+      </button>
+      <div className="ways">
+        {passkeys.length > 0 && canUsePasskeys() && (
+          <button type="button" className="link" disabled={action.busy} onClick={withPasskey}>
+            Use a passkey
+          </button>
+        )}
         <button
           type="button"
           className="link"
           onClick={() => {
             action.clear();
+            onMark("locked");
             setWay(way === "password" ? "phrase" : "password");
           }}
         >
           {way === "password" ? "Use the recovery phrase" : "Use the password"}
-        </button>
-        {passkeys.length > 0 && canUsePasskeys() && (
-          <button type="button" disabled={action.busy} onClick={withPasskey}>
-            Use a passkey
-          </button>
-        )}
-        <button type="submit" className="primary" disabled={action.busy || !(way === "password" ? password : phrase.trim())}>
-          {action.busy ? "Unlocking…" : "Unlock"}
         </button>
       </div>
     </form>

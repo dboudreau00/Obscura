@@ -333,7 +333,9 @@ describe("a trial vault", () => {
     assert.deepEqual(asked, ["beforeunload"]);
     assert.equal(page.isClosed(), false);
 
+    await page.getByText("Only in this tab").waitFor();
     await lock(page);
+    await button(page, "Add a vault").click();
     await button(page, /^This browser/).click();
     await page.getByRole("dialog", { name: "Delete the trial vault?" }).waitFor();
     await button(page, "Cancel").click();

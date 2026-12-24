@@ -57,7 +57,7 @@ export function Dialog({ title, children, confirm, danger, disabled, cancel = "C
           </p>
         )}
         <div className="actions">
-          <button type="button" className="ghost" onClick={onClose} disabled={action.busy}>
+          <button type="button" onClick={onClose} disabled={action.busy}>
             {cancel}
           </button>
           <button type="submit" className={danger ? "danger" : "primary"} disabled={disabled || action.busy}>

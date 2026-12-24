@@ -5,11 +5,13 @@ import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import type { KeyWrapSummary } from "@obscura/crypto-core";
 
 import { Dialog } from "./Dialog.tsx";
+import { PasswordField } from "./PasswordField.tsx";
 import { PhraseField } from "./PhraseField.tsx";
 import { StrengthMeter } from "./Reactive.tsx";
 import type { Notify } from "./Toasts.tsx";
 import { useAction } from "./actions.ts";
 import { formatDate, save, today } from "./format.ts";
+import { PageHead } from "./pages.tsx";
 import { canUsePasskeys, createPasskey, discardPasskey } from "./passkeys.ts";
 import type { BackupProtection, NewPhrase } from "./protocol.ts";
 import type { OpenPlace } from "./vaultClient.ts";
@@ -54,24 +56,27 @@ export function Security({ place, vaultId, reactive, notify, onPhrase, autoLock,
 
   return (
     <>
+      <PageHead title="Security" />
       {loading.error && (
         <p className="error" role="alert">
           {loading.error}
         </p>
       )}
-      <ChangePassword place={place} reactive={reactive} notify={notify} onChanged={changed} />
-      <Phrase
-        place={place}
-        notify={notify}
-        onPhrase={(phrase) => {
-          onKeysChanged();
-          onPhrase(phrase);
-        }}
-        made={keys.find((key) => key.type === "recovery")?.createdAt}
-      />
-      <Passkeys place={place} vaultId={vaultId} keys={keys} notify={notify} onChanged={changed} />
-      <KeyBackup place={place} notify={notify} />
-      <AutoLock minutes={autoLock} onChange={onAutoLock} />
+      <div className="grid">
+        <ChangePassword place={place} reactive={reactive} notify={notify} onChanged={changed} />
+        <Phrase
+          place={place}
+          notify={notify}
+          onPhrase={(phrase) => {
+            onKeysChanged();
+            onPhrase(phrase);
+          }}
+          made={keys.find((key) => key.type === "recovery")?.createdAt}
+        />
+        <Passkeys place={place} vaultId={vaultId} keys={keys} notify={notify} onChanged={changed} />
+        <KeyBackup place={place} notify={notify} />
+        <AutoLock minutes={autoLock} onChange={onAutoLock} />
+      </div>
     </>
   );
 }
@@ -94,7 +99,6 @@ function ChangePassword({
   const [repeat, setRepeat] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const action = useAction();
-  const id = useId();
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -114,40 +118,17 @@ function ChangePassword({
   };
 
   return (
-    <section className="panel">
+    <section className="panel tall">
       <h2>Password</h2>
       <form className="fields" onSubmit={submit}>
         {forgotten ? (
           <PhraseField value={phrase} onChange={setPhrase} />
         ) : (
-          <>
-            <label htmlFor={`${id}-current`}>Current password</label>
-            <input
-              id={`${id}-current`}
-              type="password"
-              autoComplete="current-password"
-              value={current}
-              onChange={(event) => setCurrent(event.target.value)}
-            />
-          </>
+          <PasswordField label="Current password" kind="current-password" value={current} onChange={setCurrent} />
         )}
-        <label htmlFor={`${id}-next`}>New password</label>
-        <input
-          id={`${id}-next`}
-          type="password"
-          autoComplete="new-password"
-          value={next}
-          onChange={(event) => setNext(event.target.value)}
-        />
+        <PasswordField label="New password" kind="new-password" value={next} onChange={setNext} />
         {reactive && next && <StrengthMeter value={next} />}
-        <label htmlFor={`${id}-repeat`}>New password again</label>
-        <input
-          id={`${id}-repeat`}
-          type="password"
-          autoComplete="new-password"
-          value={repeat}
-          onChange={(event) => setRepeat(event.target.value)}
-        />
+        <PasswordField label="New password again" kind="new-password" value={repeat} onChange={setRepeat} />
         {(problem ?? action.error) && (
           <p className="error" role="alert">
             {problem ?? action.error}
@@ -156,7 +137,10 @@ function ChangePassword({
         <p className="hint">
           Whoever has a copy of the vault from before the change can still open that copy with the old password.
         </p>
-        <div className="actions">
+        <div className="actions apart">
+          <button type="submit" disabled={action.busy || !next || !repeat || !(forgotten ? phrase.trim() : current)}>
+            {action.busy ? "Changing…" : "Change password"}
+          </button>
           <button
             type="button"
             className="link"
@@ -166,9 +150,6 @@ function ChangePassword({
             }}
           >
             {forgotten ? "I know the current password" : "I have forgotten the current password"}
-          </button>
-          <button type="submit" disabled={action.busy || !next || !repeat || !(forgotten ? phrase.trim() : current)}>
-            {action.busy ? "Changing…" : "Change password"}
           </button>
         </div>
       </form>
@@ -243,20 +224,27 @@ function Passkeys({
 
   return (
     <section className="panel">
-      <h2>Passkeys</h2>
+      <header>
+        <h2>Passkeys</h2>
+        {canUsePasskeys() && (
+          <button type="button" className="link" onClick={() => setAdding(true)}>
+            Add a passkey
+          </button>
+        )}
+      </header>
       <p>
         Open this vault with your fingerprint, your face or a security key. A passkey works at this address only, and
         the password goes on working next to it.
       </p>
       {others.length > 0 && (
-        <ul className="entries plain">
+        <ul className="entries plain acts">
           {others.map((key) => (
             <li key={key.id}>
               <span className="name">
                 <span className="label">{key.label}</span>
               </span>
               <span className="details">
-                <span>{formatDate(key.createdAt)}</span>
+                <span className="date">{formatDate(key.createdAt)}</span>
               </span>
               <span className="row-actions">
                 <button type="button" className="quiet bad" onClick={() => setRemoving(key)}>
@@ -267,15 +255,7 @@ function Passkeys({
           ))}
         </ul>
       )}
-      <div className="actions">
-        {canUsePasskeys() ? (
-          <button type="button" onClick={() => setAdding(true)}>
-            Add a passkey
-          </button>
-        ) : (
-          <p className="hint">This browser has no passkeys.</p>
-        )}
-      </div>
+      {!canUsePasskeys() && <p className="hint">This browser has no passkeys.</p>}
 
       {adding && (
         <Dialog
@@ -349,70 +329,61 @@ function KeyBackup({ place, notify }: { place: OpenPlace; notify: Notify }) {
   };
 
   return (
-    <section className="panel">
-      <h2>Key backup</h2>
-      <p>
-        A small file for the day the vault file is lost or damaged. Without that file nobody can open the vault, not
-        even with the password. It has none of your files in it. Save a new one after every change on this page.
-      </p>
-      <form className="fields" onSubmit={submit}>
-        <fieldset>
-          <legend>Protect it with</legend>
-          {(
-            [
-              ["password", "A password of its own"],
-              ["phrase", "The recovery phrase"],
-              ["none", "Nothing. Whoever has the file can guess at the vault password without limit"],
-            ] as const
-          ).map(([value, label]) => (
-            <label key={value} className="check">
-              <input
-                type="radio"
-                name={`${id}-kind`}
-                checked={kind === value}
-                onChange={() => {
-                  action.clear();
-                  setProblem(null);
-                  setKind(value);
-                }}
-              />
-              {label}
-            </label>
-          ))}
-        </fieldset>
-        {kind === "password" && (
-          <>
-            <label htmlFor={`${id}-password`}>Password for the backup</label>
-            <input
-              id={`${id}-password`}
-              type="password"
-              autoComplete="new-password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-            />
-            <label htmlFor={`${id}-repeat`}>Password for the backup again</label>
-            <input
-              id={`${id}-repeat`}
-              type="password"
-              autoComplete="new-password"
-              value={repeat}
-              onChange={(event) => setRepeat(event.target.value)}
-            />
-          </>
-        )}
-        {kind === "phrase" && <PhraseField value={phrase} onChange={setPhrase} />}
-        {(problem ?? action.error) && (
-          <p className="error" role="alert">
-            {problem ?? action.error}
+    <section className="panel wide">
+      <form className="split" onSubmit={submit}>
+        <div>
+          <h2>Key backup</h2>
+          <p>
+            A small file for the day the vault file is lost or damaged. Without that file nobody can open the vault, not
+            even with the password. It has none of your files in it. Save a new one after every change on this page.
           </p>
-        )}
-        <div className="actions">
-          <button
-            type="submit"
-            disabled={action.busy || (kind === "password" && !(password && repeat)) || (kind === "phrase" && !phrase.trim())}
-          >
-            {action.busy ? "Sealing, this takes a while…" : "Save a key backup"}
-          </button>
+          <fieldset>
+            <legend>Protect it with</legend>
+            {(
+              [
+                ["password", "A password of its own"],
+                ["phrase", "The recovery phrase"],
+                ["none", "Nothing. Whoever has the file can guess at the vault password without limit"],
+              ] as const
+            ).map(([value, label]) => (
+              <label key={value} className="check">
+                <input
+                  type="radio"
+                  name={`${id}-kind`}
+                  checked={kind === value}
+                  onChange={() => {
+                    action.clear();
+                    setProblem(null);
+                    setKind(value);
+                  }}
+                />
+                {label}
+              </label>
+            ))}
+          </fieldset>
+        </div>
+        <div className="fields">
+          {kind === "password" && (
+            <>
+              <PasswordField label="Password for the backup" kind="new-password" value={password} onChange={setPassword} />
+              <PasswordField label="Password for the backup again" kind="new-password" value={repeat} onChange={setRepeat} />
+            </>
+          )}
+          {kind === "phrase" && <PhraseField value={phrase} onChange={setPhrase} />}
+          {(problem ?? action.error) && (
+            <p className="error" role="alert">
+              {problem ?? action.error}
+            </p>
+          )}
+          <div className="actions">
+            <button
+              type="submit"
+              className={action.busy ? "primary full busy" : "primary full"}
+              disabled={action.busy || (kind === "password" && !(password && repeat)) || (kind === "phrase" && !phrase.trim())}
+            >
+              {action.busy ? "Sealing, this takes a while…" : "Save a key backup"}
+            </button>
+          </div>
         </div>
       </form>
     </section>
@@ -433,9 +404,9 @@ function AutoLock({ minutes, onChange }: { minutes: number; onChange: (minutes: 
   // A list from an earlier version can have any number in it.
   const choices = CHOICES.some(([value]) => value === minutes) ? CHOICES : [[minutes, `${minutes} minutes`] as const, ...CHOICES];
   return (
-    <section className="panel">
+    <section className="panel wide line">
       <h2>Automatic lock</h2>
-      <div className="fields">
+      <div>
         <label htmlFor={id}>Lock this vault when it was not used for</label>
         <select id={id} value={minutes} onChange={(event) => onChange(Number(event.target.value))}>
           {choices.map(([value, label]) => (

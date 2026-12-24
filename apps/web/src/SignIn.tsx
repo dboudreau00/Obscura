@@ -2,6 +2,7 @@
 
 import { useId, useState, type FormEvent } from "react";
 
+import { PasswordField } from "./PasswordField.tsx";
 import { useAction } from "./actions.ts";
 import { api, useSession, wasEnded, type ServerConfig } from "./api.ts";
 
@@ -65,32 +66,22 @@ function Credentials({ config, isVaultPassword }: SignInProps) {
         value={email}
         onChange={(event) => setEmail(event.target.value)}
       />
-      <label htmlFor={`${id}-password`}>Password of the account</label>
-      <input
-        id={`${id}-password`}
-        type="password"
-        autoComplete={creating ? "new-password" : "current-password"}
+      <PasswordField
+        label="Password of the account"
+        kind={creating ? "new-password" : "current-password"}
         value={password}
-        onChange={(event) => setPassword(event.target.value)}
+        onChange={setPassword}
       />
-      {creating && (
-        <>
-          <label htmlFor={`${id}-repeat`}>The same again</label>
-          <input
-            id={`${id}-repeat`}
-            type="password"
-            autoComplete="new-password"
-            value={repeat}
-            onChange={(event) => setRepeat(event.target.value)}
-          />
-        </>
-      )}
+      {creating && <PasswordField label="The same again" kind="new-password" value={repeat} onChange={setRepeat} />}
       {(problem ?? action.error) && (
         <p className="error" role="alert">
           {problem ?? action.error}
         </p>
       )}
-      <div className="actions">
+      <div className="actions apart">
+        <button type="submit" className="primary" disabled={action.busy || !email.trim() || !password || (creating && !repeat)}>
+          {creating ? "Create account" : "Sign in"}
+        </button>
         {config.registration === "open" && (
           <button
             type="button"
@@ -104,9 +95,6 @@ function Credentials({ config, isVaultPassword }: SignInProps) {
             {creating ? "I have an account" : "Create an account"}
           </button>
         )}
-        <button type="submit" disabled={action.busy || !email.trim() || !password || (creating && !repeat)}>
-          {creating ? "Create account" : "Sign in"}
-        </button>
       </div>
     </form>
   );
@@ -131,12 +119,12 @@ function Code() {
           {action.error}
         </p>
       )}
-      <div className="actions">
+      <div className="actions apart">
+        <button type="submit" className="primary" disabled={action.busy || !code.trim()}>
+          Continue
+        </button>
         <button type="button" className="link" onClick={() => void api.logout()}>
           Sign in as somebody else
-        </button>
-        <button type="submit" disabled={action.busy || !code.trim()}>
-          Continue
         </button>
       </div>
     </form>

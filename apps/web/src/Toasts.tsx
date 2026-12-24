@@ -49,10 +49,19 @@ export function useToasts() {
   return { toasts, notify, dismiss };
 }
 
-export function Toasts({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: number) => void }) {
+export function Toasts({
+  toasts,
+  onDismiss,
+  besideMenu,
+}: {
+  toasts: Toast[];
+  onDismiss: (id: number) => void;
+  /** The menu of an open vault takes a part of the window, and the middle of the rest is somewhere else. */
+  besideMenu: boolean;
+}) {
   // Always there, also when empty: a screen reader only announces changes in a region it knows already.
   return (
-    <div className="toasts" role="status" aria-live="polite">
+    <div className={besideMenu ? "toasts beside-menu" : "toasts"} role="status" aria-live="polite">
       {toasts.map((toast) => (
         <div
           key={toast.id}

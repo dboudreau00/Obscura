@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { before, describe, it } from "node:test";
 
-import type { BrowserContext, Page } from "playwright-core";
+import type { BrowserContext, Locator, Page } from "playwright-core";
 
 import { ZipReader, bytesSource } from "@obscura/crypto-core";
 
@@ -230,7 +230,7 @@ describe("the pages of photos and documents", () => {
     await goTo(page, "Photos");
     await page.locator(".tile").first().waitFor();
     const month = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric" });
-    assert.deepEqual(await page.getByRole("heading", { level: 3 }).allInnerTexts(), [month.format(new Date()), "February 2024", "January 2019"]);
+    assert.deepEqual(await page.getByRole("heading", { level: 2 }).allInnerTexts(), [month.format(new Date()), "February 2024", "January 2019"]);
     const shown = await tiles(page);
     assert.deepEqual([shown[0], [...shown.slice(1, 4)].sort(), shown[4]], ["today.png", ["a.jpg", "b.jpg", "film.mov"], "snow.jpg"]);
     await tile(page, "film.mov").locator("svg").waitFor();
@@ -289,10 +289,10 @@ describe("picking files", () => {
 
     await tick(page, "b.txt").check();
     assert.match(await bar(page).innerText(), /b\.txt[^]*5 B/);
-    assert.deepEqual(await offered(), ["Open", "Save", "Rename", "Move", "Delete", "Select all", "Clear"]);
+    assert.deepEqual(await offered(), ["Select all", "Clear", "Open", "Save", "Rename", "Move", "Delete"]);
     await tick(page, "d.txt").click({ modifiers: ["Shift"] });
     await bar(page).getByText("3 files selected").waitFor();
-    assert.deepEqual(await offered(), ["Save", "Move", "Delete", "Select all", "Clear"]);
+    assert.deepEqual(await offered(), ["Select all", "Clear", "Save", "Move", "Delete"]);
     assert.equal(await tick(page, "a.txt").isChecked(), false);
     assert.equal(await page.evaluate(() => getSelection()?.toString()), "");
     await tick(page, "Folder").check();
@@ -450,6 +450,110 @@ describe("picking files", () => {
     for (const name of ["tax.txt", "lease.txt"]) await tick(page, name).check();
     assert.deepEqual((await saved()).entries, ["2025/", "2025/tax.txt", "lease.txt"]);
   });
+});
+
+describe("with a finger", () => {
+  it("press and hold picks, a tap opens, and scrolling does neither", async () => {
+    const { context, page } = await withVault({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const session = await context.newCDPSession(page);
+    const touch = async (what: Locator, ms: number, by = 0) => {
+      await what.scrollIntoViewIfNeeded();
+      const { x, y, width, height } = (await what.boundingBox())!;
+      const at = { x: x + width / 3, y: y + height / 2 };
+      await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+      for (let moved = 0; moved < by; moved += 20) await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: at.x, y: at.y - moved }] });
+      await page.waitForTimeout(ms);
+      await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    // The photos in a folder, so that they are not in the list on the first page as well.
+    for (const name of ["1.png", "2.png", "3.png"]) photo(`Pictures/${name}`);
+    await page.getByLabel("Upload folder").setInputFiles(join(dir, "Pictures"));
+    await page.getByText("Stored 3 files.").waitFor();
+    await upload(page, Array.from({ length: 12 }, (_, i) => fileIn(dir, `finger/${i}.txt`, "x")));
+    await dismissToasts(page);
+
+    await goTo(page, "Photos");
+    await touch(tile(page, "2.png"), 700);
+    await bar(page).getByText("2.png").waitFor();
+    await touch(tile(page, "1.png"), 700);
+    await bar(page).getByText("2 files selected").waitFor();
+    await touch(tile(page, "1.png"), 700);
+    await bar(page).getByText("2.png").waitFor();
+    await tile(page, "3.png").getByRole("checkbox").tap();
+    await bar(page).getByText("2 files selected").waitFor();
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    await button(page, "Clear").tap();
+    await touch(tile(page, "3.png"), 30);
+    await page.getByRole("img", { name: "3.png" }).waitFor();
+    await button(page, "Close").tap();
+
+    await goTo(page, "Files");
+    // One of the photos, and there are boxes in the lists as well.
+    const box = () => row(page, "3.txt").locator(".tick").evaluate((tick) => [getComputedStyle(tick).opacity, getComputedStyle(tick).pointerEvents]);
+    assert.deepEqual(await box(), ["0", "none"]);
+    await touch(tile(page, "1.png"), 700);
+    await bar(page).getByText("1.png").waitFor();
+    assert.deepEqual(await box(), ["1", "auto"]);
+    await button(page, "Clear").tap();
+
+    await touch(row(page, "3.txt").getByRole("button", { name: "3.txt", exact: true }), 700, 200);
+    await page.waitForTimeout(100);
+    assert.equal(await bar(page).count(), 0);
+    await touch(row(page, "3.txt").getByRole("button", { name: "3.txt", exact: true }), 700);
+    await bar(page).getByText("3.txt").waitFor();
+    // And without knowing about it.
+    await rowAction(page, "4.txt", "Select");
+    await bar(page).getByText("2 files selected").waitFor();
+  });
+});
+
+describe("a row", () => {
+  for (const [label, options] of [
+    ["with a mouse", { viewport: { width: 1280, height: 900 } }],
+    ["on a phone", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }],
+  ] as const) {
+    it(`has everything on one line and in order, ${label}`, async () => {
+      const { page } = await withVault(options);
+      for (const name of ["Rows/Home/a.txt", "Rows/Home/b.txt", "Rows/Travel/c.txt", "Rows/Lease.pdf"]) fileIn(dir, name, "x");
+      await page.getByLabel("Upload folder").setInputFiles(join(dir, "Rows"));
+      await page.getByText("Stored 4 files.").waitFor();
+      await open(page, "Rows");
+      const home = row(page, "Home");
+      await home.locator(".details", { hasText: "2 files" }).waitFor();
+      assert.match(await row(page, "Travel").innerText(), /1 file(?!s)/);
+
+      /** Of each part of a row where it begins and where its middle is, both in whole pixels. */
+      const parts = (name: string, ...selectors: string[]) =>
+        row(page, name).evaluate(
+          (row, selectors) =>
+            selectors.map((selector) => {
+              const { left, top, height } = row.querySelector(selector)!.getBoundingClientRect();
+              return { left: Math.round(left), middle: Math.round(top + height / 2) };
+            }),
+          selectors,
+        );
+      const oneLine = (places: Array<{ left: number; middle: number }>, what: string) => {
+        assert.deepEqual(places, [...places].sort((a, b) => a.left - b.left), `${what}: the order`);
+        for (const { middle } of places) assert.ok(Math.abs(middle - places[0]!.middle) <= 2, `${what}: one line, not ${JSON.stringify(places)}`);
+      };
+      oneLine(await parts("Home", ".name > .glyph", ".label", ".files", ".menu"), "a folder");
+      oneLine(await parts("Lease.pdf", ".name > .glyph", ".label"), "a file");
+
+      // Once something is picked there is a box in front of every name, in the place of the sign.
+      await rowAction(page, "Lease.pdf", "Select");
+      await bar(page).getByText("Lease.pdf").waitFor();
+      await page.mouse.move(0, 0);
+      for (const name of ["Home", "Travel", "Lease.pdf"]) {
+        const [box, sign] = await row(page, name).evaluate((row) => [
+          getComputedStyle(row.querySelector(".tick")!).opacity,
+          getComputedStyle(row.querySelector(".name > .glyph")!).visibility,
+        ]);
+        assert.deepEqual([box, sign], ["1", "hidden"], name);
+        oneLine(await parts(name, ".tick", ".label"), `the box of ${name}`);
+      }
+      oneLine(await parts("Home", ".tick", ".label", ".files", ".menu"), "a folder with a box");
+    });
+  }
 });
 
 describe("hidden photos", () => {

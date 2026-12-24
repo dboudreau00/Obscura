@@ -11,6 +11,7 @@
 
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
+import { takeAllBack } from "./pictures.ts";
 import { vaultClient } from "./vaultClient.ts";
 
 interface Props {
@@ -33,6 +34,7 @@ export class ErrorBoundary extends Component<Props, State> {
     // there should not be: a stack trace from a vault console can carry a file path, and file paths
     // are exactly what the encryption is hiding.
     console.error("Obscura UI error", error, info.componentStack);
+    takeAllBack();
     void vaultClient().shut();
   }
 
@@ -42,9 +44,9 @@ export class ErrorBoundary extends Component<Props, State> {
 
     return (
       <div className="shell">
-        <main className="narrow">
-          <section className="panel danger-zone" role="alert">
-            <h1 className="panel-title">This page has broken</h1>
+        <main className="broken">
+          <section className="panel" role="alert">
+            <h1>This page has broken</h1>
             <p>Your files are not affected. The vault has been locked, to be safe.</p>
             <p className="code">{error.message}</p>
             <p className="hint">

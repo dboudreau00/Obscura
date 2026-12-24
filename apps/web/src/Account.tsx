@@ -1,14 +1,16 @@
 /** The account on this server. Optional: a vault works without one. */
 
-import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 
 import { Dialog } from "./Dialog.tsx";
+import { PasswordField } from "./PasswordField.tsx";
 import { SAME_AS_VAULT, SignIn, accountPasswordProblem } from "./SignIn.tsx";
 import type { Notify } from "./Toasts.tsx";
 import { followKeys, rememberCopy, saveCopy } from "./accountCopy.ts";
 import { useAction } from "./actions.ts";
 import { api, useSession, type Account as AccountInfo, type Activity, type ServerConfig, type SessionInfo } from "./api.ts";
 import { formatDate, save, today } from "./format.ts";
+import { PageHead } from "./pages.tsx";
 import type { OpenPlace } from "./vaultClient.ts";
 
 export interface AccountProps {
@@ -25,17 +27,22 @@ export function Account(props: AccountProps) {
   const { config, place } = props;
   const isVaultPassword = useCallback(async (password: string) => (await place.call("isVaultPassword", { password })).same, [place]);
 
-  if (session && !session.mfaRequired) return <SignedIn {...props} isVaultPassword={isVaultPassword} />;
   return (
-    <section className="panel">
-      <h2>Account</h2>
-      <p>
-        An account on this server keeps a copy of the locked keys of a vault. If the vault file is ever lost or damaged,
-        you get it back from here. The server never sees your files or the password of the vault, and the vault works
-        without an account.
-      </p>
-      <SignIn config={config} isVaultPassword={isVaultPassword} />
-    </section>
+    <>
+      <PageHead title="Account" />
+      {session && !session.mfaRequired ? (
+        <SignedIn {...props} isVaultPassword={isVaultPassword} />
+      ) : (
+        <section className="panel split">
+          <p>
+            An account on this server keeps a copy of the locked keys of a vault. If the vault file is ever lost or
+            damaged, you get it back from here. The server never sees your files or the password of the vault, and the
+            vault works without an account.
+          </p>
+          <SignIn config={config} isVaultPassword={isVaultPassword} />
+        </section>
+      )}
+    </>
   );
 }
 
@@ -70,8 +77,7 @@ function SignedIn({ place, vaultId, trial, notify, isVaultPassword }: AccountPro
 
   if (!data) {
     return (
-      <section className="panel">
-        <h2>Account</h2>
+      <section className="panel line">
         {loading.error ? (
           <p className="error" role="alert">
             {loading.error}
@@ -79,35 +85,30 @@ function SignedIn({ place, vaultId, trial, notify, isVaultPassword }: AccountPro
         ) : (
           <p className="hint">Loading…</p>
         )}
-        <div className="actions">
-          <button type="button" onClick={() => void api.logout()}>
-            Sign out
-          </button>
-        </div>
+        <button type="button" onClick={() => void api.logout()}>
+          Sign out
+        </button>
       </section>
     );
   }
   const { account, copies, sessions, activity } = data;
   return (
-    <>
-      <section className="panel">
-        <h2>Account</h2>
+    <div className="grid">
+      <section className="panel wide line">
         <p>
           Signed in as <strong>{account.email}</strong>.
         </p>
-        <div className="actions">
-          <button type="button" onClick={() => void api.logout()}>
-            Sign out
-          </button>
-        </div>
+        <button type="button" onClick={() => void api.logout()}>
+          Sign out
+        </button>
       </section>
       <Copies place={place} vaultId={vaultId} trial={trial} copies={copies} notify={notify} onChanged={refresh} />
       <TwoFactor account={account} notify={notify} onChanged={refresh} />
       <Password notify={notify} isVaultPassword={isVaultPassword} onChanged={refresh} />
+      <YourData email={account.email} notify={notify} />
       <Sessions sessions={sessions} notify={notify} onChanged={refresh} />
       <ActivityList activity={activity} />
-      <YourData email={account.email} notify={notify} />
-    </>
+    </div>
   );
 }
 
@@ -172,7 +173,7 @@ function Copies({
       {others.length > 0 && (
         <>
           <h3>Other vaults</h3>
-          <ul className="entries plain">
+          <ul className="entries plain acts">
             {others.map((copy) => (
               <li key={copy.vaultId}>
                 <span className="name">
@@ -349,7 +350,6 @@ function Password({
   const [repeat, setRepeat] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const action = useAction();
-  const id = useId();
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -364,20 +364,13 @@ function Password({
       await onChanged();
     });
   };
-  const field = (name: string, label: string, value: string, set: (value: string) => void, kind: "current-password" | "new-password"): ReactNode => (
-    <>
-      <label htmlFor={`${id}-${name}`}>{label}</label>
-      <input id={`${id}-${name}`} type="password" autoComplete={kind} value={value} onChange={(event) => set(event.target.value)} />
-    </>
-  );
-
   return (
     <section className="panel">
       <h2>Password of the account</h2>
       <form className="fields" onSubmit={submit}>
-        {field("current", "Current password", current, setCurrent, "current-password")}
-        {field("next", "New password", next, setNext, "new-password")}
-        {field("repeat", "New password again", repeat, setRepeat, "new-password")}
+        <PasswordField label="Current password" kind="current-password" value={current} onChange={setCurrent} />
+        <PasswordField label="New password" kind="new-password" value={next} onChange={setNext} />
+        <PasswordField label="New password again" kind="new-password" value={repeat} onChange={setRepeat} />
         {problem && (
           <p className="error" role="alert">
             {problem}
@@ -397,9 +390,9 @@ function Password({
 function Sessions({ sessions, notify, onChanged }: { sessions: SessionInfo[]; notify: Notify; onChanged: () => Promise<void> }) {
   const action = useAction();
   return (
-    <section className="panel">
+    <section className="panel wide">
       <h2>Where you are signed in</h2>
-      <ul className="entries plain">
+      <ul className="entries plain acts">
         {sessions.map((session) => (
           <li key={session.id}>
             <span className="name">
@@ -480,9 +473,9 @@ function ActivityList({ activity }: { activity: Activity[] }) {
   const [all, setAll] = useState(false);
   const shown = all ? activity : activity.slice(0, 8);
   return (
-    <section className="panel">
+    <section className="panel wide">
       <h2>Activity</h2>
-      <ul className="entries plain">
+      <ul className="entries plain acts">
         {shown.map((entry, index) => (
           <li key={`${entry.created_at}-${index}`}>
             <span className="name">

@@ -1,12 +1,12 @@
 /** The files of an open vault: one folder at a time, or everything with a certain name. */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 import type { DirEntry } from "@obscura/crypto-core";
 
 import { EntryList } from "./EntryList.tsx";
+import { Icon, type IconName } from "./Icon.tsx";
 import { LatestPhotos, MOST } from "./LatestPhotos.tsx";
-import { LockMark } from "./LockMark.tsx";
 import { UploadReport, WorkReport } from "./Report.tsx";
 import { SelectionBar, useSelection } from "./Selection.tsx";
 import type { Notify } from "./Toasts.tsx";
@@ -17,10 +17,11 @@ import { NameDialog, useFileActions } from "./fileActions.tsx";
 import { count } from "./format.ts";
 import { useHiddenPhotos } from "./hiddenPhotos.ts";
 import type { Jobs } from "./jobs.ts";
-import { Problem, useHeading, useMore } from "./pages.tsx";
+import { PageHead, Problem, Surroundings, useKeptFocus, useMore } from "./pages.tsx";
 import { join, nameOf } from "./paths.ts";
 import type { Found } from "./protocol.ts";
 import type { ResultBoard } from "./results.ts";
+import { useSteady } from "./steady.ts";
 import { useIndexed } from "./useIndexed.ts";
 import type { OpenPlace } from "./vaultClient.ts";
 
@@ -102,7 +103,6 @@ export function Files({ place, jobs, board, notify, onCheck, onPhotos }: FilesPr
     };
   }, [place, text, searching, changes, failed]);
 
-
   const upload = async ({ items, folders }: Gathered) => {
     if (items.length === 0 && folders.length === 0) return;
     board.keep("files", () => ({ upload: null }));
@@ -126,9 +126,10 @@ export function Files({ place, jobs, board, notify, onCheck, onPhotos }: FilesPr
   const files = useMemo(() => items.filter(({ kind }) => kind === "file"), [items]);
   const { shown, sentinel } = useMore(files.length, 200);
   const someFiles = useMemo(() => files.slice(0, shown), [files, shown]);
-  const heading = useHeading(items);
+  useKeptFocus(items);
   const loading = searching ? search === null : listing === null || listing.path !== path;
   const segments = path ? path.split("/") : [];
+  const { name, where, trial } = useContext(Surroundings);
 
   const photos = atTop && latest ? latest.items : NONE;
   const selection = useSelection(items, hidden ? NONE : photos);
@@ -138,15 +139,17 @@ export function Files({ place, jobs, board, notify, onCheck, onPhotos }: FilesPr
     setText("");
     setPath(next);
   };
-  const open = (item: Found) => {
+  const open = useSteady((item: Found) => {
     if (item.kind === "directory") go(item.path);
     else actions.open(item, files);
-  };
+  });
+  const openLatest = useSteady((item: Found) => actions.open(item, photos));
+  const rowPicked = items.some(selection.has);
   const list = { among: items, selection, actions, onOpen: open, where: searching };
 
   return (
     <div
-      className={dragging ? "dropzone dragging" : "dropzone"}
+      className={`dropzone${dragging ? " dragging" : ""}${selection.items.length > 0 ? " something-picked" : ""}`}
       onKeyDown={selection.onKeyDown}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
@@ -163,20 +166,50 @@ export function Files({ place, jobs, board, notify, onCheck, onPhotos }: FilesPr
         gatherDropped(event.dataTransfer, path).then(upload).catch(failed);
       }}
     >
-      <div className="toolbar">
-        <Upload label="Upload files" primary onFiles={(files) => void upload(gatherPicked(files, path))} />
-        <Upload label="Upload folder" folder onFiles={(files) => void upload(gatherPicked(files, path))} />
-        <button type="button" onClick={() => setNaming(true)}>
-          New folder
-        </button>
-        <input
-          type="search"
-          aria-label="Search the vault"
-          placeholder="Search the vault"
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-        />
-      </div>
+      <PageHead
+        title={searching ? "Search results" : nameOf(path) || name}
+        beside={
+          <span className="search">
+            <Icon name="search" />
+            <input
+              type="search"
+              aria-label="Search the vault"
+              placeholder="Search the vault"
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+            />
+          </span>
+        }
+      >
+        {segments.length === 0 && !searching && <p className={trial ? "place trial" : "place"}>{where}</p>}
+        {segments.length > 0 && !searching && (
+          <nav className="crumbs" aria-label="Folder">
+            <button type="button" onClick={() => go("")}>
+              All files
+            </button>
+            {segments.map((segment, index) => (
+              <span key={index} className="crumb">
+                <Icon name="next" />
+                {index === segments.length - 1 ? (
+                  <span aria-current="page">{segment}</span>
+                ) : (
+                  <button type="button" onClick={() => go(segments.slice(0, index + 1).join("/"))}>
+                    {segment}
+                  </button>
+                )}
+              </span>
+            ))}
+          </nav>
+        )}
+        <div className="tools">
+          <Upload label="Upload folder" icon="folder" folder onFiles={(files) => void upload(gatherPicked(files, path))} />
+          <button type="button" onClick={() => setNaming(true)}>
+            <Icon name="plus" />
+            New folder
+          </button>
+          <Upload label="Upload files" icon="upload" primary onFiles={(files) => void upload(gatherPicked(files, path))} />
+        </div>
+      </PageHead>
 
       {board.results.upload && (
         <UploadReport report={board.results.upload} onClose={() => board.keep("files", () => ({ upload: null }))} />
@@ -190,43 +223,11 @@ export function Files({ place, jobs, board, notify, onCheck, onPhotos }: FilesPr
           hidden={hidden}
           onHide={setHidden}
           selection={selection}
-          onOpen={(item) => actions.open(item, photos)}
+          onOpen={openLatest}
           onAll={onPhotos}
         />
       )}
       <SelectionBar selection={selection} onOpen={open} onSave={actions.save} onAsk={actions.ask} />
-
-      <h2 className="crumbs" tabIndex={-1} ref={heading}>
-        {searching ? (
-          "Search results"
-        ) : (
-          <nav aria-label="Folder">
-            {segments.length === 0 ? (
-              <span aria-current="page">All files</span>
-            ) : (
-              <>
-                <button type="button" onClick={() => go("")}>
-                  All files
-                </button>
-                {segments.map((segment, index) => (
-                  <span key={index} className="crumb">
-                    <span className="sep" aria-hidden>
-                      /
-                    </span>
-                    {index === segments.length - 1 ? (
-                      <span aria-current="page">{segment}</span>
-                    ) : (
-                      <button type="button" onClick={() => go(segments.slice(0, index + 1).join("/"))}>
-                        {segment}
-                      </button>
-                    )}
-                  </span>
-                ))}
-              </>
-            )}
-          </nav>
-        )}
-      </h2>
 
       {problem && !searching && <Problem text={problem} onAgain={() => setAttempt(attempt + 1)} />}
       {!searching && listing !== null && listing.unreadable > 0 && (
@@ -238,16 +239,16 @@ export function Files({ place, jobs, board, notify, onCheck, onPhotos }: FilesPr
         </p>
       )}
 
-      <div className="lists" aria-busy={loading}>
+      <div className={`lists${folders.length > 0 && files.length > 0 ? " both" : ""}${rowPicked ? " picking" : ""}`} aria-busy={loading}>
         {folders.length > 0 && (
-          <section className="panel" aria-labelledby="folders-title">
-            <h3 id="folders-title">Folders</h3>
+          <section className="panel list" aria-labelledby="folders-title">
+            <h2 id="folders-title">Folders</h2>
             <EntryList items={folders} {...list} counts={!searching && counts?.path === listing?.path ? counts?.files : null} />
           </section>
         )}
         {files.length > 0 && (
-          <section className="panel" aria-labelledby="files-title">
-            <h3 id="files-title">Files</h3>
+          <section className="panel list" aria-labelledby="files-title">
+            <h2 id="files-title">Files</h2>
             <EntryList items={someFiles} {...list} />
             {sentinel}
           </section>
@@ -258,7 +259,6 @@ export function Files({ place, jobs, board, notify, onCheck, onPhotos }: FilesPr
           <p className="hint">Nothing in the vault has “{text.trim()}” in its name.</p>
         ) : problem ? null : (
           <div className="panel empty">
-            <LockMark state="unlocked" size={58} idPrefix="empty" />
             <strong>This folder is empty</strong>
             <p>Drop files or folders here.</p>
           </div>
@@ -281,17 +281,20 @@ export function Files({ place, jobs, board, notify, onCheck, onPhotos }: FilesPr
 
 function Upload({
   label,
+  icon,
   folder,
   primary,
   onFiles,
 }: {
   label: string;
+  icon: IconName;
   folder?: boolean;
   primary?: boolean;
   onFiles: (files: FileList | null) => void;
 }) {
   return (
     <label className={primary ? "filebutton primary" : "filebutton"}>
+      <Icon name={icon} />
       {label}
       <input
         type="file"

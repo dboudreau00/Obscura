@@ -21,6 +21,7 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
+import { Icon } from "./Icon.tsx";
 import { Info } from "./Info.tsx";
 import type { Notify } from "./Toasts.tsx";
 import { save } from "./format.ts";
@@ -92,8 +93,8 @@ export function RecoveryPhrase({ phrase, code, fingerprint, replaces, onDone, on
   };
 
   return (
-    <section className="panel selected">
-      <h1 className="panel-title" tabIndex={-1} ref={heading}>
+    <section className="phrase">
+      <h1 tabIndex={-1} ref={heading}>
         {stage === "quiz" ? "Check your copy" : replaces ? "Your new recovery phrase" : "Your recovery phrase"}
       </h1>
 
@@ -108,7 +109,7 @@ export function RecoveryPhrase({ phrase, code, fingerprint, replaces, onDone, on
             even us.
           </p>
           <div className="actions">
-            <button type="button" className="primary" onClick={() => setStage("shown")}>
+            <button type="button" className="primary large" onClick={() => setStage("shown")}>
               Show the phrase
             </button>
           </div>
@@ -117,48 +118,51 @@ export function RecoveryPhrase({ phrase, code, fingerprint, replaces, onDone, on
 
       {stage === "shown" && (
         <>
-          <ol className="phrase-grid">
-            {words.map((word, index) => (
-              <li className="phrase-word" key={index}>
-                <span className="n" aria-hidden>
-                  {index + 1}
-                </span>
-                <span className="word">{word}</span>
-              </li>
-            ))}
-          </ol>
+          <div className="panel">
+            <ol className="phrase-grid">
+              {words.map((word, index) => (
+                <li className="phrase-word" key={index}>
+                  <span className="n" aria-hidden>
+                    {index + 1}
+                  </span>
+                  <span className="word">{word}</span>
+                </li>
+              ))}
+            </ol>
 
-          <p>
-            Check value <span className="fingerprint">{fingerprint}</span>{" "}
-            <Info title="What the check value is for" label="about the check value">
-              <p>
-                Type the phrase into the unlock screen later, and the same four characters appear if your copy is
-                right. They give nothing away, so write them next to the words.
-              </p>
-            </Info>
-          </p>
-          {showCode && (
-            <>
-              <p className="code">{code}</p>
-              <p className="hint">The same key as one code, for a password manager. You need one of the two.</p>
-            </>
-          )}
+            <p className="verify">
+              Check value <span className="fingerprint">{fingerprint}</span>{" "}
+              <Info title="What the check value is for" label="about the check value">
+                <p>
+                  Type the phrase into the unlock screen later, and the same four characters appear if your copy is
+                  right. They give nothing away, so write them next to the words.
+                </p>
+              </Info>
+            </p>
+            {showCode && (
+              <>
+                <p className="code">{code}</p>
+                <p className="hint">The same key as one code, for a password manager. You need one of the two.</p>
+              </>
+            )}
+          </div>
 
           <div className="actions">
-            <button type="button" onClick={() => void copy()}>
+            <button type="button" className="link plain" onClick={() => void copy()}>
               Copy
             </button>
-            <button type="button" onClick={saveFile}>
+            <button type="button" className="link plain" onClick={saveFile}>
               Save as a file
             </button>
-            <button type="button" onClick={() => window.print()}>
+            <button type="button" className="link plain" onClick={() => window.print()}>
               Print
             </button>
-            <button type="button" onClick={() => setShowCode((current) => !current)}>
+            <button type="button" className="link plain" onClick={() => setShowCode((current) => !current)}>
               {showCode ? "Hide the code" : "Show as one code"}
             </button>
-            <button type="button" className="primary" onClick={() => setStage("quiz")}>
+            <button type="button" className="primary large" onClick={() => setStage("quiz")}>
               I have written it down
+              <Icon name="arrow" />
             </button>
           </div>
         </>
@@ -167,31 +171,33 @@ export function RecoveryPhrase({ phrase, code, fingerprint, replaces, onDone, on
       {stage === "quiz" && (
         <form onSubmit={check}>
           <p>Type these three words from your copy.</p>
-          <div className="phrase-grid">
-            {quizPositions.map((position) => (
-              <label
-                className={`phrase-word quiz${checked && answers[position] ? (correct(position) ? " ok" : " bad") : ""}`}
-                key={position}
-              >
-                <span className="n">{position + 1}</span>
-                <input
-                  value={answers[position] ?? ""}
-                  aria-label={`Word ${position + 1}`}
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  onChange={(event) => {
-                    setChecked(false);
-                    setAnswers((current) => ({ ...current, [position]: event.target.value }));
-                  }}
-                />
-              </label>
-            ))}
-          </div>
+          <div className="panel">
+            <div className="phrase-grid three">
+              {quizPositions.map((position) => (
+                <label
+                  className={`phrase-word quiz${checked && answers[position] ? (correct(position) ? " ok" : " bad") : ""}`}
+                  key={position}
+                >
+                  <span className="n">{position + 1}</span>
+                  <input
+                    value={answers[position] ?? ""}
+                    aria-label={`Word ${position + 1}`}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    onChange={(event) => {
+                      setChecked(false);
+                      setAnswers((current) => ({ ...current, [position]: event.target.value }));
+                    }}
+                  />
+                </label>
+              ))}
+            </div>
 
-          <p className={checked ? (allCorrect ? "phrase-status ok" : "phrase-status bad") : "phrase-status"} role="status">
-            {checked && (allCorrect ? "That is right." : "That is not what was on the screen. Compare the numbers.")}
-          </p>
+            <p className={checked ? (allCorrect ? "phrase-status ok" : "phrase-status bad") : "phrase-status"} role="status">
+              {checked && (allCorrect ? "That is right." : "That is not what was on the screen. Compare the numbers.")}
+            </p>
+          </div>
 
           <div className="actions">
             <button
@@ -207,7 +213,7 @@ export function RecoveryPhrase({ phrase, code, fingerprint, replaces, onDone, on
             </button>
             <button
               type="submit"
-              className="primary"
+              className="primary large"
               disabled={quizPositions.some((position) => !(answers[position] ?? "").trim())}
             >
               {checked && allCorrect ? "Open the vault" : "Check"}

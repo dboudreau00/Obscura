@@ -525,9 +525,11 @@ describe("the look of things", () => {
         if (wide > 0) problems.push(`${view}: ${wide} px too wide`);
         for (const problem of await accessibilityProblems(page)) problems.push(`${view}: ${problem}`);
       };
-      await button(page, "Menu").click();
-      await look("menu");
-      await page.keyboard.press("Escape");
+      if (width < 900) {
+        await button(page, "Menu").click();
+        await look("menu");
+        await page.keyboard.press("Escape");
+      }
       await goTo(page, "Security");
       await look("security");
       await page.getByLabel(/^The recovery phrase$/).check();

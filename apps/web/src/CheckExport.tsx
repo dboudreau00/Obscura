@@ -4,6 +4,7 @@ import type { Notify } from "./Toasts.tsx";
 import { isGoodbye, useAction } from "./actions.ts";
 import { count, formatBytes, save, today } from "./format.ts";
 import type { Jobs } from "./jobs.ts";
+import { PageHead } from "./pages.tsx";
 import type { ResultBoard } from "./results.ts";
 import type { OpenPlace } from "./vaultClient.ts";
 
@@ -17,8 +18,11 @@ interface Props {
 export function CheckExport(props: Props) {
   return (
     <>
-      <Check {...props} />
-      <Export {...props} />
+      <PageHead title="Check and export" />
+      <div className="grid">
+        <Check {...props} />
+        <Export {...props} />
+      </div>
     </>
   );
 }
@@ -46,7 +50,7 @@ function Check({ place, jobs, board, notify }: Props) {
         Neither of them changes anything.
       </p>
       <div className="actions">
-        <button type="button" disabled={action.busy} onClick={() => check(true)}>
+        <button type="button" className="primary" disabled={action.busy} onClick={() => check(true)}>
           Full check
         </button>
         <button type="button" disabled={action.busy} onClick={() => check(false)}>

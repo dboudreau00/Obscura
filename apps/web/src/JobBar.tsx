@@ -1,10 +1,23 @@
 /** What is running, how far it is, and the button that stops it. */
 
+import { useLayoutEffect, useRef } from "react";
+
 import { formatBytes } from "./format.ts";
 import type { Jobs } from "./jobs.ts";
 
 export function JobBar({ jobs }: { jobs: Jobs }) {
   const job = jobs.current;
+  const bar = useRef<HTMLElement>(null);
+  const running = job !== null;
+
+  // It lies on the page. The end of the page and the messages make room for it. See --jobbar in styles.css.
+  useLayoutEffect(() => {
+    if (!running) return;
+    const { style } = document.documentElement;
+    style.setProperty("--jobbar", `${(bar.current?.offsetHeight ?? 0) + 14}px`);
+    return () => void style.removeProperty("--jobbar");
+  }, [running]);
+
   if (!job) return null;
   const { progress } = job;
   // Bytes say more than files: one of forty can be a holiday video.
@@ -22,14 +35,14 @@ export function JobBar({ jobs }: { jobs: Jobs }) {
   ].filter(Boolean);
 
   return (
-    <aside className="jobbar panel" aria-label="Running">
+    <aside className="jobbar panel" aria-label="Running" ref={bar}>
       <div className="jobbar-text">
         <strong>{job.stopping ? "Stopping…" : job.label}</strong>
         <span className="item">{progress?.item}</span>
         <span className="numbers">{numbers.join(" · ")}</span>
       </div>
       <div
-        className={percent === null ? "bar indeterminate" : "bar"}
+        className={percent === null ? "progress indeterminate" : "progress"}
         role="progressbar"
         aria-label={job.label}
         aria-valuemin={0}
@@ -38,7 +51,7 @@ export function JobBar({ jobs }: { jobs: Jobs }) {
       >
         <span style={percent === null ? undefined : { width: `${percent}%` }} />
       </div>
-      <button type="button" className="ghost" onClick={jobs.stop} disabled={job.stopping}>
+      <button type="button" className="link" onClick={jobs.stop} disabled={job.stopping}>
         Stop
       </button>
     </aside>

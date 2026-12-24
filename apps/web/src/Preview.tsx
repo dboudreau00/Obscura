@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { Icon } from "./Icon.tsx";
 import { isGoodbye, messageOf } from "./actions.ts";
 import { imageType, nameOf } from "./paths.ts";
 import { show, takeBack } from "./pictures.ts";
@@ -83,10 +84,10 @@ export function Preview({
         {items.length > 1 && (
           <>
             <button type="button" className="icon" aria-label="Previous image" disabled={at <= 0} onClick={() => step(-1)}>
-              <span aria-hidden>‹</span>
+              <Icon name="previous" />
             </button>
             <button type="button" className="icon" aria-label="Next image" disabled={at === items.length - 1} onClick={() => step(1)}>
-              <span aria-hidden>›</span>
+              <Icon name="next" />
             </button>
           </>
         )}

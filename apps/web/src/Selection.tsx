@@ -1,18 +1,30 @@
 /** Picking several files, and the bar with what can be done with them. */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type HTMLAttributes,
+  type KeyboardEvent,
+} from "react";
 
+import { Icon } from "./Icon.tsx";
 import { count, formatBytes } from "./format.ts";
 import { nameOf } from "./paths.ts";
 import type { Found } from "./protocol.ts";
+
+/** Pick one, or let go of it. With `through`, everything from the last one up to this one as they are in that list. */
+export type Pick = (item: Found, through?: Found[]) => void;
 
 export interface Selection {
   /** The picked ones, in the order of the list. */
   items: Found[];
   has: (item: Found) => boolean;
-  toggle: (item: Found) => void;
-  /** Pick everything from the last one that was ticked up to this one, as they are in `among`. */
-  through: (item: Found, among: Found[]) => void;
+  /** The same one for as long as the page is there. */
+  pick: Pick;
   /** The whole list. */
   all: () => void;
   clear: () => void;
@@ -35,19 +47,15 @@ export function useSelection(list: Found[], beside: Found[] = NONE): Selection {
     setPicked((now) => ([...now].every((path) => there.has(path)) ? now : new Set([...now].filter((path) => there.has(path)))));
   }, [there]);
 
-  const toggle = useCallback((item: Found) => {
+  const pick = useCallback<Pick>((item, through) => {
+    const [from, to] = [last.current, item.path].map((path) => through?.findIndex((other) => other.path === path) ?? -1) as [number, number];
     last.current = item.path;
     setPicked((now) => {
       const next = new Set(now);
-      if (!next.delete(item.path)) next.add(item.path);
+      if (through && from >= 0) for (const { path } of through.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(path);
+      else if (through || !next.delete(item.path)) next.add(item.path);
       return next;
     });
-  }, []);
-  const through = useCallback((item: Found, among: Found[]) => {
-    const [from, to] = [last.current, item.path].map((path) => among.findIndex((other) => other.path === path)) as [number, number];
-    last.current = item.path;
-    const some = from < 0 ? [item] : among.slice(Math.min(from, to), Math.max(from, to) + 1);
-    setPicked((now) => new Set([...now, ...some.map(({ path }) => path)]));
   }, []);
   const all = useCallback(() => setPicked((now) => new Set([...now, ...list.map(({ path }) => path)])), [list]);
   const clear = useCallback(() => setPicked(new Set()), []);
@@ -56,7 +64,7 @@ export function useSelection(list: Found[], beside: Found[] = NONE): Selection {
     // In a dialog or a menu it is meant for that.
     if (event.key === "Escape" && items.length > 0 && !(event.target as Element).closest("dialog, [role=menu]")) clear();
   };
-  return { items, has: ({ path }) => picked.has(path), toggle, through, all, clear, onKeyDown };
+  return { items, has: ({ path }) => picked.has(path), pick, all, clear, onKeyDown };
 }
 
 /** "3 files", "2 folders", "5 items" when there are both. */
@@ -65,16 +73,65 @@ export function countItems(items: Found[]): string {
   return count(items.length, folders === 0 ? "file" : folders === items.length ? "folder" : "item");
 }
 
+/** What was picked last, and where on the screen it was. */
+let clicked: { box: HTMLElement; top: number } | null = null;
+
+/**
+ * For a row or a tile: with a finger, press and hold picks it. There is nothing that could come near its box without
+ * touching it, so until something is picked no boxes are there.
+ */
+export function useHold(item: Found, pick: Pick): HTMLAttributes<HTMLElement> {
+  const timer = useRef(0);
+  const end = () => window.clearTimeout(timer.current);
+  useEffect(() => end, []);
+  return {
+    onPointerDown: (event) => {
+      if (event.pointerType === "mouse" || (event.target as Element).closest("input, .menu")) return;
+      const box = event.currentTarget;
+      timer.current = window.setTimeout(() => {
+        letGoWithoutClick();
+        clicked = { box, top: box.getBoundingClientRect().top };
+        pick(item);
+      }, 500);
+    },
+    onPointerUp: end,
+    onPointerCancel: end, // the page is being scrolled
+    onContextMenu: (event) => {
+      if ((event.nativeEvent as PointerEvent).pointerType !== "mouse") event.preventDefault();
+    },
+  };
+}
+
+/**
+ * The finger is still down, and lifting it makes a click. By then the bar for what is picked has come up, so that would
+ * be on whatever is below the finger now, such as "Delete".
+ */
+function letGoWithoutClick(): void {
+  const over = new AbortController();
+  const swallow = (event: Event) => {
+    event.stopPropagation();
+    event.preventDefault();
+  };
+  window.addEventListener("click", swallow, { capture: true, signal: over.signal });
+  window.addEventListener("pointerdown", () => over.abort(), { signal: over.signal });
+  for (const type of ["pointerup", "pointercancel"]) {
+    window.addEventListener(type, () => window.setTimeout(() => over.abort(), 50), { signal: over.signal });
+  }
+}
+
 /** The box in front of a name or on a picture. `among` is the list it stands in, for picking with the shift key. */
-export function Tick({ item, among, selection }: { item: Found; among: Found[]; selection: Selection }) {
+export function Tick({ item, picked, among, pick }: { item: Found; picked: boolean; among: Found[]; pick: Pick }) {
   return (
     <input
       type="checkbox"
       className="tick"
       aria-label={`Select ${nameOf(item.path)}`}
-      checked={selection.has(item)}
+      checked={picked}
       onMouseDown={(event) => event.shiftKey && event.preventDefault()} // it would mark the text up to here as well
-      onChange={(event) => ((event.nativeEvent as MouseEvent).shiftKey ? selection.through(item, among) : selection.toggle(item))}
+      onChange={(event) => {
+        clicked = { box: event.currentTarget, top: event.currentTarget.getBoundingClientRect().top };
+        pick(item, (event.nativeEvent as MouseEvent).shiftKey ? among : undefined);
+      }}
     />
   );
 }
@@ -92,10 +149,18 @@ export function SelectionBar({
 }) {
   const { items, all, clear } = selection;
   const [first] = items;
+
+  // The bar comes and goes above the list. Whoever ticks one row after the other should find the next one where it was.
+  // Looked at after every pick, and forgotten then: later on the page may have been scrolled.
+  useLayoutEffect(() => {
+    if (clicked?.box.isConnected) window.scrollBy(0, clicked.box.getBoundingClientRect().top - clicked.top);
+    clicked = null;
+  });
+
   if (!first) return null;
   const one = items.length === 1 ? first : null;
   return (
-    <div className="selection" role="group" aria-label="Selection">
+    <div className="selection panel" role="group" aria-label="Selection">
       <p role="status">
         {one ? (
           <>
@@ -105,31 +170,38 @@ export function SelectionBar({
           <strong>{countItems(items)} selected</strong>
         )}
       </p>
-      {one && (
-        <button type="button" onClick={() => onOpen(one)}>
-          Open
-        </button>
-      )}
-      <button type="button" onClick={() => onSave(items)}>
-        Save
-      </button>
-      {one && (
-        <button type="button" onClick={() => onAsk("rename", items)}>
-          Rename
-        </button>
-      )}
-      <button type="button" onClick={() => onAsk("move", items)}>
-        Move
-      </button>
-      <button type="button" className="bad" onClick={() => onAsk("delete", items)}>
-        Delete
-      </button>
-      <button type="button" className="link" onClick={all}>
+      <button type="button" className="link quiet" onClick={all}>
         Select all
       </button>
-      <button type="button" className="link" onClick={clear}>
+      <button type="button" className="link quiet" onClick={clear}>
         Clear
       </button>
+      <span className="doing">
+        {one && (
+          <button type="button" className="link" onClick={() => onOpen(one)}>
+            <Icon name="open" />
+            Open
+          </button>
+        )}
+        <button type="button" className="link plain" onClick={() => onSave(items)}>
+          <Icon name="import" />
+          Save
+        </button>
+        {one && (
+          <button type="button" className="link plain" onClick={() => onAsk("rename", items)}>
+            <Icon name="rename" />
+            Rename
+          </button>
+        )}
+        <button type="button" className="link plain" onClick={() => onAsk("move", items)}>
+          <Icon name="move" />
+          Move
+        </button>
+        <button type="button" className="link bad" onClick={() => onAsk("delete", items)}>
+          <Icon name="trash" />
+          Delete
+        </button>
+      </span>
     </div>
   );
 }

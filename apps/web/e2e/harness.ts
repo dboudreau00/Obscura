@@ -291,8 +291,10 @@ export async function tabTo(page: Page, name: RegExp): Promise<void> {
   assert.fail(`Tab never reached ${name}`);
 }
 
+/** To another page of the vault, with the menu at the side or, in a narrow window, the one on top. */
 export async function goTo(page: Page, name: string): Promise<void> {
   await page.bringToFront();
+  if ((page.viewportSize()?.width ?? 1280) >= 900) return page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name, exact: true }).click();
   await button(page, "Menu").click();
   await page.getByRole("menuitem", { name, exact: true }).click();
 }
@@ -319,7 +321,8 @@ const axe = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.mi
 /** Buttons that can hardly be read while the mouse is on them. axe sees a page at rest, and gives up on gradients. */
 export async function unreadableUnderMouse(page: Page, within = page.locator("body")): Promise<string[]> {
   const problems: string[] = [];
-  for (const target of await within.locator("button:enabled, .filebutton").filter({ visible: true }).all()) {
+  // Without the one that only a keyboard gets to.
+  for (const target of await within.locator("button:enabled:not(.skip), .filebutton").filter({ visible: true }).all()) {
     await target.hover();
     const contrast = await target.evaluate(async (element) => {
       await Promise.all(element.getAnimations().map((animation) => animation.finished));
