@@ -1,5 +1,6 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Obscura.Desktop"
              x:Class="Obscura.Desktop.App"
              RequestedThemeVariant="Dark">
 
@@ -252,6 +253,81 @@
 
     <Style Selector="ListBoxItem:selected /template/ ContentPresenter">
       <Setter Property="Background" Value="#1FE3B23C" />
+    </Style>
+
+    <!-- Photos: the picture is the surface, and its name lies on it. -->
+    <Style Selector="Path.icon">
+      <Setter Property="Stroke" Value="#B6AE9C" />
+      <Setter Property="StrokeThickness" Value="1.7" />
+      <Setter Property="StrokeLineCap" Value="Round" />
+      <Setter Property="StrokeJoin" Value="Round" />
+    </Style>
+    <Style Selector="Button.tick">
+      <Setter Property="Width" Value="24" />
+      <Setter Property="Height" Value="24" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Opacity" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="local|PhotoTile Button.tick">
+      <Setter Property="Margin" Value="8" />
+    </Style>
+    <Style Selector="Button.tick Path.icon">
+      <Setter Property="Stroke" Value="#1A1305" />
+      <Setter Property="StrokeThickness" Value="3" />
+    </Style>
+    <Style Selector="ListBoxItem:pointerover Button.tick">
+      <Setter Property="Opacity" Value="0.55" />
+    </Style>
+    <Style Selector="ListBoxItem:selected Button.tick">
+      <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="ListBoxItem:pointerover Panel.kind > Viewbox, ListBoxItem:selected Panel.kind > Viewbox">
+      <Setter Property="Opacity" Value="0" />
+    </Style>
+    <Style Selector="Button.dots">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="6,2" />
+    </Style>
+    <Style Selector="Button.dots Path.icon">
+      <Setter Property="StrokeThickness" Value="3" />
+    </Style>
+    <Style Selector="ListBox.film, ListBox.photos">
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+    </Style>
+    <Style Selector="ListBox.film ListBoxItem, ListBox.photos ListBoxItem">
+      <Setter Property="Padding" Value="2" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="ListBoxItem.month">
+      <Setter Property="Foreground" Value="#F4EFE4" />
+      <Setter Property="FontSize" Value="16" />
+      <Setter Property="VerticalContentAlignment" Value="Bottom" />
+      <Setter Property="Padding" Value="2,0,2,8" />
+    </Style>
+    <Style Selector="Border.blank">
+      <Setter Property="Background" Value="#1B1B25" />
+    </Style>
+    <Style Selector="local|PhotoTile">
+      <Setter Property="Background" Value="#1B1B25" />
+    </Style>
+    <Style Selector="Border.label">
+      <Setter Property="Padding" Value="10,22,10,8" />
+      <Setter Property="Background">
+        <Setter.Value>
+          <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+            <GradientStop Color="#00050509" Offset="0" />
+            <GradientStop Color="#E6050509" Offset="0.65" />
+          </LinearGradientBrush>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style Selector="Grid.viewer">
+      <Setter Property="Background" Value="#07070A" />
     </Style>
 
     <!-- Every screen change is a cross-fade. These are changes of state, not steps in a sequence,

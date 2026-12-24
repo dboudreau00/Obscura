@@ -75,6 +75,33 @@ internal static class Ui
         return row;
     }
 
+    /// <summary>Something at the left end of a line and the rest at the right.</summary>
+    public static Grid Ends(Control left, params Control[] right)
+    {
+        var line = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 14 };
+        line.Children.Add(left);
+        var row = Row(right);
+        Grid.SetColumn(row, 1);
+        line.Children.Add(row);
+        return line;
+    }
+
+    public static Control Icon(Geometry shape, double size = 20) => new Viewbox
+    {
+        Width = size,
+        Height = size,
+        Child = new Avalonia.Controls.Shapes.Path { Classes = { "icon" }, Data = shape, Width = 24, Height = 24 },
+    };
+
+    /// <summary>In the place of a picture that there is none of.</summary>
+    public static Control Sign(Geometry shape)
+    {
+        var icon = Icon(shape, 30);
+        icon.HorizontalAlignment = HorizontalAlignment.Center;
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        return icon;
+    }
+
     public static Button Button(string text, Action click, string style = "")
     {
         var button = new Button { Content = text };

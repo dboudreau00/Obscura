@@ -13,6 +13,10 @@ internal sealed class Settings
 
     public string? LastFolder { get; set; }
     public int AutoLockMinutes { get; set; } = 10;
+
+    /// <summary>No pictures and no names of photos where they would be shown.</summary>
+    public bool HidePhotos { get; set; }
+
     public HashSet<string> UnconfirmedPhrases { get; set => field = value ?? []; } = [];
 
     private static readonly JsonSerializerOptions Readable = new() { WriteIndented = true };

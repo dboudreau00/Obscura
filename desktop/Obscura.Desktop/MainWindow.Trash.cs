@@ -101,6 +101,7 @@ public partial class MainWindow
         var failures = new List<Failure>();
         var finished = await Run("Restoring", running => EachItem(items, running, item => restored.Add(Trash.Restore(vault, item.Id)), failures));
         if (!IsOpen) return;
+        VaultChanged();
         var stopped = finished ? null : NoticeText.Text;
         await LoadTrash();
         if (restored is [var only] && failures.Count == 0) Notify($"Restored to {only}.");

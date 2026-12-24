@@ -8,7 +8,7 @@ namespace Obscura.UiTests;
 /// What people do with the app, and what goes wrong while they do it. Several of these used to close the window without
 /// a word, and one of them lost the recovery phrase.
 /// </summary>
-internal static class Journeys
+internal static partial class Journeys
 {
     public static readonly (string Name, Func<Driver, Task> Run)[] All =
     [
@@ -24,6 +24,13 @@ internal static class Journeys
         ("lock while adding, auto-lock, cancel", Interruptions),
         ("a sync conflict, a folder that goes away, a vault from a newer version", Folders),
         ("some thousands of files do not freeze the window", ManyFiles),
+        ("choose with the mouse, the keyboard, the marks and the menu", Choosing),
+        ("photos, documents and counts of the whole vault", WholeVault),
+        ("small pictures: turned, cut to size, damaged, huge", SmallPictures),
+        ("small pictures are gone when the vault is locked, also those being made", PicturesAndLock),
+        ("hidden photos show neither pictures nor names", HiddenPhotos),
+        ("a look at a picture", OnePicture),
+        ("two thousand photos open and scroll at once", ManyPhotos),
     ];
 
     private static void Expect(string what, object? expected, object? actual)

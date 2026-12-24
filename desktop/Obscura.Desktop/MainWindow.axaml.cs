@@ -65,6 +65,7 @@ public partial class MainWindow : Window
             idle.Stop();
             Dispatcher.UIThread.UnhandledException -= OnUnhandled;
             _session.Lock();
+            DropPictures();
             _running?.Cancel();
         };
         Opened += (_, _) =>
@@ -94,7 +95,7 @@ public partial class MainWindow : Window
 
     private bool IsOpen => _session.Vault is not null;
 
-    private enum Tab { None, Files, Trash, Settings }
+    private enum Tab { None, Files, Photos, Documents, Trash, Settings }
 
     private Tab _tab;
 
@@ -117,6 +118,8 @@ public partial class MainWindow : Window
                 Tabs.Children.Add(button);
             }
             Add("Files", Tab.Files, () => ShowFiles(_folder));
+            Add("Photos", Tab.Photos, ShowPhotos);
+            Add("Documents", Tab.Documents, ShowDocuments);
             Add("Trash", Tab.Trash, ShowTrash);
             Add("Settings", Tab.Settings, ShowSettings);
             var lockButton = Ui.Button("Lock", () => LockNow(), "ghost");
@@ -381,6 +384,9 @@ public partial class MainWindow : Window
         _phrase = null;
         _folder = "";
         CloseDialog();
+        OpenMenu?.Hide();
+        // And every picture before anything says that the vault is locked.
+        DropPictures();
         HideNotice();
         ShowUnlock();
         if (why is not null) Notify(why, bad);
@@ -495,7 +501,7 @@ public partial class MainWindow : Window
             e.Handled = true;
             CloseDialog();
         }
-        else if (_tab == Tab.Files && _running is null)
+        else if (_tab is Tab.Files or Tab.Photos or Tab.Documents && _running is null)
         {
             OnFilesKey(e);
         }

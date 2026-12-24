@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Input.Raw;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
@@ -136,14 +137,36 @@ internal sealed class Driver : IDisposable
 
     public string Status => Window.FindControl<TextBlock>("StatusText")!.Text ?? "";
 
-    private ListBox List => All<ListBox>().First();
+    /// <summary>The lists of the page, without the strip of photos over them.</summary>
+    private IEnumerable<ListBox> Lists => All<ListBox>().Where(list => !list.Classes.Contains("film"));
 
-    public string Rows => string.Join(" | ", All<ListBox>().FirstOrDefault()?.Items.Select(item => item switch
+    private static string NameOf(object? item) => item switch
     {
         MainWindow.Row row => row.Entry.Name + (row.Entry.IsDirectory ? "/" : ""),
-        TrashItem item2 => item2.OriginalPath ?? "?",
+        TrashItem trashed => trashed.OriginalPath ?? "?",
+        ListBoxItem heading => $"[{heading.Content}]",
         _ => "?",
-    }) ?? []);
+    };
+
+    public string Rows => string.Join(" | ", Lists.SelectMany(list => list.Items).Select(NameOf));
+
+    /// <summary>The photos in the strip over the files. Null when there is no strip.</summary>
+    public string? Latest => All<ListBox>().FirstOrDefault(list => list.Classes.Contains("film")) is { } film ? string.Join(" | ", film.Items.Select(NameOf)) : null;
+
+    /// <summary>The photos that exist as controls, wherever they are on the page.</summary>
+    public IReadOnlyList<PhotoTile> Tiles => [.. Window.GetVisualDescendants().OfType<PhotoTile>()];
+
+    /// <summary>The numbers next to the folders.</summary>
+    public string Counts => string.Join(" | ", All<ListBoxItem>().Where(line => line.DataContext is MainWindow.Row { Entry.IsDirectory: true })
+        .Select(line => string.Join(" ", line.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text).Where(text => !string.IsNullOrEmpty(text) && text != "▸"))));
+
+    /// <summary>Wait until each photo on the screen has its picture, or the sign that says there is none.</summary>
+    public Task Pictures() => Until(() => Tiles.Count > 0 && Tiles.All(tile => tile.HasPicture || tile.HasSign), "the pictures");
+
+    /// <summary>What the viewer shows, or null when it is closed.</summary>
+    public Image? Viewed => Window.FindControl<Panel>("Overlay")! is { IsVisible: true } overlay
+        ? overlay.GetVisualDescendants().OfType<Image>().FirstOrDefault(image => image.Source is not null)
+        : null;
 
     public TextBox Box(string placeholder) =>
         All<TextBox>().FirstOrDefault(box => box.PlaceholderText == placeholder) ?? throw new Failed($"no box \"{placeholder}\" on: {Screen}");
@@ -275,14 +298,96 @@ internal sealed class Driver : IDisposable
         Window.KeyRelease(key, modifiers, PhysicalKey.None, null);
     }
 
-    private ListBoxItem RowOf(string name)
+    private ListBoxItem RowOf(string name) => RowIn(Lists, name);
+
+    private ListBoxItem RowIn(IEnumerable<ListBox> lists, string name)
     {
-        var list = List;
-        var index = list.Items.ToList().FindIndex(item => item is MainWindow.Row row ? row.Entry.Name == name : (item as TrashItem)?.OriginalPath == name);
-        if (index < 0) throw new Failed($"no \"{name}\" in: {Rows}");
-        list.ScrollIntoView(index);
+        foreach (var list in lists)
+        {
+            var index = list.Items.ToList().FindIndex(item => item is MainWindow.Row row ? row.Entry.Name == name : (item as TrashItem)?.OriginalPath == name);
+            if (index < 0) continue;
+            list.ScrollIntoView(index);
+            Dispatcher.UIThread.RunJobs(DispatcherPriority.Background);
+            return (ListBoxItem)list.ContainerFromIndex(index)!;
+        }
+        throw new Failed($"no \"{name}\" in: {Rows}");
+    }
+
+    /// <summary>Click the round mark on a line, which adds it to what is chosen or takes it out.</summary>
+    public async Task Mark(string name) => await Mark(RowOf(name));
+
+    public async Task MarkPhoto(string name) => await Mark(PhotoOf(name));
+
+    private async Task Mark(ListBoxItem line)
+    {
+        ClickAt(CentreOf(line.GetVisualDescendants().OfType<Tick>().Single()));
+        await Settle();
+    }
+
+    /// <summary>What is chosen, in all lists of the page.</summary>
+    public string Chosen => string.Join(" | ", All<ListBox>().SelectMany(list => list.SelectedItems!.Cast<object>()).Select(NameOf));
+
+    /// <summary>Open the menu of a line with its dots, or with the right button, and choose something in it. Null leaves it open.</summary>
+    public async Task Menu(string name, string? choice, bool byDots = false)
+    {
+        var line = RowOf(name);
+        if (byDots)
+        {
+            ClickAt(CentreOf(line.GetVisualDescendants().OfType<Button>().Single(button => button.Classes.Contains("dots"))));
+        }
+        else
+        {
+            var at = CentreOf(line);
+            Window.MouseMove(at, RawInputModifiers.None);
+            Window.MouseDown(at, MouseButton.Right, RawInputModifiers.None);
+            Window.MouseUp(at, MouseButton.Right, RawInputModifiers.None);
+        }
+        await Pick(choice, line);
+    }
+
+    /// <summary>The key for menus, on the line that has the cursor.</summary>
+    public async Task MenuByKey(string choice)
+    {
+        var line = (ListBoxItem)Window.FocusManager!.GetFocusedElement()!;
+        PressNow(Key.Apps);
+        await Pick(choice, line);
+    }
+
+    /// <summary>A menu is a window of its own, over the line it belongs to.</summary>
+    private async Task Pick(string? choice, ListBoxItem line)
+    {
+        await Task.Delay(30);
         Dispatcher.UIThread.RunJobs(DispatcherPriority.Background);
-        return (ListBoxItem)list.ContainerFromIndex(index)!;
+        if (choice is null) return;
+        var item = OpenMenu.FirstOrDefault(item => item.Header as string == choice)
+            ?? throw new Failed($"no \"{choice}\" in the menu of {(line.DataContext as MainWindow.Row)?.Entry.Name}: {string.Join(" | ", OpenMenu.Select(item => item.Header))}");
+        var root = TopLevel.GetTopLevel(item)!;
+        var at = item.TranslatePoint(new Point(item.Bounds.Width / 2, item.Bounds.Height / 2), root)!.Value;
+        root.MouseMove(at, RawInputModifiers.None);
+        root.MouseDown(at, MouseButton.Left, RawInputModifiers.None);
+        root.MouseUp(at, MouseButton.Left, RawInputModifiers.None);
+        await Settle();
+    }
+
+    private IEnumerable<MenuItem> OpenMenu => Window.OpenMenu is { IsOpen: true } menu ? menu.Items.OfType<MenuItem>() : [];
+
+    public bool HasMenu => OpenMenu.Any();
+
+    /// <summary>A photo in the strip.</summary>
+    private ListBoxItem PhotoOf(string name) => RowIn(All<ListBox>().Where(list => list.Classes.Contains("film")), name);
+
+    public async Task SelectPhoto(string name, bool add = false)
+    {
+        ClickAt(CentreOf(PhotoOf(name)), add ? RawInputModifiers.Control : RawInputModifiers.None);
+        await Settle();
+    }
+
+    public async Task OpenPhoto(string name)
+    {
+        var at = CentreOf(PhotoOf(name));
+        ClickAt(at);
+        ClickAt(at);
+        await Settle();
     }
 
     public async Task Select(string name, bool add = false)
@@ -297,6 +402,13 @@ internal sealed class Driver : IDisposable
         ClickAt(at);
         ClickAt(at);
         await Settle();
+    }
+
+    /// <summary>Turn the mouse wheel over the middle of the window.</summary>
+    public void Wheel(double by)
+    {
+        Window.MouseWheel(new Point(Window.Bounds.Width / 2, Window.Bounds.Height / 2), new Vector(0, by));
+        Dispatcher.UIThread.RunJobs(DispatcherPriority.Background);
     }
 
     /// <summary>Drop files and folders on the middle of the window.</summary>
@@ -331,7 +443,7 @@ internal sealed class Driver : IDisposable
 
     public async Task Shot(string name)
     {
-        if (Shots is null) return;
+        if (Shots is null || Window is null) return;
         // Let the cross-fade finish.
         await Task.Delay(350);
         Directory.CreateDirectory(Shots);
@@ -342,8 +454,8 @@ internal sealed class Driver : IDisposable
     {
         Hold = false;
         // Closing asks questions when something is unfinished. A test that failed there still has to end.
-        typeof(MainWindow).GetField("_closeAnyway", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(Window, true);
-        Window.Close();
+        if (Window is not null) typeof(MainWindow).GetField("_closeAnyway", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(Window, true);
+        Window?.Close();
         foreach (var file in new DirectoryInfo(Home).EnumerateFiles("*", SearchOption.AllDirectories)) file.Attributes = FileAttributes.Normal;
         Directory.Delete(Home, recursive: true);
     }
