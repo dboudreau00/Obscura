@@ -59,3 +59,6 @@ public sealed class SourceChangedException()
 
 /// <summary>The current password, asked for before a change, was wrong.</summary>
 public sealed class WrongPasswordException() : ObscuraException("That is not the current password.");
+
+/// <summary>The recovery phrase, asked for before a change, belongs to another vault or was replaced.</summary>
+public sealed class WrongPhraseException() : ObscuraException("These words are a valid phrase, but not the one for this vault.");

@@ -23,37 +23,61 @@ public partial class MainWindow
         var repeat = Ui.Secret("The new password again");
         var problem = Ui.Problem();
 
+        // For someone who has forgotten the current one and opened the vault with the phrase.
+        var phrase = Ui.PhraseBox("Your 24 words");
+        var hint = Ui.Faint("");
+        phrase.TextChanged += (_, _) => CheckPhrase(phrase.Text, hint);
+        phrase.IsVisible = hint.IsVisible = false;
+        var other = new Button { Content = "I forgot the current password" };
+        other.Classes.Add("ghost");
+        other.Click += (_, _) =>
+        {
+            var byPhrase = !phrase.IsVisible;
+            phrase.IsVisible = hint.IsVisible = byPhrase;
+            current.IsVisible = !byPhrase;
+            other.Content = byPhrase ? "Use the current password" : "I forgot the current password";
+            problem.Say(null);
+            (byPhrase ? phrase : current).Focus();
+        };
+
         async void Change()
         {
             var (old, typed) = (current.Text ?? "", next.Text ?? "");
+            var words = phrase.IsVisible ? phrase.Text ?? "" : null;
             var wait = _session.Throttle.Remaining;
             problem.Say(
-                wait > TimeSpan.Zero ? $"Too many wrong passwords. Wait {Math.Ceiling(wait.TotalSeconds):0} s and try again."
-                : old.Length == 0 ? "Type the current password."
+                words is not null && !CheckPhrase(words, hint) ? "Type all 24 words."
+                // Nobody guesses a phrase, and it is what helps when the password does not come back to mind.
+                : words is null && wait > TimeSpan.Zero ? $"Too many wrong passwords. Wait {Math.Ceiling(wait.TotalSeconds):0} s and try again."
+                : words is null && old.Length == 0 ? "Type the current password."
                 : typed.Length < MinPasswordLength ? $"Use at least {MinPasswordLength} characters."
                 : typed != repeat.Text ? "The two new passwords are not the same."
                 : null);
             if (problem.IsVisible) return;
 
             var vault = OpenVault;
-            var wrong = false;
+            ObscuraException? wrong = null;
             if (!await Run("Changing the password", async _ =>
             {
                 try
                 {
-                    await Task.Run(() => Keyring.ChangePassword(vault, old, typed));
+                    await Task.Run(() =>
+                    {
+                        if (words is null) Keyring.ChangePassword(vault, old, typed);
+                        else VaultSession.WithSecret(words, secret => { Keyring.ResetPassword(vault, secret, typed); return true; });
+                    });
                 }
-                catch (WrongPasswordException)
+                catch (Exception error) when (error is WrongPasswordException or WrongPhraseException)
                 {
-                    wrong = true;
+                    wrong = (ObscuraException)error;
                 }
             }, Kind.Short)) return;
-            if (wrong)
+            if (wrong is not null)
             {
-                _session.Throttle.RecordFailure();
-                problem.Say("That is not the current password.");
+                if (words is null) _session.Throttle.RecordFailure();
+                problem.Say(wrong.Message);
                 current.SelectAll();
-                current.Focus();
+                (words is null ? current : phrase).Focus();
                 return;
             }
             _session.Throttle.RecordSuccess();
@@ -69,7 +93,7 @@ public partial class MainWindow
                 "What a new password does not do",
                 "It protects this vault from now on. Whoever copied the folder before can still open that copy with the old password.",
                 "If you think that has happened, make a new vault and move your files there.")),
-            current, next, repeat, problem, Ui.Row(Ui.Button("Change the password", Change, "ghost")));
+            current, phrase, hint, next, repeat, problem, Ui.Row(Ui.Button("Change the password", Change, "ghost"), other));
     }
 
     private Border PhraseCard()

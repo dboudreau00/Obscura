@@ -29,6 +29,24 @@ public static class Keyring
     }
 
     /// <summary>
+    /// Replace a password that was forgotten, with the recovery phrase as the proof instead.
+    ///
+    /// The phrase is as good a proof as the old password, because either of them opens the vault by itself. A vault
+    /// that is open is not, for the reason given at <see cref="ChangePassword"/>.
+    /// </summary>
+    public static void ResetPassword(Vault vault, byte[] recoverySecret, string next, Argon2Profile? profile = null)
+    {
+        vault.VerifyRecovery(recoverySecret);
+        var replacement = vault.NewPasswordWrap(next, profile ?? Argon2Profile.Default);
+        vault.UpdateManifest(manifest =>
+        {
+            var wraps = manifest["keyWraps"]!.AsArray();
+            RemoveAll(wraps, "password");
+            wraps.Insert(0, replacement);
+        });
+    }
+
+    /// <summary>
     /// Make <paramref name="recoverySecret"/> the only recovery phrase.
     ///
     /// The caller generates it with <see cref="RecoveryPhrase.Generate"/> and shows it first, so that the old
@@ -41,12 +59,17 @@ public static class Keyring
         vault.UpdateManifest(manifest =>
         {
             var wraps = manifest["keyWraps"]!.AsArray();
-            for (var i = wraps.Count - 1; i >= 0; i--)
-            {
-                if (TypeOf(wraps[i]) == "recovery") wraps.RemoveAt(i);
-            }
+            RemoveAll(wraps, "recovery");
             wraps.Add(wrap);
         });
+    }
+
+    private static void RemoveAll(JsonArray wraps, string type)
+    {
+        for (var i = wraps.Count - 1; i >= 0; i--)
+        {
+            if (TypeOf(wraps[i]) == type) wraps.RemoveAt(i);
+        }
     }
 
     /// <summary>

@@ -449,6 +449,26 @@ internal static class Journeys
         Expect("set", true, OpensWithPhrase(app, words));
         await app.Click("Lock");
         await app.Unlock("caf\u00b2 \u00bd 1234");
+
+        // The password is forgotten and only the phrase is left. It opens the vault, and has to be enough for a new one.
+        await app.Click("Lock");
+        await app.Type("Your 24 words", string.Join(' ', words));
+        await app.Click("Unlock with the phrase");
+        await app.Click("Settings");
+        await app.Click("I forgot the current password");
+        await app.Type("New password", "remembered 5");
+        await app.Type("The new password again", "remembered 5");
+        await app.Type("Your 24 words", "abandon abandon abandon");
+        await app.Click("Change the password");
+        ExpectText("three words", "Type all 24 words", app.Screen);
+        await app.Type("Your 24 words", RecoveryPhrase.Encode(new byte[32]));
+        await app.Click("Change the password");
+        ExpectText("the phrase of another vault", "not the one for this vault", app.Screen);
+        Expect("changed nothing", "a", app.TextOutside("a.txt", "caf\u00b2 \u00bd 1234"));
+        await app.Type("Your 24 words", string.Join(' ', words));
+        await app.Click("Change the password");
+        ExpectText("the right phrase", "The password is changed", app.Notice);
+        Expect("the new password opens it", "a", app.TextOutside("a.txt", "remembered 5"));
     }
 
     private static bool OpensWithPhrase(Driver app, string[] words)

@@ -433,12 +433,21 @@ class ObscuraVault private constructor(
     /** Prove a password against the manifest as stored now, and that it opens this very vault. Returns the wrap's id. */
     internal fun verifyPassword(password: String): String {
         val (key, wrapId) = openWithPassword(storedManifest(), password) ?: throw WrongPasswordException()
+        assertOurs(key)
+        return wrapId
+    }
+
+    /** The same for the recovery phrase. */
+    internal fun verifyRecovery(recoverySecret: ByteArray) =
+        assertOurs(openWithRecovery(storedManifest(), recoverySecret) ?: throw WrongPhraseException())
+
+    /** Check that a key from the stored manifest is the one this vault was opened with, and zero it. */
+    private fun assertOurs(key: ObscuraCrypto.MasterKey) {
         val theirs = key.raw
         val ours = masterKey.raw
         key.destroy()
         try {
             if (!java.security.MessageDigest.isEqual(theirs, ours)) throw anotherVault()
-            return wrapId
         } finally {
             theirs.fill(0)
             ours.fill(0)

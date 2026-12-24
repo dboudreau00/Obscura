@@ -33,6 +33,22 @@ object Keyring {
     }
 
     /**
+     * Replace a password that was forgotten, with the recovery phrase as the proof instead.
+     *
+     * The phrase is as good a proof as the old password, because either of them opens the vault by itself. A vault that
+     * is open is not, for the reason given at [changePassword].
+     */
+    fun resetPassword(vault: ObscuraVault, recoverySecret: ByteArray, next: String, profile: ObscuraVault.Argon2Profile) {
+        vault.verifyRecovery(recoverySecret)
+        val replacement = vault.newPasswordWrap(next, profile)
+        vault.updateManifest { manifest ->
+            val wraps = wrapsOf(manifest)
+            wraps.removeAll { it["type"] == "password" }
+            wraps.add(0, replacement)
+        }
+    }
+
+    /**
      * Make [recoverySecret] the only recovery phrase.
      *
      * The caller generates it with [RecoveryPhrase.generate] and shows it first, so that the old phrase keeps

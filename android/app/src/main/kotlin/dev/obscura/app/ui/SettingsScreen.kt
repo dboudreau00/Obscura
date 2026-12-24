@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -143,9 +144,13 @@ private fun PasswordCard(model: AppModel) {
     val current = rememberSecret()
     val next = rememberSecret()
     val again = rememberSecret()
+    var words by remember { mutableStateOf("") }
+    var byPhrase by remember { mutableStateOf(false) }
+    val check = remember(words) { PhraseCheck(words) }
     var isOpen by remember { mutableStateOf(false) }
-    fun change() = model.changePassword(current.text.toString(), next.text.toString(), again.text.toString()) {
+    fun change() = model.changePassword(current.text.toString(), words.takeIf { byPhrase }, next.text.toString(), again.text.toString()) {
         listOf(current, next, again).forEach { it.clearText() }
+        words = ""
         isOpen = false
     }
     ObscuraCard {
@@ -160,11 +165,19 @@ private fun PasswordCard(model: AppModel) {
         if (!isOpen) {
             OutlinedButton(onClick = { model.typedAgain(); isOpen = true }, modifier = Modifier.fillMaxWidth()) { Text("Change the password") }
         } else {
-            SecretField(current, "Current password", isWrong = model.problem != null, onTyped = model::typedAgain)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !byPhrase, onClick = { byPhrase = false; model.typedAgain() }, label = { Text("Current password") })
+                FilterChip(selected = byPhrase, onClick = { byPhrase = true; model.typedAgain() }, label = { Text("Recovery phrase") })
+            }
+            if (byPhrase) {
+                PhraseField(words, { words = it; model.typedAgain() }, "Your 24 words", check)
+            } else {
+                SecretField(current, "Current password", isWrong = model.problem != null, onTyped = model::typedAgain)
+            }
             SecretField(next, "New password", isWrong = model.problem != null, onTyped = model::typedAgain)
             SecretField(again, "The new password again", isWrong = model.problem != null, onTyped = model::typedAgain, onDone = ::change)
             Problem(model.problem)
-            Button(onClick = ::change, enabled = model.work == null, modifier = Modifier.fillMaxWidth()) { Text("Change the password") }
+            Button(onClick = ::change, enabled = model.work == null && (!byPhrase || check.isComplete), modifier = Modifier.fillMaxWidth()) { Text("Change the password") }
         }
     }
 }

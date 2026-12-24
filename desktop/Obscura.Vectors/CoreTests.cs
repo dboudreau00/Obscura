@@ -370,6 +370,31 @@ internal static class CoreTests
     private static string OpensWithSecret(IStorageBackend backend, params byte[][] secrets) =>
         string.Join(' ', secrets.Select(secret => Vault.UnlockWithRecovery(backend, Vault.ReadManifest(backend), secret) is null ? "no" : "yes"));
 
+    /// <summary>Someone who has nothing but the phrase opens the vault with it and needs a password again.</summary>
+    private static void ForgottenPassword()
+    {
+        var memory = new MemoryBackend();
+        var created = Vault.Create(memory, "forgotten", Fast);
+        created.Vault.WriteFile("a.txt", Bytes("x"));
+        var vault = Vault.UnlockWithRecovery(memory, Vault.ReadManifest(memory), created.RecoverySecret)!;
+
+        var before = Snapshot(memory);
+        Throws<WrongPhraseException>("reset the password with another phrase", () => Keyring.ResetPassword(vault, new byte[32], "new", Fast));
+        _true("changed nothing", Snapshot(memory) == before);
+
+        Keyring.ResetPassword(vault, created.RecoverySecret, "new", Fast);
+        _check("reset it with the right one: forgotten, new", "no yes", Opens(memory, "forgotten", "new"));
+        _check("and the phrase still opens it", "yes", OpensWithSecret(memory, created.RecoverySecret));
+        _check("one password and one phrase remain", "password recovery", string.Join(' ', vault.Manifest.KeyWraps.Select(wrap => wrap.Type)));
+        _true("the files still open", Read(Reopen(memory, "new"), "a.txt") == "x");
+
+        var latest = ObscuraCrypto.RandomBytes(32);
+        Keyring.SetRecoveryPhrase(Reopen(memory, "new"), latest);
+        Throws<WrongPhraseException>("a phrase that was replaced on another device proves nothing", () => Keyring.ResetPassword(vault, created.RecoverySecret, "newer", Fast));
+        Keyring.ResetPassword(vault, latest, "newer", Fast);
+        _check("the one that counts does: new, newer", "no yes", Opens(memory, "new", "newer"));
+    }
+
     private static void Keys()
     {
         var memory = new MemoryBackend();
@@ -400,6 +425,8 @@ internal static class CoreTests
         var before = Snapshot(memory);
         Throws<WrongPasswordException>("change with the wrong current password", () => Keyring.ChangePassword(vault, "third", "fifth", Fast));
         _true("changed nothing", Snapshot(memory) == before);
+
+        ForgottenPassword();
 
         // Fields this build does not know belong to one that does.
         var json = JsonNode.Parse(memory.Get(VaultManifest.ManifestPath))!.AsObject();

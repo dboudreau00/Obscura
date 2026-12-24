@@ -484,12 +484,23 @@ public sealed partial class Vault
     internal string VerifyPassword(string password)
     {
         if (OpenWithPassword(StoredManifest(), password) is not var (key, wrapId, _)) throw new WrongPasswordException();
+        AssertOurs(key);
+        return wrapId;
+    }
+
+    /// <summary>The same for the recovery phrase.</summary>
+    internal void VerifyRecovery(byte[] recoverySecret) =>
+        AssertOurs(OpenWithRecovery(StoredManifest(), recoverySecret) ?? throw new WrongPhraseException());
+
+    /// <summary>Check that a key from the stored manifest is the one this vault was opened with, and zero it.</summary>
+    private void AssertOurs(ObscuraCrypto.MasterKey key)
+    {
         var theirs = key.Raw;
         var ours = _masterKey.Raw;
         key.Destroy();
         try
         {
-            return CryptographicOperations.FixedTimeEquals(theirs, ours) ? wrapId : throw AnotherVault();
+            if (!CryptographicOperations.FixedTimeEquals(theirs, ours)) throw AnotherVault();
         }
         finally
         {

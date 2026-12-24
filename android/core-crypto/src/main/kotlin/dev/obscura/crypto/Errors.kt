@@ -64,6 +64,9 @@ class SourceChangedException : ObscuraException(
 /** The current password, asked for before a change, was wrong. */
 class WrongPasswordException : ObscuraException("That is not the current password.")
 
+/** The recovery phrase, asked for before a change, belongs to another vault or was replaced. */
+class WrongPhraseException : ObscuraException("These words are a valid phrase, but not the one for this vault.")
+
 /** Deriving a key needs more memory than the app gets. Not a wrong password, and no retry will help here. */
 class NotEnoughMemoryException(
     memoryKiB: Int,

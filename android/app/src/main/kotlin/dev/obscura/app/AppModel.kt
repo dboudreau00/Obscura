@@ -38,6 +38,7 @@ import dev.obscura.crypto.VaultLockedException
 import dev.obscura.crypto.VaultState
 import dev.obscura.crypto.VaultStatus
 import dev.obscura.crypto.WrongPasswordException
+import dev.obscura.crypto.WrongPhraseException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -338,7 +339,7 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
     }
 
     fun unlockWithPhrase(words: String) = run("Opening the vault") {
-        if (repository.unlockWithPhrase(words)) enter() else problem = "These words are a valid phrase, but not the one for this vault."
+        if (repository.unlockWithPhrase(words)) enter() else problem = explain(WrongPhraseException())
     }
 
     private suspend fun enter() {
@@ -374,11 +375,13 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
         if (replaced) say("The new recovery phrase is set. The old one no longer opens this vault.")
     }
 
-    fun changePassword(current: String, next: String, again: String, onDone: () -> Unit) {
+    /** [words] take the place of the current password when it was forgotten. */
+    fun changePassword(current: String, words: String?, next: String, again: String, onDone: () -> Unit) {
         val wait = repository.throttle.remainingMs
         problem = when {
-            wait > 0 -> "Too many wrong passwords. Wait ${(wait + 999) / 1000} s and try again."
-            current.isEmpty() -> "Type the current password."
+            // Nobody guesses a phrase, and it is what helps when the password does not come back to mind.
+            words == null && wait > 0 -> "Too many wrong passwords. Wait ${(wait + 999) / 1000} s and try again."
+            words == null && current.isEmpty() -> "Type the current password."
             next.length < MIN_PASSWORD -> "Use at least $MIN_PASSWORD characters."
             next != again -> "The two new passwords are not the same."
             else -> null
@@ -386,8 +389,11 @@ class AppModel(private val app: Application, val repository: VaultRepository, pr
         if (problem != null) return
         run("Changing the password") {
             try {
-                repository.changePassword(current, next)
+                if (words == null) repository.changePassword(current, next) else repository.resetPassword(words, next)
             } catch (error: WrongPasswordException) {
+                problem = explain(error)
+                return@run
+            } catch (error: WrongPhraseException) {
                 problem = explain(error)
                 return@run
             }

@@ -175,7 +175,7 @@ public partial class MainWindow
                 return;
             }
             SetLock(LockState.Denied);
-            phraseProblem.Say("These words are a valid phrase, but not the one for this vault.");
+            phraseProblem.Say(new WrongPhraseException().Message);
         }
 
         byPhrase.Click += (_, _) => UnlockByPhrase();

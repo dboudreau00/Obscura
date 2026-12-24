@@ -645,6 +645,32 @@ class VaultBehaviourTest {
     }
 
     @Test
+    fun `a forgotten password is replaced with the phrase`() {
+        val memory = MemoryBackend()
+        val created = ObscuraVault.create(memory, "forgotten", FAST)
+        created.vault.write("a.txt", "x")
+        // Opened with the phrase, as by someone who has nothing else.
+        val vault = ObscuraVault.unlockWithRecovery(memory, ObscuraVault.readManifest(memory), created.recoveryCode)!!
+
+        val before = snapshot(memory)
+        failsWith<WrongPhraseException>("another phrase", "not the one for this vault") { Keyring.resetPassword(vault, ByteArray(32) { 7 }, "new", FAST) }
+        assertEquals("nothing was changed", before, snapshot(memory))
+
+        Keyring.resetPassword(vault, created.recoveryCode, "new", FAST)
+        assertEquals(listOf(false, true), opens(memory, "forgotten", "new"))
+        assertEquals("the phrase still opens it", listOf(true), opensWith(memory, created.recoveryCode))
+        assertEquals(listOf("password", "recovery"), vault.manifest.keyWraps.map { it.type })
+        assertEquals("x", reopen(memory, "new").text("a.txt"))
+
+        // A phrase that was replaced on another device proves nothing any more.
+        val latest = ObscuraCrypto.randomBytes(32)
+        Keyring.setRecoveryPhrase(reopen(memory, "new"), latest)
+        failsWith<WrongPhraseException>("a replaced phrase") { Keyring.resetPassword(vault, created.recoveryCode, "newer", FAST) }
+        Keyring.resetPassword(vault, latest, "newer", FAST)
+        assertEquals(listOf(false, true), opens(memory, "new", "newer"))
+    }
+
+    @Test
     fun `fields this build does not know survive a change`() {
         val memory = MemoryBackend()
         val vault = newVault(memory)

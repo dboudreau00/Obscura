@@ -201,22 +201,28 @@ class VaultRepository private constructor(private val context: Context) {
         opened != null
     }
 
-    /**
-     * Replace the password. As costly as on a computer where the phone has the memory for it, because the same vault may
-     * be opened there, and never cheaper than what a phone uses for a new vault.
-     */
     suspend fun changePassword(current: String, next: String) {
         try {
-            try {
-                use { Keyring.changePassword(it, current, next, ObscuraVault.Argon2Profile.DEFAULT) }
-            } catch (_: NotEnoughMemoryException) {
-                use { Keyring.changePassword(it, current, next, ObscuraVault.Argon2Profile.MOBILE) }
-            }
+            replacePassword { vault, cost -> Keyring.changePassword(vault, current, next, cost) }
             throttle.recordSuccess()
         } catch (error: WrongPasswordException) {
             throttle.recordFailure()
             throw error
         }
+    }
+
+    /** The same for a password that was forgotten, with the recovery phrase in its place. */
+    suspend fun resetPassword(words: String, next: String) =
+        replacePassword { vault, cost -> withSecret(words) { Keyring.resetPassword(vault, it, next, cost) } }
+
+    /**
+     * As costly as on a computer where the phone has the memory for it, because the same vault may be opened there, and
+     * never cheaper than what a phone uses for a new vault.
+     */
+    private suspend fun replacePassword(act: (ObscuraVault, ObscuraVault.Argon2Profile) -> Unit) = try {
+        use { act(it, ObscuraVault.Argon2Profile.DEFAULT) }
+    } catch (_: NotEnoughMemoryException) {
+        use { act(it, ObscuraVault.Argon2Profile.MOBILE) }
     }
 
     /** Create a vault and leave it open. The words are in [phrase] until someone confirms them. */
