@@ -1,5 +1,7 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Media;
 using Avalonia.VisualTree;
 using Obscura.Core;
 using Obscura.Desktop;
@@ -9,6 +11,48 @@ namespace Obscura.UiTests;
 /// <summary>What has to hold for the look of every page, whatever is on it.</summary>
 internal static partial class Journeys
 {
+    /// <summary>
+    /// The widest words of the list in the usual typefaces, in an order that has a right check value. No vault has this phrase.
+    /// The phone draws the same ones.
+    /// </summary>
+    private const string WidestWords =
+        "tomorrow daughter language champion mushroom cinnamon congress exchange cupboard kangaroo announce decrease " +
+        "response mechanic mountain remember resemble envelope sentence document december hedgehog purchase mosquito";
+
+    /// <summary>They are copied by hand. One that is cut off looks like a word, and the copy opens nothing.</summary>
+    private static async Task EveryLetter(Driver app)
+    {
+        app.Seed();
+        await app.Start();
+        await app.Unlock();
+        var resources = Application.Current!.Resources;
+        var usual = resources["Mono"];
+        var size = app.Window.ClientSize;
+        try
+        {
+            // The usual face, a wide one as on a system without it, and one that is wider still.
+            foreach (var face in new[] { usual, new FontFamily("Verdana"), new FontFamily("Arial Black") })
+            {
+                resources["Mono"] = face;
+                foreach (var (width, height) in new[] { (720, 560), (800, 600), (960, 640), (1100, 720), (1600, 900) })
+                {
+                    (app.Window.Width, app.Window.Height) = (width, height);
+                    app.Window.ShowPhrase(WidestWords, replaces: true);
+                    await app.Settle();
+                    foreach (var word in WidestWords.Split(' ')) Expect($"{word} in {face} at {width}", (1, false), app.Drawn(word));
+                    var secret = RecoveryPhrase.Decode(WidestWords);
+                    Expect($"the check value in {face} at {width}", (1, false), app.Drawn(RecoveryPhrase.Fingerprint(secret)));
+                    app.ExpectWholeTexts($"the page with the words in {face} at {width}");
+                }
+            }
+        }
+        finally
+        {
+            resources["Mono"] = usual;
+            (app.Window.Width, app.Window.Height) = (size.Width, size.Height);
+        }
+    }
+
     private static async Task FocusIsVisible(Driver app)
     {
         var vault = app.Seed(("a.txt", "a"), ("b.txt", "b"), ("Folder/c.txt", "c"), ("old.txt", "o"));

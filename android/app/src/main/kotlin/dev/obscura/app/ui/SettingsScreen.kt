@@ -163,7 +163,7 @@ private fun PasswordCard(model: AppModel) {
         if (!isOpen) {
             SecondButton("Change the password", { model.typedAgain(); isOpen = true }, Modifier.fillMaxWidth())
         } else {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Option("Current password", !byPhrase) { byPhrase = false; model.typedAgain() }
                 Option("Recovery phrase", byPhrase) { byPhrase = true; model.typedAgain() }
             }
@@ -200,7 +200,7 @@ private fun LockCard(model: AppModel) {
     var onLeaving by remember { mutableStateOf(settings.lockOnBackground) }
     ObscuraCard {
         SectionTitle("Lock when not in use, after")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(1, 5, 15, 60).forEach { option ->
                 Option(if (option == 60) "1 hour" else "$option min", minutes == option) {
                     minutes = option

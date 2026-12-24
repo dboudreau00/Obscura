@@ -1,6 +1,6 @@
 {
   "name": "@obscura/server",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "license": "AGPL-3.0-only",
   "description": "Obscura zero-knowledge account, MFA, and key-wrap coordination API",

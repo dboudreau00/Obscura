@@ -25,6 +25,7 @@ internal static partial class Journeys
         ("a sync conflict, a folder that goes away, a vault from a newer version", Folders),
         ("some thousands of files do not freeze the window", ManyFiles),
         ("choose with the mouse, the keyboard, the marks and the menu", Choosing),
+        ("the words of a phrase have all their letters", EveryLetter),
         ("where the keyboard is can be seen everywhere", FocusIsVisible),
         ("nothing moves when the system asks for less motion", Stillness),
         ("photos, documents and counts of the whole vault", WholeVault),
@@ -277,6 +278,18 @@ internal static partial class Journeys
         ExpectText("with their folder", "DCIM/101", app.Screen);
         await app.Shot("13-search");
         await app.Click("Back to the folder");
+
+        // A name that another folder has as well.
+        app.Outside().WriteFile("DCIM/100/IMG_7.JPG", Enc.Utf8("seven"));
+        await app.Type("Search the whole vault", "img_");
+        await app.Press(Key.Enter);
+        await app.Select("IMG_10.JPG");
+        await app.Press(Key.F2);
+        await app.Type("Name", "IMG_7.JPG");
+        await app.Press(Key.Enter);
+        Expect("the one that was renamed, in its folder", "DCIM/101/IMG_7.JPG", app.ChosenPaths);
+        await app.Click("Vault");
+
         await app.Click("New folder");
         await app.Shot("14-new-folder");
         await app.Type("Name", "DCIM");
@@ -751,5 +764,20 @@ internal static partial class Journeys
         await app.DoubleClick("Large");
         Expect("all of them", 4000, app.Rows.Split(" | ").Length);
         await app.Shot("32-many");
+
+        // The list goes down to the end of the page, also when the window grows, and what happened is said under it.
+        double Left() => app.Window.ClientSize.Height - app.ListHeight;
+        var (height, left) = (app.Window.Height, Left());
+        if (left > 330) throw new Failed($"the list leaves {left} of the window empty");
+        foreach (var more in new[] { 150, -40, 90, 0 })
+        {
+            app.Window.Height = height + more;
+            await app.Settle();
+            Expect($"as high as the window has room, {more} more than before", left, Left());
+        }
+        await app.Select("00002.txt");
+        await app.Press(Key.Delete);
+        Expect("one less", "1 file moved to the trash.", app.Notice);
+        await app.Shot("33-many-and-a-notice");
     }
 }

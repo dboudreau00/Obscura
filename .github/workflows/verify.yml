@@ -79,8 +79,11 @@ jobs:
           ./gradlew :core-crypto:test
           :app:assembleFossDebug :app:assemblePlayDebug :app:assembleFossRelease :app:lintFossDebug
           --parallel --console=plain
+      # Node 24 sometimes hangs when it ends: it waits for its background compiler, and that waits for it
+      # (nodejs/node#64274). Without background threads it cannot.
       - name: No Google code in the foss build
-        run: node tools/check-foss-apk.mjs
+        timeout-minutes: 5
+        run: node --single-threaded tools/check-foss-apk.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

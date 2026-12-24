@@ -240,7 +240,7 @@ runs everything below but that last journey, and so does CI on every push.
 | Console | 185 tests in a real Chrome, against the real server |
 | Kotlin core | 192 tests |
 | C# core | 423 checks |
-| Desktop app | 21 journeys through the real window, without a display |
+| Desktop app | 22 journeys through the real window, without a display |
 | Android app | both variants built and checked with lint. Its journey needs a device: `pwsh tools/verify.ps1 -Phone` |
 | Shared vectors | fixed inputs and outputs, and a whole vault that all three must read alike |
 
