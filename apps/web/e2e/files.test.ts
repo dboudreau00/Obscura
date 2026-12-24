@@ -33,6 +33,7 @@ import {
   unlock,
   unreadableUnderMouse,
   upload,
+  uploadFolder,
 } from "./harness.ts";
 
 let base = "";
@@ -67,7 +68,7 @@ describe("uploading", () => {
     for (const day of ["day 1", "day 2", "my.photos"]) fileIn(dir, `Trip/${day}/IMG_1.jpg`, randomBytes(1000));
     fileIn(dir, "Trip/my.photos/README", "read me");
     for (let i = 0; i < 2; i++) {
-      await page.getByLabel("Upload folder").setInputFiles(join(dir, "Trip"));
+      await uploadFolder(page, join(dir, "Trip"));
       await page.getByText("Stored 4 files.").nth(i).waitFor();
     }
     await expectNames(page, ["Trip"]);
@@ -361,7 +362,7 @@ describe("searching", () => {
     fileIn(dir, "Find/2025/Été à la mer.jpg", randomBytes(10));
     fileIn(dir, "Find/2025/other.txt", "x");
     fileIn(dir, "Find/mer.txt", "x");
-    await page.getByLabel("Upload folder").setInputFiles(join(dir, "Find"));
+    await uploadFolder(page, join(dir, "Find"));
     await page.getByText("Stored 3 files.").waitFor();
     const field = page.getByLabel("Search the vault");
     await field.fill("été".normalize("NFD"));

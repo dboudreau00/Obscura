@@ -29,6 +29,7 @@ import {
   tempDir,
   unlock,
   upload,
+  uploadFolder,
 } from "./harness.ts";
 
 let base = "";
@@ -87,7 +88,7 @@ describe("every view", () => {
       await look("empty");
 
       for (const name of ["Papers/2025/Lease.pdf", "Papers/Travel insurance.pdf"]) fileIn(dir, name, "x");
-      await page.getByLabel("Upload folder").setInputFiles(`${dir}/Papers`);
+      await uploadFolder(page, `${dir}/Papers`);
       await page.getByText("Stored 2 files.").waitFor();
       await upload(page, [...["Lake.png", "Ridge.png", "Cabin.png", "Harbour.png"].map((name) => fileIn(dir, name, png(name.length * 20))), fileIn(dir, "Notes about the house and everything that has to be done in it.txt", "x")]);
       await dismissToasts(page);

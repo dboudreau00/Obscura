@@ -33,6 +33,7 @@ import {
   unlock,
   unreadableUnderMouse,
   upload,
+  uploadFolder,
 } from "./harness.ts";
 
 let base = "";
@@ -112,7 +113,7 @@ describe("the latest photos", () => {
   it("are the newest of the whole vault, whatever happens to them", async () => {
     const { page } = await withVault();
     for (const name of ["Trip/2024/old.jpg", "Trip/plan.pdf"]) photo(name);
-    await page.getByLabel("Upload folder").setInputFiles(join(dir, "Trip"));
+    await uploadFolder(page, join(dir, "Trip"));
     await page.getByText("Stored 2 files.").waitFor();
     await upload(page, [photo("beach.jpg")]);
     await upload(page, [photo("newest.jpg"), fileIn(dir, "clip.mp4", "a film"), fileIn(dir, "note.txt", "x")]);
@@ -223,7 +224,7 @@ describe("the pages of photos and documents", () => {
     for (const name of ["Library/2019/01/snow.jpg", "Library/2024/02/a.jpg", "Library/2024/02/b.jpg", "Library/2024/02/film.mov"]) photo(name);
     fileIn(dir, "Library/Papers/Lease.pdf", "a lease");
     fileIn(dir, "Library/Papers/drawing.svg", "<svg/>");
-    await page.getByLabel("Upload folder").setInputFiles(join(dir, "Library"));
+    await uploadFolder(page, join(dir, "Library"));
     await page.getByText("Stored 6 files.").waitFor();
     await upload(page, [photo("today.png"), fileIn(dir, "letter.txt", "Dear Alice")]);
 
@@ -267,7 +268,7 @@ describe("the pages of photos and documents", () => {
   it("count the files in a folder with everything further down", async () => {
     const { page } = await withVault();
     for (const name of ["Deep/a.txt", "Deep/er/b.txt", "Deep/er/still/c.txt"]) fileIn(dir, name, "x");
-    await page.getByLabel("Upload folder").setInputFiles(join(dir, "Deep"));
+    await uploadFolder(page, join(dir, "Deep"));
     await page.getByText("Stored 3 files.").waitFor();
     await row(page, "Deep").locator(".details", { hasText: "3 files" }).waitFor();
     await open(page, "Deep");
@@ -425,7 +426,7 @@ describe("picking files", () => {
   it("saves several as one archive, named from where they were picked", async () => {
     const { page } = await withVault();
     for (const name of ["Archive/Papers/2025/tax.txt", "Archive/Papers/lease.txt", "Archive/note.txt", "Archive/other.txt"]) fileIn(dir, name, name);
-    await page.getByLabel("Upload folder").setInputFiles(join(dir, "Archive"));
+    await uploadFolder(page, join(dir, "Archive"));
     await page.getByText("Stored 4 files.").waitFor();
     await open(page, "Archive");
     await expectNames(page, ["Papers", "note.txt", "other.txt"]);
@@ -467,7 +468,7 @@ describe("with a finger", () => {
     };
     // The photos in a folder, so that they are not in the list on the first page as well.
     for (const name of ["1.png", "2.png", "3.png"]) photo(`Pictures/${name}`);
-    await page.getByLabel("Upload folder").setInputFiles(join(dir, "Pictures"));
+    await uploadFolder(page, join(dir, "Pictures"));
     await page.getByText("Stored 3 files.").waitFor();
     await upload(page, Array.from({ length: 12 }, (_, i) => fileIn(dir, `finger/${i}.txt`, "x")));
     await dismissToasts(page);
@@ -515,7 +516,7 @@ describe("a row", () => {
     it(`has everything on one line and in order, ${label}`, async () => {
       const { page } = await withVault(options);
       for (const name of ["Rows/Home/a.txt", "Rows/Home/b.txt", "Rows/Travel/c.txt", "Rows/Lease.pdf"]) fileIn(dir, name, "x");
-      await page.getByLabel("Upload folder").setInputFiles(join(dir, "Rows"));
+      await uploadFolder(page, join(dir, "Rows"));
       await page.getByText("Stored 4 files.").waitFor();
       await open(page, "Rows");
       const home = row(page, "Home");
@@ -593,7 +594,7 @@ describe("hidden photos", () => {
   it("are not picked any more", async () => {
     const { page } = await withVault();
     photo("Private/secret.png");
-    await page.getByLabel("Upload folder").setInputFiles(join(dir, "Private"));
+    await uploadFolder(page, join(dir, "Private"));
     await page.getByText("Stored 1 file.").waitFor();
     await tile(page, "secret.png").getByRole("checkbox").check();
     await bar(page).getByText("secret.png").waitFor();

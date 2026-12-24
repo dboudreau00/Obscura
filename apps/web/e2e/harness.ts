@@ -243,6 +243,18 @@ export async function upload(page: Page, paths: string | string[], expected = /^
   return told.nth(before).innerText();
 }
 
+/**
+ * Pick a folder. Chrome opens no file dialog in a window of less than 400 by 300 any more, not even for a test, and no
+ * window of its own can be that small. So a page as narrow as a phone is wide enough for that moment.
+ */
+export async function uploadFolder(page: Page, folder: string): Promise<void> {
+  const size = page.viewportSize();
+  const isTooSmall = size !== null && (size.width < 400 || size.height < 300);
+  if (isTooSmall) await page.setViewportSize({ width: Math.max(size.width, 500), height: Math.max(size.height, 400) });
+  await page.getByLabel("Upload folder").setInputFiles(folder);
+  if (isTooSmall) await page.setViewportSize(size);
+}
+
 /** Names in the folder that is showing. */
 export const names = (page: Page) => page.locator(".entries .label").allInnerTexts();
 
