@@ -40,7 +40,10 @@ private class FakePhone(override var keepsLocations: Boolean = true) : MediaSour
     }
 
     /** Android wipes places from videos that its own reader does not see there. */
-    override fun hasLocation(item: MediaItem) = photos.getValue(item.key).hasLocation && !item.name.endsWith(".mp4")
+    override fun hasLocation(item: MediaItem): Boolean {
+        check(keepsLocations) { "without leave the answer means nothing" }
+        return photos.getValue(item.key).hasLocation && !item.name.endsWith(".mp4")
+    }
 
     override fun open(item: MediaItem): OpenMedia {
         broken[item.key]?.let { throw it }
@@ -316,6 +319,22 @@ class CameraRollTest {
         assertEquals(End.Done, run())
         assertEquals("IMG_1.jpg", stored())
         assertEquals(emptyList<MediaItem>(), CameraRoll.pending(phone.items, ledger))
+        // Not even when it was taken out of the vault meanwhile. Another copy without its place helps nobody.
+        ledger.repeats += item.key
+        vault!!.moveFile("Camera Roll/2026/08/IMG_1.jpg", "Best of/IMG_1.jpg")
+        assertEquals(End.Done, run())
+        assertEquals("", stored())
+        assertEquals(emptyList<MediaItem>(), CameraRoll.pending(phone.items, ledger))
+    }
+
+    @Test
+    fun `another photo of the same name with the same beginning and end is not taken for this one`() {
+        val end = "e".repeat(300_000)
+        vault!!.write("Camera Roll/2026/08/IMG_1.jpg", end + "x".repeat(50_000) + end)
+        val item = phone.add("IMG_1.jpg", end + "x".repeat(90_000) + end)
+        assertEquals(End.Done, run())
+        assertEquals("IMG_1 (2).jpg | IMG_1.jpg", stored())
+        assertEquals(String(phone.content(item, true)), vault!!.text("Camera Roll/2026/08/IMG_1 (2).jpg"))
     }
 
     @Test
