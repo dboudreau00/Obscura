@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Account } from "./Account.tsx";
 import { CheckExport } from "./CheckExport.tsx";
 import { Dialog } from "./Dialog.tsx";
+import { Documents } from "./Documents.tsx";
 import { Files } from "./Files.tsx";
 import { ImportPanel } from "./ImportPanel.tsx";
 import { JobBar } from "./JobBar.tsx";
@@ -12,6 +13,7 @@ import { KeepNotice } from "./KeepNotice.tsx";
 import { LockMark } from "./LockMark.tsx";
 import { whereIs, type OpenVault } from "./LockedView.tsx";
 import { Menu } from "./Menu.tsx";
+import { Photos } from "./Photos.tsx";
 import { ReactiveToggle } from "./Reactive.tsx";
 import { Security } from "./Security.tsx";
 import type { Notify } from "./Toasts.tsx";
@@ -21,6 +23,7 @@ import { useAction } from "./actions.ts";
 import type { ServerConfig } from "./api.ts";
 import { useAutoLock } from "./autoLock.ts";
 import { useJobs, useLeaveWarning } from "./jobs.ts";
+import { takeAllBack } from "./pictures.ts";
 import type { NewPhrase } from "./protocol.ts";
 import { useResults, type Page } from "./results.ts";
 import { isPhraseUnconfirmed } from "./unconfirmedPhrases.ts";
@@ -28,6 +31,8 @@ import { updateVault } from "./vaultList.ts";
 
 const PAGES: { id: Page; label: string }[] = [
   { id: "files", label: "Files" },
+  { id: "photos", label: "Photos" },
+  { id: "documents", label: "Documents" },
   { id: "trash", label: "Trash" },
   { id: "import", label: "Import" },
   { id: "security", label: "Security" },
@@ -69,7 +74,9 @@ export function OpenView({
 
   const lock = async () => {
     jobs.stopAll();
+    takeAllBack();
     await place.call("lock", {});
+    takeAllBack(); // and what was on its way when that was asked
     onLocked();
   };
 
@@ -134,7 +141,18 @@ export function OpenView({
           </div>
         )}
         {page === "files" && place.found.home === "browser" && <KeepNotice />}
-        {page === "files" && <Files place={place} jobs={jobs} board={board} notify={notify} onCheck={() => setPage("check")} />}
+        {page === "files" && (
+          <Files
+            place={place}
+            jobs={jobs}
+            board={board}
+            notify={notify}
+            onCheck={() => setPage("check")}
+            onPhotos={() => setPage("photos")}
+          />
+        )}
+        {page === "photos" && <Photos place={place} jobs={jobs} board={board} notify={notify} />}
+        {page === "documents" && <Documents place={place} jobs={jobs} board={board} notify={notify} />}
         {page === "trash" && <Trash place={place} notify={notify} />}
         {page === "import" && <ImportPanel place={place} jobs={jobs} board={board} notify={notify} />}
         {page === "security" && (

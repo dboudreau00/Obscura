@@ -17,5 +17,19 @@ const IMAGES: Record<string, string> = {
   heif: "image/heif",
 };
 
+const extension = (path: string): string => path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+
 /** The type of an image, or null for anything else. */
-export const imageType = (path: string): string | null => IMAGES[path.slice(path.lastIndexOf(".") + 1).toLowerCase()] ?? null;
+export const imageType = (path: string): string | null => IMAGES[extension(path)] ?? null;
+
+const VIDEOS = new Set(["mp4", "m4v", "mov", "webm", "mkv", "avi", "3gp", "3g2", "mts", "m2ts", "mpg", "mpeg", "wmv", "flv", "ogv"]);
+
+/**
+ * What belongs on the page of photos. A drawing (.svg) does not: it is made and not taken, and a browser cannot make a
+ * small picture of it in the background.
+ */
+export function mediumOf(path: string): "photo" | "video" | null {
+  const type = extension(path);
+  if (VIDEOS.has(type)) return "video";
+  return type in IMAGES && type !== "svg" ? "photo" : null;
+}

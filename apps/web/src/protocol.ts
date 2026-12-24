@@ -65,6 +65,13 @@ export interface Failure {
 /** A search result: an entry with the way to it. */
 export type Found = Pick<DirEntry, "kind" | "size" | "modifiedAt"> & { path: string };
 
+/** Photos and videos that belong together. */
+export interface Month {
+  /** Such as "2026-12". Null where not even the storage knows when they came. */
+  month: string | null;
+  items: Found[];
+}
+
 export interface UploadItem {
   /** Where the file goes, folders included. */
   path: string;
@@ -77,6 +84,15 @@ export interface UploadSummary {
   /** Why the rest was not tried: the vault was locked, the disk is full, somebody pressed Stop. */
   stopped: string | null;
   notTried: number;
+}
+
+/** What became of something that was done with several files, one after the other. */
+export interface WorkSummary {
+  /** The paths of those that it worked for. */
+  done: string[];
+  failures: Failure[];
+  /** Why the rest was not tried. */
+  stopped: string | null;
 }
 
 export type BackupProtection =
@@ -122,16 +138,42 @@ export interface Calls {
   list: [{ path: string }, { entries: DirEntry[]; unreadable: number }];
   /** Everything in the vault with this in its name. */
   search: [{ text: string }, { hits: Found[]; more: boolean }];
+
+  // What is made from a look at the whole vault. The first of these takes as long as that look does.
+
+  /** The newest photos wherever they are, and how many there are. */
+  latest: [{ count: number }, { items: Found[]; total: number }];
+  /** Every photo and video. */
+  photos: [object, { months: Month[] }];
+  /** Every other file, the newest first. */
+  documents: [object, { items: Found[] }];
+  /** How many files are in each folder of this one, with everything further down. By the name of the folder. */
+  counts: [{ path: string }, { path: string; files: Map<string, number> }];
+
+  /**
+   * A small picture, cut to the shape that was asked for. Null when this file does not get one. Rejects when it was
+   * stopped before its turn: that is no error, somebody has scrolled on.
+   */
+  thumbnail: [
+    { path: string; size?: number; modifiedAt?: number; width: number; height: number },
+    { picture: Blob | null },
+  ];
+
   mkdir: [{ path: string }, null];
   /** Rename or move. Never onto something that is there already. */
   move: [{ from: string; to: string; kind: DirEntry["kind"] }, null];
+  moveAll: [{ items: Array<Pick<Found, "path" | "kind">>; into: string }, WorkSummary];
   upload: [{ items: UploadItem[]; folders: string[] }, UploadSummary];
   download: [{ path: string }, { blob: Blob }];
+  /** Several files and folders as one .zip. */
+  bundle: [{ items: Array<Pick<Found, "path" | "kind" | "size">> }, { summary: ExportSummary; blob: Blob }];
   /** Into the trash, a folder with everything in it. Answers what to restore to undo it. */
   remove: [{ path: string; kind: DirEntry["kind"] }, { ids: string[]; keptFolders: string[] }];
+  removeAll: [{ items: Array<Pick<Found, "path" | "kind">> }, WorkSummary & { ids: string[]; keptFolders: string[] }];
 
   trashList: [object, { entries: TrashEntry[] }];
-  trashRestore: [{ ids: string[] }, { paths: string[] }];
+  /** `failed` could not be brought back. Alone it is an error, but the others of an undo must not stay in the trash. */
+  trashRestore: [{ ids: string[] }, { paths: string[]; failed: number }];
   trashPurge: [{ id: string }, null];
   trashEmpty: [object, { purged: number; reclaimedBytes: number; failed: number }];
 
@@ -182,4 +224,6 @@ export type Reply =
   | { id: number; error: { code: string; message: string } }
   | { id: number; progress: Progress }
   /** Google does not accept the token any more. Whatever needed it waits for the answer and then goes on. */
-  | { ask: number };
+  | { ask: number }
+  /** Another tab or another device has changed something in the open vault with this session. */
+  | { news: number };

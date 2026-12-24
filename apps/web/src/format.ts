@@ -13,6 +13,10 @@ export function formatBytes(bytes: number): string {
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 export const formatDate = (when: number | string): string => day.format(new Date(when));
 
+const month = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
+/** "2026-12" as "December 2026". */
+export const formatMonth = (when: string): string => month.format(new Date(Number(when.slice(0, 4)), Number(when.slice(5)) - 1));
+
 /** "3 files", "1 file". */
 export const count = (n: number, one: string, many = `${one}s`): string => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 

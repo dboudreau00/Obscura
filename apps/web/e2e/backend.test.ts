@@ -1,32 +1,17 @@
 /** The storage of the browser, in a browser: what a vault can rely on whatever happens to the tab. */
 
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { before, beforeEach, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 
 import type { BrowserContext, Page } from "playwright-core";
-import { build } from "vite";
 
-import { complaints, newProfile, startServer, tempDir } from "./harness.ts";
+import { complaints, newProfile } from "./harness.ts";
+import { serveTools, toolsTab } from "./tools.ts";
 
 let base = "";
 
 before(async () => {
-  const root = tempDir();
-  await build({
-    configFile: false,
-    logLevel: "error",
-    build: {
-      outDir: root,
-      emptyOutDir: false,
-      minify: false,
-      lib: { entry: fileURLToPath(new URL("./backend-page.ts", import.meta.url)), formats: ["es"], fileName: "page" },
-    },
-  });
-  writeFileSync(join(root, "index.html"), `<!doctype html><title>storage</title><link rel="icon" href="data:," /><script type="module" src="/page.js"></script>`);
-  base = await startServer({}, root);
+  base = await serveTools();
 });
 
 let shared: BrowserContext;
@@ -34,12 +19,7 @@ beforeEach(async () => {
   shared = await newProfile(base);
 });
 
-async function tab(inside = shared): Promise<Page> {
-  const page = await inside.newPage();
-  await page.goto("/");
-  await page.waitForFunction(() => "t" in globalThis);
-  return page;
-}
+const tab = (inside = shared) => toolsTab(inside);
 
 describe("a vault in the browser's own storage", () => {
   it("behaves like every other store", async () => {

@@ -10,6 +10,7 @@ import type { Notify } from "./Toasts.tsx";
 import { isGoodbye, useAction } from "./actions.ts";
 import { useChanges } from "./changes.ts";
 import { count, formatBytes, formatDate } from "./format.ts";
+import { useHeading } from "./pages.tsx";
 import type { OpenPlace } from "./vaultClient.ts";
 
 export function Trash({ place, notify }: { place: OpenPlace; notify: Notify }) {
@@ -35,11 +36,14 @@ export function Trash({ place, notify }: { place: OpenPlace; notify: Notify }) {
   /** Off the list at once, so that nobody presses the button again while the list is read anew. */
   const gone = (id: string) => setEntries((all) => all && all.filter((entry) => entry.id !== id));
 
+  const heading = useHeading(entries);
   const total = entries?.reduce((sum, entry) => sum + entry.size, 0) ?? 0;
 
   return (
     <section className="panel">
-      <h2>Trash</h2>
+      <h2 tabIndex={-1} ref={heading}>
+        Trash
+      </h2>
       {loading.error && (
         <p className="error" role="alert">
           {loading.error}

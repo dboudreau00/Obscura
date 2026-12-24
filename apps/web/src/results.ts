@@ -10,13 +10,15 @@ import { useCallback, useRef, useState } from "react";
 import type { ExportSummary, FsckReport, ImportSummary } from "@obscura/crypto-core";
 
 import type { Notify, ToastTone } from "./Toasts.tsx";
-import type { UploadSummary } from "./protocol.ts";
+import type { Failure, UploadSummary } from "./protocol.ts";
 
-export type Page = "files" | "trash" | "import" | "security" | "check" | "account";
+export type Page = "files" | "photos" | "documents" | "trash" | "import" | "security" | "check" | "account";
 
 export interface Results {
   /** Only one that did not store everything. */
   upload: UploadSummary | null;
+  /** Something that was done with several files and did not work out for all of them, on the page where it was begun. */
+  work: { page: Page; text: string; failures: Failure[]; stopped: string | null } | null;
   imports: Array<{ archive: string; summary: ImportSummary | null; error: string | null }>;
   check: FsckReport | null;
   export: ExportSummary | null;
@@ -31,7 +33,7 @@ export interface ResultBoard {
 }
 
 export function useResults(showing: Page, show: (page: Page) => void, notify: Notify): ResultBoard {
-  const [results, setResults] = useState<Results>({ upload: null, imports: [], check: null, export: null });
+  const [results, setResults] = useState<Results>({ upload: null, work: null, imports: [], check: null, export: null });
   const now = useRef(showing);
   now.current = showing;
   const keep = useCallback<ResultBoard["keep"]>(

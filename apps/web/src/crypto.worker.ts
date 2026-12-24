@@ -64,12 +64,18 @@ import {
   unlockWithPasskey,
   unlockWithRecovery,
   verifyPassword,
+  type DirEntry,
+  type ExportableVault,
   type StorageBackend,
   type VaultManifest,
 } from "@obscura/crypto-core";
 
 import { HandleBackend } from "./handleBackend.ts";
-import type { CallName, Failure, Found, Home, NewPhrase, Params, Place, Progress, Reply, Request, Result, Unlocked } from "./protocol.ts";
+import { folderOf, join, nameOf } from "./paths.ts";
+import type { CallName, Failure, Found, Home, NewPhrase, Params, Place, Progress, Reply, Request, Result, Unlocked, WorkSummary } from "./protocol.ts";
+import { ThumbnailMaker } from "./thumbnails.ts";
+import { VaultIndex, type Folders } from "./vaultIndex.ts";
+import { countFiles, documents, latestPhotos, photosByMonth, search } from "./vaultViews.ts";
 
 /** A refusal of this worker, as opposed to one of the vault. */
 class Refusal extends ObscuraError {
@@ -86,19 +92,24 @@ interface Open {
   home: Home["kind"];
   backend: StorageBackend;
   vault: Vault | null;
-  /** Long jobs that are running, by the id of their call. */
+  /** Everything that is under way, by the id of its call. */
   jobs: Map<number, Job>;
-  /** All names, for searching. Read once and good until something changes. */
-  index: { made: number; entries: Promise<Found[]> } | null;
+  /** What is made from the decrypted vault, and goes with the key. */
+  index: VaultIndex | null;
+  thumbnails: ThumbnailMaker | null;
 }
 
 interface Job {
   id: number;
+  /** Runs for long, and has something to lose when it is cut off. */
+  long: boolean;
   /** Aborted when somebody pressed Stop, or the vault was locked. */
   signal: AbortSignal;
   stop: () => void;
   report: (progress: Progress) => void;
 }
+
+const hasLongJob = (at: Open): boolean => [...at.jobs.values()].some((job) => job.long);
 
 let place: Open | null = null;
 let sessions = 0;
@@ -118,8 +129,10 @@ const LOCK_WAIT_MS = 15_000;
  *
  * "shared" is for what other clients can do at the same time anyway, and what is safe because every new
  * object is created only where there is none. "exclusive" is for what would pull the rug from under those.
+ *
+ * `paths` are those at which something is different afterwards, for the index to look there again.
  */
-async function change<T>(at: Open, mode: LockMode, task: (vault: Vault) => Promise<T>): Promise<T> {
+async function change<T>(at: Open, mode: LockMode, task: (vault: Vault) => Promise<T>, ...paths: string[]): Promise<T> {
   const vault = need(at);
   let granted = false;
   try {
@@ -131,7 +144,7 @@ async function change<T>(at: Open, mode: LockMode, task: (vault: Vault) => Promi
         try {
           return await task(vault);
         } finally {
-          at.index = null;
+          for (const path of paths) at.index?.touch(path); // also when it failed: some of it may be done
         }
       },
     )) as T;
@@ -212,6 +225,9 @@ async function keep(at: Open, vault: Vault): Promise<Unlocked> {
   }
   at.vault?.lock();
   at.vault = vault;
+  at.index = new VaultIndex(vault, () => at.vault === vault && post({ news: at.session }));
+  // Two at a time, and one while there is more important work: storing files needs the same processor and storage.
+  at.thumbnails = new ThumbnailMaker(vault, () => (hasLongJob(at) ? 1 : 2));
   if (at.backend instanceof HandleBackend && at.home === "browser") void sweep(at.backend, vault.vaultId);
   const folderId = at.backend instanceof GoogleDriveBackend ? await at.backend.ensureRoot() : undefined;
   return { vaultId: vault.vaultId, ownsFiles: await vault.ownsStoredFiles(), folderId };
@@ -235,11 +251,14 @@ async function putBack(at: Open, manifest: VaultManifest, replace: boolean): Pro
   );
 }
 
-function lock(at: Open): void {
+async function lock(at: Open): Promise<void> {
   for (const job of at.jobs.values()) job.stop();
   at.vault?.lock();
   at.vault = null;
   at.index = null;
+  const { thumbnails } = at;
+  at.thumbnails = null;
+  await thumbnails?.close();
 }
 
 const OTHER_PHRASE = "That is a valid phrase, but not the one of this vault.";
@@ -329,24 +348,89 @@ function newPhrase(secret: Uint8Array): NewPhrase {
 /** More than anybody reads through. The rest is a reason to type another letter. */
 const MAX_HITS = 200;
 
-/** "É" typed as one character or as two is the same letter, and so is "é". */
-const foldCase = (text: string): string => text.normalize("NFC").toLowerCase();
+async function read(at: Open): Promise<Folders> {
+  need(at);
+  return (at.index as VaultIndex).read();
+}
 
-async function allEntries(vault: Vault): Promise<Found[]> {
-  const out: Found[] = [];
-  const walk = async (folder: string): Promise<void> => {
-    for (const { name, kind, size, modifiedAt } of await vault.list(folder)) {
-      if (folder === "" && name === INTERNAL_DIR) continue;
-      const path = folder ? `${folder}/${name}` : name;
-      out.push({ path, kind, size, modifiedAt });
-      // A folder that does not open is the check's business. It must not end the search in all others.
-      if (kind === "directory") await walk(path).catch((error: unknown) => {
-        if (stopsTheBatch(error)) throw error;
-      });
+/**
+ * Some files and folders of a vault, in the shape that an export wants.
+ *
+ * Named from the folder that they have in common, so that what was picked in one folder does not come with the way to it,
+ * and two of the same name from different folders stay apart.
+ */
+function only(vault: Vault, items: Array<Pick<Found, "path" | "kind" | "size">>): ExportableVault {
+  const inside = (path: string) => items.some((other) => other.kind === "directory" && path.startsWith(`${other.path}/`));
+  const picked = items.filter(({ path }) => !inside(path));
+  let base = folderOf(picked[0]?.path ?? "");
+  while (base && !picked.every(({ path }) => path.startsWith(`${base}/`))) base = folderOf(base);
+
+  /** What is in the folders above those that were picked: only the way down to them. */
+  const above = new Map<string, Map<string, { name: string; kind: DirEntry["kind"]; size?: number }>>();
+  for (const { path, kind, size } of picked) {
+    let folder = "";
+    const names = (base ? path.slice(base.length + 1) : path).split("/");
+    for (const [i, name] of names.entries()) {
+      const last = i === names.length - 1;
+      const entries = above.get(folder) ?? new Map();
+      above.set(folder, entries.set(name, last ? { name, kind, size } : { name, kind: "directory" }));
+      folder = join(folder, name);
     }
+  }
+  return {
+    listDetailed: async (path = "") => {
+      const entries = above.get(path);
+      return entries ? { entries: [...entries.values()], unreadable: [] } : vault.listDetailed(join(base, path));
+    },
+    readFile: (path) => vault.readFile(join(base, path)),
+    readStream: (path, sink) => vault.readStream(join(base, path), sink),
   };
-  await walk("");
-  return out;
+}
+
+/** One after the other, as one job. What does not work for one is told, and the others go on. */
+async function each<T extends { path: string }>(items: T[], job: Job, task: (item: T) => Promise<unknown>): Promise<WorkSummary> {
+  const done: string[] = [];
+  const failures: Failure[] = [];
+  for (const item of items) {
+    if (job.signal.aborted) return { done, failures, stopped: "Stopped." };
+    job.report({ done: done.length + failures.length, total: items.length, item: item.path });
+    try {
+      await task(item);
+      done.push(item.path);
+    } catch (error) {
+      const reason = describe(error).message;
+      failures.push({ path: item.path, reason });
+      if (stopsTheBatch(error)) return { done, failures, stopped: reason };
+    }
+  }
+  return { done, failures, stopped: null };
+}
+
+async function move({ from, to, kind }: Params<"move">, at: Open): Promise<null> {
+  if (kind === "directory") await change(at, "exclusive", (vault) => vault.moveFolder(from, to), from, to);
+  else await change(at, "shared", (vault) => vault.moveFile(from, to), from, to);
+  return null;
+}
+
+/**
+ * Trash, not destroy. The ids come back so the UI can offer an immediate undo, which is the only affordance that makes
+ * deleting in an unrecoverable vault feel safe.
+ */
+async function remove({ path, kind }: Params<"remove">, at: Open): Promise<Result<"remove">> {
+  if (kind === "file") return { ids: [(await change(at, "shared", (vault) => moveToTrash(vault, path), path)).id], keptFolders: [] };
+  const { entries, keptFolders } = await change(at, "exclusive", (vault) => trashFolder(vault, path), path);
+  return { ids: entries.map((entry) => entry.id), keptFolders };
+}
+
+/** All of it as one .zip, and what could not be read. */
+async function archive(vault: ExportableVault, job: Job): Promise<Result<"export">> {
+  const { sink, finish } = blobSink();
+  const summary = await exportVault(vault, sink, {
+    signal: job.signal,
+    onProgress: ({ path, filesDone, bytesDone }) => job.report({ done: filesDone, total: 0, bytes: bytesDone, item: path }),
+  });
+  if (job.signal.aborted) throw new StoppedError();
+  return { summary, blob: await finish("application/zip") };
 }
 
 type Handlers = { [K in CallName]: (params: Params<K>, at: Open, job: Job) => Promise<Result<K>> };
@@ -354,18 +438,20 @@ type Handlers = { [K in CallName]: (params: Params<K>, at: Open, job: Job) => Pr
 /** Calls that make sense without an open place. */
 const PLACELESS: ReadonlySet<CallName> = new Set(["open", "shut", "answer", "phraseCheck", "readBackup"]);
 /** Calls that run for long and can be stopped. No other vault can be opened meanwhile, unless this one is locked. */
-const JOBS: ReadonlySet<CallName> = new Set(["upload", "download", "check", "export", "importTakeout"]);
+const JOBS: ReadonlySet<CallName> = new Set(["upload", "moveAll", "removeAll", "download", "bundle", "check", "export", "importTakeout"]);
 
 const handlers: Handlers = {
   async open({ home }) {
     // Not for a vault that was locked. Its last job may take a moment to notice, on a slow connection a long one, but
     // it has its own place and a key that is gone, so it cannot do anything to the next vault.
-    if (place?.vault && place.jobs.size > 0) {
+    if (place?.vault && hasLongJob(place)) {
       throw new Refusal("busy", "Something is still running in the open vault. Stop it or wait until it is done.");
     }
-    if (place) lock(place);
+    const session = ++sessions; // before anything is waited for: the order of the calls counts
+    const before = place;
     place = null;
-    const next: Open = { session: ++sessions, home: home.kind, backend: await backendFor(home), vault: null, jobs: new Map(), index: null };
+    if (before) await lock(before);
+    const next: Open = { session, home: home.kind, backend: await backendFor(home), vault: null, jobs: new Map(), index: null, thumbnails: null };
     const found = await look(next);
     // Two in a row: the later one counts, whichever is ready first.
     if (next.session !== sessions) throw otherVault();
@@ -376,7 +462,7 @@ const handlers: Handlers = {
   look: (_, at) => look(at),
 
   async shut() {
-    if (place) lock(place);
+    if (place) await lock(place);
     return null;
   },
 
@@ -451,7 +537,7 @@ const handlers: Handlers = {
   },
 
   async lock(_, at) {
-    lock(at);
+    await lock(at);
     return null;
   },
 
@@ -488,27 +574,23 @@ const handlers: Handlers = {
     return { entries: path === "" ? entries.filter((entry) => entry.name !== INTERNAL_DIR) : entries, unreadable: unreadable.length };
   },
 
-  async search({ text }, at) {
-    const vault = need(at);
-    // Another tab may have changed something since. A minute old is good enough for finding a file.
-    if (!at.index || performance.now() - at.index.made > 60_000) {
-      const entries = allEntries(vault);
-      entries.catch(() => (at.index = null));
-      at.index = { made: performance.now(), entries };
-    }
-    const wanted = foldCase(text);
-    const hits = (await at.index.entries).filter(({ path }) => foldCase(path.slice(path.lastIndexOf("/") + 1)).includes(wanted));
-    return { hits: hits.slice(0, MAX_HITS), more: hits.length > MAX_HITS };
+  search: async ({ text }, at) => search(await read(at), text, MAX_HITS),
+  latest: async ({ count }, at) => latestPhotos(await read(at), count),
+  photos: async (_, at) => ({ months: photosByMonth(await read(at)) }),
+  documents: async (_, at) => ({ items: documents(await read(at)) }),
+  counts: async ({ path }, at) => ({ path, files: countFiles(await read(at), path) }),
+
+  async thumbnail(wanted, at, job) {
+    need(at);
+    return { picture: await (at.thumbnails as ThumbnailMaker).make(wanted, job.signal) };
   },
 
-  async move({ from, to, kind }, at) {
-    if (kind === "directory") await change(at, "exclusive", (vault) => vault.moveFolder(from, to));
-    else await change(at, "shared", (vault) => vault.moveFile(from, to));
-    return null;
-  },
+  move,
+  moveAll: ({ items, into }, at, job) =>
+    each(items, job, ({ path, kind }) => move({ from: path, to: join(into, nameOf(path)), kind }, at)),
 
   async mkdir({ path }, at) {
-    await change(at, "shared", (vault) => vault.mkdirp(path));
+    await change(at, "shared", (vault) => vault.mkdirp(path), path);
     return null;
   },
 
@@ -539,7 +621,7 @@ const handlers: Handlers = {
           if (job.signal.aborted) throw new StoppedError();
         };
         try {
-          return await inTurn(path, () => change(at, "shared", (vault) => vault.writeStream(path, file.size, watched(), "rename")));
+          return await inTurn(path, () => change(at, "shared", (vault) => vault.writeStream(path, file.size, watched(), "rename"), path));
         } catch (error) {
           // Another device took the name while this file was on its way. It can be read once more.
           if (!(error instanceof NameTakenError) || round === 5) throw error;
@@ -549,7 +631,7 @@ const handlers: Handlers = {
 
     for (const folder of folders) {
       try {
-        await change(at, "shared", (vault) => vault.mkdirp(folder));
+        await change(at, "shared", (vault) => vault.mkdirp(folder), folder);
       } catch (error) {
         failures.push({ path: folder, reason: describe(error).message });
       }
@@ -588,12 +670,18 @@ const handlers: Handlers = {
     return { blob: await finish("application/octet-stream") };
   },
 
-  async remove({ path, kind }, at) {
-    // Trash, not destroy. The ids come back so the UI can offer an immediate undo, which is
-    // the only affordance that makes deleting in an unrecoverable vault feel safe.
-    if (kind === "file") return { ids: [(await change(at, "shared", (vault) => moveToTrash(vault, path))).id], keptFolders: [] };
-    const { entries, keptFolders } = await change(at, "exclusive", (vault) => trashFolder(vault, path));
-    return { ids: entries.map((entry) => entry.id), keptFolders };
+  bundle: ({ items }, at, job) => archive(only(need(at), items), job),
+
+  remove,
+  async removeAll({ items }, at, job) {
+    const ids: string[] = [];
+    const keptFolders: string[] = [];
+    const summary = await each(items, job, async (item) => {
+      const removed = await remove(item, at);
+      ids.push(...removed.ids);
+      keptFolders.push(...removed.keptFolders);
+    });
+    return { ...summary, ids, keptFolders };
   },
 
   // ── trash ───────────────────────────────────────────────────────────────────
@@ -602,10 +690,21 @@ const handlers: Handlers = {
     return { entries: await listTrash(need(at)) };
   },
 
-  async trashRestore({ ids }, at) {
+  async trashRestore({ ids }, at, job) {
     const paths: string[] = [];
-    for (const id of ids) paths.push(await change(at, "shared", (vault) => restoreFromTrash(vault, id)));
-    return { paths };
+    let failed = 0;
+    for (const id of ids) {
+      job.report({ done: paths.length + failed, total: ids.length, item: "" });
+      try {
+        const path = await change(at, "shared", (vault) => restoreFromTrash(vault, id));
+        at.index?.touch(path);
+        paths.push(path);
+      } catch (error) {
+        if (stopsTheBatch(error) || ids.length === 1) throw error;
+        failed++;
+      }
+    }
+    return { paths, failed };
   },
 
   async trashPurge({ id }, at) {
@@ -693,18 +792,11 @@ const handlers: Handlers = {
 
   async repair(_, at) {
     const outcome = await change(at, "exclusive", async (vault) => repair(vault, await fsck(vault)));
+    at.index?.forget();
     return { repaired: outcome.repaired.length, skipped: outcome.skipped.length };
   },
 
-  async export(_, at, job) {
-    const { sink, finish } = blobSink();
-    const summary = await exportVault(need(at), sink, {
-      signal: job.signal,
-      onProgress: ({ path, filesDone, bytesDone }) => job.report({ done: filesDone, total: 0, bytes: bytesDone, item: path }),
-    });
-    if (job.signal.aborted) throw new StoppedError();
-    return { summary, blob: await finish("application/zip") };
-  },
+  export: (_, at, job) => archive(need(at), job),
 
   async importTakeout({ file }, at, job) {
     const { vaultId } = need(at);
@@ -718,7 +810,7 @@ const handlers: Handlers = {
         return importArchive(vault, blobSource(file), file.name, checkpoint, index, {
           signal: job.signal,
           onProgress: ({ entry, processed, total }) => job.report({ done: processed, total, item: entry }),
-        });
+        }).finally(() => at.index?.forget());
       });
     })) as Result<"importTakeout">;
   },
@@ -753,11 +845,10 @@ function reporter(id: number): (progress: Progress) => void {
 
 async function answer<K extends CallName>({ id, session, name, params }: Request<K>): Promise<Result<K>> {
   const stopper = new AbortController();
-  const job: Job = { id, signal: stopper.signal, stop: () => stopper.abort(), report: reporter(id) };
+  const job: Job = { id, long: JOBS.has(name), signal: stopper.signal, stop: () => stopper.abort(), report: reporter(id) };
   if (PLACELESS.has(name)) return handlers[name](params, undefined as never, job);
   const at = place;
   if (!at || at.session !== session) throw otherVault();
-  if (!JOBS.has(name)) return handlers[name](params, at, job);
   at.jobs.set(id, job);
   try {
     return await handlers[name](params, at, job);

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { Dialog } from "./Dialog.tsx";
+import { countItems } from "./Selection.tsx";
 import { messageOf, useAction } from "./actions.ts";
 import { folderOf, join, nameOf } from "./paths.ts";
 import type { Found } from "./protocol.ts";
@@ -10,15 +11,19 @@ import type { OpenPlace } from "./vaultClient.ts";
 
 export function MoveDialog({
   place,
-  item,
+  items,
+  onMove,
   onClose,
 }: {
   place: OpenPlace;
-  item: Found;
+  items: Found[];
+  onMove: (into: string) => Promise<void>;
   onClose: () => void;
 }) {
-  const from = folderOf(item.path);
-  const [into, setInto] = useState(from);
+  const [first] = items;
+  /** The folder that all of them are in. Null when they come from several, and then any folder is a place to go. */
+  const from = first && items.every(({ path }) => folderOf(path) === folderOf(first.path)) ? folderOf(first.path) : null;
+  const [into, setInto] = useState(from ?? "");
   const [folders, setFolders] = useState<string[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const action = useAction();
@@ -31,24 +36,23 @@ export function MoveDialog({
         if (!current) return;
         setProblem(null);
         // A folder cannot go into itself, so it is not offered as a way.
-        setFolders(entries.filter((entry) => entry.kind === "directory" && join(into, entry.name) !== item.path).map((entry) => entry.name));
+        const names = entries.filter(({ kind, name }) => kind === "directory" && !items.some(({ path }) => path === join(into, name)));
+        setFolders(names.map(({ name }) => name));
       },
       (error: unknown) => current && setProblem(messageOf(error)),
     );
     return () => {
       current = false;
     };
-  }, [place, into, item.path]);
+  }, [place, into, items]);
 
   return (
     <Dialog
-      title={`Move “${nameOf(item.path)}”`}
+      title={items.length === 1 && first ? `Move “${nameOf(first.path)}”` : `Move ${countItems(items)}`}
       confirm="Move here"
       disabled={into === from}
       action={action}
-      onConfirm={async () => {
-        await place.call("move", { from: item.path, to: join(into, nameOf(item.path)), kind: item.kind });
-      }}
+      onConfirm={() => onMove(into)}
       onClose={onClose}
     >
       <p>

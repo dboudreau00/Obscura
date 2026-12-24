@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { isGoodbye, messageOf } from "./actions.ts";
 import { imageType, nameOf } from "./paths.ts";
+import { show, takeBack } from "./pictures.ts";
 import type { Found } from "./protocol.ts";
 
 type Picture = { state: "loading" } | { state: "failed"; message: string } | { state: "ready"; url: string; blob: Blob };
@@ -17,7 +18,7 @@ export function Preview({
   onClose,
 }: {
   item: Found;
-  /** All images of the folder, for going on to the next. */
+  /** All images of the list it was opened from, for going on to the next. */
   items: Found[];
   load: (item: Found) => Promise<Blob>;
   onShow: (item: Found) => void;
@@ -44,7 +45,7 @@ export function Preview({
         if (!current) return;
         // The type comes from the name. The browser refuses to guess it, which is what we want of it elsewhere.
         const blob = data.slice(0, data.size, imageType(item.path) ?? "");
-        url = URL.createObjectURL(blob);
+        url = show(blob);
         setPicture({ state: "ready", url, blob });
       },
       (error: unknown) => {
@@ -53,7 +54,7 @@ export function Preview({
     );
     return () => {
       current = false;
-      if (url) URL.revokeObjectURL(url);
+      if (url) takeBack(url);
     };
     // Once per image. `load` is a new function every time the list behind this is drawn.
   }, [item.path]);

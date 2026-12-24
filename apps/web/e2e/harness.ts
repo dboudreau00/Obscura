@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { after, afterEach } from "node:test";
+import { deflateSync } from "node:zlib";
 
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 
@@ -47,6 +48,30 @@ export function fileIn(dir: string, name: string, data: string | Uint8Array): st
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, data);
   return path;
+}
+
+/** A real picture of one colour, so that the browser has something to decode. */
+export function png(red: number): Buffer {
+  const crc = (data: Buffer): number => {
+    let c = ~0;
+    for (const byte of data) {
+      c ^= byte;
+      for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1;
+    }
+    return ~c >>> 0;
+  };
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc(body), body.length + 4);
+    return out;
+  };
+  const header = Buffer.from([0, 0, 0, 40, 0, 0, 0, 30, 8, 2, 0, 0, 0]);
+  const line = Buffer.concat([Buffer.from([0]), Buffer.concat(Array.from({ length: 40 }, () => Buffer.from([red, 120, 40])))]);
+  const pixels = deflateSync(Buffer.concat(Array.from({ length: 30 }, () => line)));
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", pixels), chunk("IEND", Buffer.alloc(0))]);
 }
 
 /** A free port, from `OBSCURA_E2E_PORTS` (such as 18787-18799) where only some may be used. */
@@ -239,11 +264,31 @@ export async function dismissToasts(page: Page): Promise<void> {
 
 export const row = (page: Page, name: string) => page.locator(".entries li").filter({ has: page.locator(".label", { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }) });
 
+/** Click on a name in the list. A photo has the same name once more among the latest ones. */
+export async function open(page: Page, name: string): Promise<void> {
+  await page.bringToFront();
+  await row(page, name).getByRole("button", { name, exact: true }).click();
+}
+
 /** Something from the ⋯ menu of a row. */
 export async function rowAction(page: Page, name: string, action: string): Promise<void> {
   await page.bringToFront();
   await button(page, `Actions for ${name}`).click();
   await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
+/** Go on with Tab until the wanted thing has the focus. */
+export async function tabTo(page: Page, name: RegExp): Promise<void> {
+  for (let i = 0; i < 60; i++) {
+    const at = await page.evaluate(() => {
+      const element = document.activeElement as HTMLInputElement | null;
+      if (element === document.body) return "";
+      return `${element?.getAttribute("aria-label") ?? ""} ${element?.labels?.[0]?.textContent ?? ""} ${element?.textContent ?? ""}`;
+    });
+    if (name.test(at)) return;
+    await page.keyboard.press("Tab");
+  }
+  assert.fail(`Tab never reached ${name}`);
 }
 
 export async function goTo(page: Page, name: string): Promise<void> {

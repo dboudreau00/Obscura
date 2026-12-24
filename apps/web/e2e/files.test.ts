@@ -5,7 +5,6 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { before, describe, it } from "node:test";
-import { deflateSync } from "node:zlib";
 
 import type { BrowserContext, Page } from "playwright-core";
 
@@ -22,10 +21,13 @@ import {
   names,
   newProfile,
   openConsole,
+  open,
   passPhrase,
+  png,
   row,
   rowAction,
   startServer,
+  tabTo,
   tempDir,
   unlock,
   unreadableUnderMouse,
@@ -48,7 +50,7 @@ async function withVault(options: object = {}): Promise<{ context: BrowserContex
 }
 
 const openFolder = async (page: Page, name: string) => {
-  await button(page, name).click();
+  await open(page, name);
   await page.locator("[aria-current=page]", { hasText: name }).waitFor();
   await page.locator("[aria-busy=false]").waitFor();
 };
@@ -57,29 +59,6 @@ const toTop = async (page: Page) => {
   await page.locator(".crumbs [aria-current=page]", { hasText: "All files" }).waitFor();
   await page.locator("[aria-busy=false]").waitFor();
 };
-/** A real picture of one colour, so that the browser has something to decode. */
-function png(red: number): Buffer {
-  const crc = (data: Buffer): number => {
-    let c = ~0;
-    for (const byte of data) {
-      c ^= byte;
-      for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1;
-    }
-    return ~c >>> 0;
-  };
-  const chunk = (type: string, data: Buffer): Buffer => {
-    const body = Buffer.concat([Buffer.from(type), data]);
-    const out = Buffer.alloc(body.length + 8);
-    out.writeUInt32BE(data.length, 0);
-    body.copy(out, 4);
-    out.writeUInt32BE(crc(body), body.length + 4);
-    return out;
-  };
-  const header = Buffer.from([0, 0, 0, 40, 0, 0, 0, 30, 8, 2, 0, 0, 0]);
-  const line = Buffer.concat([Buffer.from([0]), Buffer.concat(Array.from({ length: 40 }, () => Buffer.from([red, 120, 40])))]);
-  const pixels = deflateSync(Buffer.concat(Array.from({ length: 30 }, () => line)));
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", pixels), chunk("IEND", Buffer.alloc(0))]);
-}
 
 describe("uploading", () => {
   it("keeps folders and gives a name that is taken a number, for the file and never for the folder", async () => {
@@ -390,7 +369,7 @@ describe("searching", () => {
     await field.fill("MER");
     await expectNames(page, ["Été à la mer.jpg", "mer.txt"]);
     await field.fill("2025");
-    await button(page, "2025").click();
+    await open(page, "2025");
     await expectNames(page, ["Été à la mer.jpg", "other.txt"]);
     assert.equal(await field.inputValue(), "");
     await field.fill("nothing like this");
@@ -408,7 +387,7 @@ describe("pictures", () => {
     const { page } = await withVault();
     const picture = png(200);
     await upload(page, [fileIn(dir, "a.png", picture), fileIn(dir, "b.png", png(20)), fileIn(dir, "c.txt", "x"), fileIn(dir, "d.jpg", "not a picture")]);
-    await button(page, "a.png").click();
+    await open(page, "a.png");
     const preview = page.getByRole("dialog", { name: "a.png" });
     const image = preview.getByRole("img", { name: "a.png" });
     await image.waitFor();
@@ -432,20 +411,7 @@ describe("without a mouse", () => {
     const press = async (...keys: string[]) => {
       for (const key of keys) await page.keyboard.press(key);
     };
-    /** Go on with Tab until the wanted thing has the focus. */
-    const tabTo = async (name: RegExp) => {
-      for (let i = 0; i < 40; i++) {
-        const at = await page.evaluate(() => {
-          const element = document.activeElement as HTMLInputElement | null;
-          if (element === document.body) return "";
-          return `${element?.getAttribute("aria-label") ?? ""} ${element?.labels?.[0]?.textContent ?? ""} ${element?.textContent ?? ""}`;
-        });
-        if (name.test(at)) return;
-        await press("Tab");
-      }
-      assert.fail(`Tab never reached ${name}`);
-    };
-    await tabTo(/This browser/);
+    await tabTo(page, /This browser/);
     await press("Enter");
     await page.getByLabel("Password for the new vault").waitFor();
     await page.keyboard.type("keyboard only");
@@ -453,33 +419,33 @@ describe("without a mouse", () => {
     await page.keyboard.type("keyboard only");
     await press("Enter");
     await button(page, "Show the phrase").waitFor();
-    await tabTo(/Show the phrase/);
+    await tabTo(page, /Show the phrase/);
     await press("Enter");
     const words = await page.locator(".phrase-word .word").allInnerTexts();
-    await tabTo(/I have written it down/);
+    await tabTo(page, /I have written it down/);
     await press("Enter");
     for (let i = 0; i < 3; i++) {
-      await tabTo(/^Word \d+/);
+      await tabTo(page, /^Word \d+/);
       const label = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
       await page.keyboard.type(words[Number(label?.split(" ")[1]) - 1]!);
       await press("Tab");
     }
-    await tabTo(/Check/);
+    await tabTo(page, /Check/);
     await press("Enter", "Enter");
     await page.getByText("This folder is empty").waitFor();
-    await tabTo(/Upload files/);
-    await tabTo(/New folder/);
+    await tabTo(page, /Upload files/);
+    await tabTo(page, /New folder/);
     await press("Enter");
     await page.keyboard.type("Letters");
     await press("Enter");
     await expectNames(page, ["Letters"]);
-    await tabTo(/Actions for Letters/);
+    await tabTo(page, /Actions for Letters/);
     await press("Enter", "Enter"); // the first item is Rename
     await page.getByLabel("Name", { exact: true }).waitFor();
     await page.keyboard.type("Post");
     await press("Enter");
     await expectNames(page, ["Post"]);
-    await tabTo(/^ {2}Lock/);
+    await tabTo(page, /^ {2}Lock/);
     await press("Enter");
     await page.getByLabel("Password", { exact: true }).waitFor();
   });
@@ -525,7 +491,7 @@ describe("the look of things", () => {
       await page.getByText("No folders in here.").waitFor();
       await look("move");
       await page.keyboard.press("Escape");
-      await button(page, "a rather long name for a file that somebody has made on a phone.jpg").click();
+      await open(page, "a rather long name for a file that somebody has made on a phone.jpg");
       await page.getByRole("img", { name: /rather long/ }).waitFor();
       await look("picture");
       await page.keyboard.press("Escape");

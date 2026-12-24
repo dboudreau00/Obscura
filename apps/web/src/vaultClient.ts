@@ -35,6 +35,9 @@ export class VaultClient {
    */
   onTokenNeeded: () => Promise<string | null> = async () => null;
 
+  /** The opening that is on the screen. Called when something else than this tab has changed the vault. */
+  private current: { session: number; onNews: () => void } | null = null;
+
   private readonly worker = new Worker(new URL("./crypto.worker.ts", import.meta.url), { type: "module" });
   private readonly waiting = new Map<number, Waiting>();
   private nextId = 1;
@@ -47,6 +50,10 @@ export class VaultClient {
           .catch(() => null)
           .then((token) => this.call(null, "answer", { ask: reply.ask, token }))
           .catch(() => {});
+        return;
+      }
+      if ("news" in reply) {
+        if (this.current?.session === reply.news) this.current.onNews();
         return;
       }
       const call = this.waiting.get(reply.id);
@@ -83,6 +90,11 @@ export class VaultClient {
     });
   }
 
+  /** For {@link OpenPlace}. */
+  listen(session: number, onNews: () => void): void {
+    this.current = { session, onNews };
+  }
+
   phraseCheck(phrase: string): Promise<Result<"phraseCheck">> {
     return this.call(null, "phraseCheck", { phrase });
   }
@@ -101,8 +113,10 @@ export class VaultClient {
 const CHANGES: ReadonlySet<CallName> = new Set<CallName>([
   "mkdir",
   "move",
+  "moveAll",
   "upload",
   "remove",
+  "removeAll",
   "trashRestore",
   "trashPurge",
   "trashEmpty",
@@ -121,21 +135,21 @@ export class OpenPlace {
   constructor(client: VaultClient, found: Place) {
     this.client = client;
     this.found = found;
+    client.listen(found.session, this.tell);
   }
+
+  private readonly tell = (): void => {
+    this.changes++;
+    for (const listener of this.listeners) listener();
+  };
 
   call<K extends CallName>(name: K, params: Params<K>, options?: JobOptions): Promise<Result<K>> {
     const result = this.client.call(this.found.session, name, params, options);
-    if (CHANGES.has(name)) {
-      const tell = () => {
-        this.changes++;
-        for (const listener of this.listeners) listener();
-      };
-      result.then(tell, tell);
-    }
+    if (CHANGES.has(name)) result.then(this.tell, this.tell);
     return result;
   }
 
-  /** For `useChanges`: hear about it whenever this tab has changed something in here, whichever page asked. */
+  /** For `useChanges`: hear about it whenever something in here is different, whichever page or device did it. */
   readonly onChange = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);

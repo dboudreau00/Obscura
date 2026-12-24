@@ -1,28 +1,28 @@
 /** The files of an open vault: one folder at a time, or everything with a certain name. */
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import type { DirEntry } from "@obscura/crypto-core";
 
-import { Dialog } from "./Dialog.tsx";
-import { Glyph } from "./Glyph.tsx";
-import { MoveDialog } from "./MoveDialog.tsx";
+import { EntryList } from "./EntryList.tsx";
+import { LatestPhotos, MOST } from "./LatestPhotos.tsx";
 import { LockMark } from "./LockMark.tsx";
-import { Menu } from "./Menu.tsx";
-import { Preview } from "./Preview.tsx";
-import { isGoodbye, messageOf, useAction } from "./actions.ts";
+import { UploadReport, WorkReport } from "./Report.tsx";
+import { SelectionBar, useSelection } from "./Selection.tsx";
+import type { Notify } from "./Toasts.tsx";
+import { isGoodbye, messageOf } from "./actions.ts";
 import { useChanges } from "./changes.ts";
 import { gatherDropped, gatherPicked, type Gathered } from "./dropped.ts";
-import { count, formatBytes, formatDate, save } from "./format.ts";
+import { NameDialog, useFileActions } from "./fileActions.tsx";
+import { count } from "./format.ts";
+import { useHiddenPhotos } from "./hiddenPhotos.ts";
 import type { Jobs } from "./jobs.ts";
-import { folderOf, imageType, join, nameOf } from "./paths.ts";
-import type { Found, UploadSummary } from "./protocol.ts";
-import type { Notify } from "./Toasts.tsx";
+import { Problem, useHeading, useMore } from "./pages.tsx";
+import { join, nameOf } from "./paths.ts";
+import type { Found } from "./protocol.ts";
 import type { ResultBoard } from "./results.ts";
+import { useIndexed } from "./useIndexed.ts";
 import type { OpenPlace } from "./vaultClient.ts";
-
-/** Above this an image is saved instead of shown. The browser would need several times as much to decode it. */
-const MAX_PREVIEW = 80 * 1024 * 1024;
 
 /** Folders first, then the way the reader's language sorts, with 2 before 10. */
 const collator = new Intl.Collator(undefined, { numeric: true });
@@ -33,9 +33,7 @@ const inOrder = (a: Found, b: Found): number =>
       ? -1
       : 1;
 
-type Asking =
-  | { what: "new folder" }
-  | { what: "rename" | "move" | "delete" | "preview"; item: Found };
+const NONE: Found[] = [];
 
 export interface FilesProps {
   place: OpenPlace;
@@ -43,9 +41,10 @@ export interface FilesProps {
   board: ResultBoard;
   notify: Notify;
   onCheck: () => void;
+  onPhotos: () => void;
 }
 
-export function Files({ place, jobs, board, notify, onCheck }: FilesProps) {
+export function Files({ place, jobs, board, notify, onCheck, onPhotos }: FilesProps) {
   const [path, setPath] = useState("");
   /** What is showing. Stays on the screen while the next folder is being read, so that nothing flickers. */
   const [listing, setListing] = useState<{ path: string; entries: DirEntry[]; unreadable: number } | null>(null);
@@ -53,11 +52,17 @@ export function Files({ place, jobs, board, notify, onCheck }: FilesProps) {
   const [text, setText] = useState("");
   const [search, setSearch] = useState<{ hits: Found[]; more: boolean } | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [asking, setAsking] = useState<Asking | null>(null);
+  const [naming, setNaming] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const changes = useChanges(place);
-  const heading = useRef<HTMLHeadingElement>(null);
   const searching = text.trim() !== "";
+  const atTop = !searching && path === "" && listing?.path === "";
+
+  // Never before the files are on the screen: a look at the whole vault can take a while.
+  const ready = listing !== null;
+  const latest = useIndexed(place, "latest", { count: MOST }, ready).value;
+  const counts = useIndexed(place, "counts", { path: listing?.path ?? "" }, ready).value;
+  const [hidden, setHidden] = useHiddenPhotos();
 
   const failed = useCallback(
     (error: unknown) => {
@@ -97,15 +102,6 @@ export function Files({ place, jobs, board, notify, onCheck }: FilesProps) {
     };
   }, [place, text, searching, changes, failed]);
 
-  // A row that is gone takes the focus with it, and then a keyboard starts from the top of the page again.
-  useEffect(() => {
-    if (document.activeElement === document.body) heading.current?.focus();
-  }, [listing, search]);
-
-  const go = (next: string) => {
-    setText("");
-    setPath(next);
-  };
 
   const upload = async ({ items, folders }: Gathered) => {
     if (items.length === 0 && folders.length === 0) return;
@@ -120,52 +116,45 @@ export function Files({ place, jobs, board, notify, onCheck }: FilesProps) {
     }
   };
 
-  const fetchFile = async (item: Found): Promise<Blob> =>
-    (await jobs.start("Decrypting", (options) => place.call("download", { path: item.path }, options))).blob;
-
-  const saveFile = (item: Found) => void fetchFile(item).then((blob) => save(blob, nameOf(item.path)), failed);
-
-  const open = (item: Found) => {
-    if (item.kind === "directory") go(item.path);
-    else if (imageType(item.path) && (item.size ?? 0) <= MAX_PREVIEW) setAsking({ what: "preview", item });
-    else saveFile(item);
-  };
-
-  const remove = async (item: Found) => {
-    const { ids, keptFolders } = await place.call("remove", { path: item.path, kind: item.kind });
-    const undo = async () => {
-      const { paths } = await place.call("trashRestore", { ids });
-      notify(paths.length === 1 ? `Restored ${paths[0]}.` : `Restored ${count(paths.length, "file")}.`, "good");
-    };
-    notify(
-      `Moved ${nameOf(item.path)} to the trash.` +
-        (keptFolders.length ? " Something in it cannot be read, so the folder itself is still there." : ""),
-      "info",
-      ids.length ? { label: "Undo", run: () => void undo().catch(failed) } : undefined,
-    );
-  };
-
   const items = useMemo((): Found[] => {
     const found = searching
       ? [...(search?.hits ?? [])]
       : (listing?.entries ?? []).map(({ name, kind, size, modifiedAt }) => ({ path: join(listing?.path ?? "", name), kind, size, modifiedAt }));
     return found.sort(inOrder);
   }, [searching, search, listing]);
+  const folders = useMemo(() => items.filter(({ kind }) => kind === "directory"), [items]);
+  const files = useMemo(() => items.filter(({ kind }) => kind === "file"), [items]);
+  const { shown, sentinel } = useMore(files.length, 200);
+  const someFiles = useMemo(() => files.slice(0, shown), [files, shown]);
+  const heading = useHeading(items);
   const loading = searching ? search === null : listing === null || listing.path !== path;
-  const images = items.filter((item) => item.kind === "file" && imageType(item.path) && (item.size ?? 0) <= MAX_PREVIEW);
   const segments = path ? path.split("/") : [];
 
+  const photos = atTop && latest ? latest.items : NONE;
+  const selection = useSelection(items, hidden ? NONE : photos);
+  const actions = useFileActions({ page: "files", place, jobs, board, notify });
+  const go = (next: string) => {
+    selection.clear();
+    setText("");
+    setPath(next);
+  };
+  const open = (item: Found) => {
+    if (item.kind === "directory") go(item.path);
+    else actions.open(item, files);
+  };
+  const list = { among: items, selection, actions, onOpen: open, where: searching };
+
   return (
-    <section
-      className={dragging ? "panel dropzone dragging" : "panel dropzone"}
-      aria-label="Files"
+    <div
+      className={dragging ? "dropzone dragging" : "dropzone"}
+      onKeyDown={selection.onKeyDown}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
         setDragging(true);
       }}
       onDragLeave={(event) => {
-        // Only clear when the pointer actually leaves the panel, not when it crosses a child.
+        // Only clear when the pointer actually leaves the page, not when it crosses a child.
         if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false);
       }}
       onDrop={(event) => {
@@ -177,7 +166,7 @@ export function Files({ place, jobs, board, notify, onCheck }: FilesProps) {
       <div className="toolbar">
         <Upload label="Upload files" primary onFiles={(files) => void upload(gatherPicked(files, path))} />
         <Upload label="Upload folder" folder onFiles={(files) => void upload(gatherPicked(files, path))} />
-        <button type="button" onClick={() => setAsking({ what: "new folder" })}>
+        <button type="button" onClick={() => setNaming(true)}>
           New folder
         </button>
         <input
@@ -192,6 +181,20 @@ export function Files({ place, jobs, board, notify, onCheck }: FilesProps) {
       {board.results.upload && (
         <UploadReport report={board.results.upload} onClose={() => board.keep("files", () => ({ upload: null }))} />
       )}
+      <WorkReport page="files" board={board} />
+
+      {photos.length > 0 && (
+        <LatestPhotos
+          place={place}
+          photos={photos}
+          hidden={hidden}
+          onHide={setHidden}
+          selection={selection}
+          onOpen={(item) => actions.open(item, photos)}
+          onAll={onPhotos}
+        />
+      )}
+      <SelectionBar selection={selection} onOpen={open} onSave={actions.save} onAsk={actions.ask} />
 
       <h2 className="crumbs" tabIndex={-1} ref={heading}>
         {searching ? (
@@ -225,14 +228,7 @@ export function Files({ place, jobs, board, notify, onCheck }: FilesProps) {
         )}
       </h2>
 
-      {problem && !searching && (
-        <p className="error" role="alert">
-          {problem}{" "}
-          <button type="button" className="link" onClick={() => setAttempt(attempt + 1)}>
-            Try again
-          </button>
-        </p>
-      )}
+      {problem && !searching && <Problem text={problem} onAgain={() => setAttempt(attempt + 1)} />}
       {!searching && listing !== null && listing.unreadable > 0 && (
         <p className="notice">
           {count(listing.unreadable, "stored item")} in this folder cannot be read.{" "}
@@ -242,28 +238,26 @@ export function Files({ place, jobs, board, notify, onCheck }: FilesProps) {
         </p>
       )}
 
-      <div aria-busy={loading}>
-        {items.length > 0 ? (
-          <ul className="entries">
-            {items.map((item) => (
-              <Row
-                key={`${item.kind}:${item.path}`}
-                item={item}
-                where={searching ? folderOf(item.path) || "All files" : null}
-                onOpen={() => open(item)}
-                onSave={() => saveFile(item)}
-                onAsk={(what) =>
-                  what === "delete" && item.kind === "file" ? void remove(item).catch(failed) : setAsking({ what, item })
-                }
-              />
-            ))}
-          </ul>
-        ) : loading ? (
+      <div className="lists" aria-busy={loading}>
+        {folders.length > 0 && (
+          <section className="panel" aria-labelledby="folders-title">
+            <h3 id="folders-title">Folders</h3>
+            <EntryList items={folders} {...list} counts={!searching && counts?.path === listing?.path ? counts?.files : null} />
+          </section>
+        )}
+        {files.length > 0 && (
+          <section className="panel" aria-labelledby="files-title">
+            <h3 id="files-title">Files</h3>
+            <EntryList items={someFiles} {...list} />
+            {sentinel}
+          </section>
+        )}
+        {items.length > 0 ? null : loading ? (
           <p className="hint">{searching ? "Searching…" : "Opening…"}</p>
         ) : searching ? (
           <p className="hint">Nothing in the vault has “{text.trim()}” in its name.</p>
         ) : problem ? null : (
-          <div className="empty">
+          <div className="panel empty">
             <LockMark state="unlocked" size={58} idPrefix="empty" />
             <strong>This folder is empty</strong>
             <p>Drop files or folders here.</p>
@@ -272,46 +266,16 @@ export function Files({ place, jobs, board, notify, onCheck }: FilesProps) {
         {searching && search?.more && <p className="hint">There are more. Type a longer part of the name.</p>}
       </div>
 
-      {asking?.what === "new folder" && (
+      {naming && (
         <NameDialog
           title="New folder"
           confirm="Create folder"
           onName={(name) => place.call("mkdir", { path: join(path, name) })}
-          onClose={() => setAsking(null)}
+          onClose={() => setNaming(false)}
         />
       )}
-      {asking?.what === "rename" && (
-        <NameDialog
-          title={`Rename “${nameOf(asking.item.path)}”`}
-          confirm="Rename"
-          value={nameOf(asking.item.path)}
-          onName={(name) =>
-            place.call("move", {
-              from: asking.item.path,
-              to: join(folderOf(asking.item.path), name),
-              kind: asking.item.kind,
-            })
-          }
-          onClose={() => setAsking(null)}
-        />
-      )}
-      {asking?.what === "move" && (
-        <MoveDialog place={place} item={asking.item} onClose={() => setAsking(null)} />
-      )}
-      {asking?.what === "delete" && (
-        <DeleteFolder item={asking.item} onDelete={() => remove(asking.item)} onClose={() => setAsking(null)} />
-      )}
-      {asking?.what === "preview" && (
-        <Preview
-          item={asking.item}
-          items={images}
-          load={fetchFile}
-          onShow={(item) => setAsking({ what: "preview", item })}
-          onSave={(blob, item) => save(blob, nameOf(item.path))}
-          onClose={() => setAsking(null)}
-        />
-      )}
-    </section>
+      {actions.dialog}
+    </div>
   );
 }
 
@@ -340,136 +304,5 @@ function Upload({
         }}
       />
     </label>
-  );
-}
-
-function Row({
-  item,
-  where,
-  onOpen,
-  onSave,
-  onAsk,
-}: {
-  item: Found;
-  where: string | null;
-  onOpen: () => void;
-  onSave: () => void;
-  onAsk: (what: "rename" | "move" | "delete") => void;
-}) {
-  const name = nameOf(item.path);
-  const isFolder = item.kind === "directory";
-  const details: ReactNode[] = [
-    where,
-    item.size === undefined ? null : formatBytes(item.size),
-    isFolder || item.modifiedAt === undefined ? null : formatDate(item.modifiedAt),
-  ].filter(Boolean);
-  return (
-    <li>
-      <button type="button" className={isFolder ? "name dir" : "name"} onClick={onOpen}>
-        <Glyph kind={isFolder ? "folder" : imageType(item.path) ? "image" : "file"} />
-        <span className="label">{name}</span>
-      </button>
-      <span className="details">
-        {details.map((detail, index) => (
-          <span key={index}>{detail}</span>
-        ))}
-      </span>
-      <Menu
-        label={`Actions for ${name}`}
-        items={[
-          ...(isFolder ? [] : [{ label: "Save to this device", run: onSave }]),
-          { label: "Rename", run: () => onAsk("rename") },
-          { label: "Move", run: () => onAsk("move") },
-          { label: "Delete", danger: true, run: () => onAsk("delete") },
-        ]}
-      >
-        <span aria-hidden>⋯</span>
-      </Menu>
-    </li>
-  );
-}
-
-function UploadReport({ report, onClose }: { report: UploadSummary; onClose: () => void }) {
-  const { stored, failures, stopped, notTried } = report;
-  return (
-    <div className={failures.length > 0 ? "notice bad" : "notice"} role="alert">
-      <strong>
-        {[
-          `${count(stored.length, "file")} stored`,
-          failures.length > 0 ? `${failures.length} not stored` : "",
-          notTried > 0 ? `${notTried} left out` : "",
-        ]
-          .filter(Boolean)
-          .join(", ")}
-        .
-      </strong>
-      {stopped && failures.every((failure) => failure.reason !== stopped) && ` ${stopped}`}
-      {failures.length > 0 && (
-        <ul className="failures">
-          {failures.map((failure) => (
-            <li key={failure.path}>
-              <span>{failure.path}</span> {failure.reason}
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="actions">
-        <button type="button" onClick={onClose}>
-          Close
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function NameDialog({
-  title,
-  confirm,
-  value = "",
-  onName,
-  onClose,
-}: {
-  title: string;
-  confirm: string;
-  value?: string;
-  onName: (name: string) => Promise<unknown>;
-  onClose: () => void;
-}) {
-  const [name, setName] = useState(value);
-  const action = useAction();
-  const id = useId();
-  const field = useRef<HTMLInputElement>(null);
-
-  // Without the extension: that is the part people want to keep.
-  useEffect(() => {
-    const dot = value.lastIndexOf(".");
-    field.current?.setSelectionRange(0, dot > 0 ? dot : value.length);
-  }, [value]);
-
-  return (
-    <Dialog
-      title={title}
-      confirm={confirm}
-      disabled={!name.trim() || name === value}
-      action={action}
-      onConfirm={async () => {
-        // The vault would take it for a folder and a file in it.
-        if (name.includes("/")) throw new Error("a name cannot have a slash in it");
-        await onName(name.trim());
-      }}
-      onClose={onClose}
-    >
-      <label htmlFor={id}>Name</label>
-      <input id={id} ref={field} value={name} autoFocus autoComplete="off" onChange={(event) => setName(event.target.value)} />
-    </Dialog>
-  );
-}
-
-function DeleteFolder({ item, onDelete, onClose }: { item: Found; onDelete: () => Promise<void>; onClose: () => void }) {
-  const action = useAction();
-  return (
-    <Dialog title={`Delete “${nameOf(item.path)}”?`} confirm="Move to trash" danger action={action} onConfirm={onDelete} onClose={onClose}>
-      <p>The folder goes, and every file in it goes to the trash. You can restore them from there.</p>
-    </Dialog>
   );
 }

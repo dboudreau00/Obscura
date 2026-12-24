@@ -1878,6 +1878,146 @@ button.quiet.bad:hover:not(:disabled) {
   }
 }
 
+/* ── photos and picking ───────────────────────────────────────────────────── */
+
+.hidden-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.latest > header,
+.photos > header {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.latest > header h2,
+.photos > header h2 {
+  margin-right: auto;
+}
+
+.film,
+.tiles {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 20px;
+  padding: 0;
+  list-style: none;
+}
+
+.film {
+  grid-template-columns: 2fr;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+}
+
+.film .tile {
+  height: 220px;
+}
+
+.tiles {
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+}
+
+.tiles .tile {
+  aspect-ratio: 1;
+}
+
+.tile {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #15151d;
+}
+
+.tile.picked {
+  border-color: var(--gold);
+}
+
+.tile .picture {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.thumbnail {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.thumbnail img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.tile .label {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 24px 12px 10px;
+  overflow: hidden;
+  background: linear-gradient(transparent, rgb(7 7 10 / 85%) 60%);
+  color: var(--text);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tick {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0 4px;
+  accent-color: var(--gold);
+}
+
+.tile .tick {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  margin: 0;
+}
+
+.selection {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #1b1b25;
+}
+
+.selection p {
+  margin: 0 auto 0 0;
+}
+
+.selection .bad {
+  color: var(--danger);
+}
+
+.lists .panel {
+  margin-bottom: 16px;
+}
+
 /* ── responsive ───────────────────────────────────────────────────────────── */
 
 @media (max-width: 680px) {
@@ -1972,6 +2112,24 @@ button.quiet.bad:hover:not(:disabled) {
   .entries .row-actions {
     grid-row: 3;
     grid-column: 1 / -1;
+  }
+
+  /* With a box in front of the name. */
+  .entries li:has(> .tick) {
+    grid-template-columns: auto 1fr auto;
+  }
+
+  .entries .tick {
+    grid-row: 1 / span 2;
+    align-self: center;
+  }
+
+  .entries .tick ~ .details {
+    grid-column: 2;
+  }
+
+  .entries .tick ~ .menu {
+    grid-column: 3;
   }
 
   .toasts {
